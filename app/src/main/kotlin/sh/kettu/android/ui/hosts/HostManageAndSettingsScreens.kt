@@ -2547,7 +2547,13 @@ private fun HostUpdatesPage(
         checking = true
         error = null
         scope.launch {
-            host.checkForUpdate().onFailure { error = it.message ?: KettuStrings.t("Update check failed") }
+            if (details?.updates == false) {
+                host.checkDaemonUpdate(force = true)
+                    .onFailure { error = it.message ?: KettuStrings.t("Update check failed") }
+            } else {
+                host.checkForUpdate()
+                    .onFailure { error = it.message ?: KettuStrings.t("Update check failed") }
+            }
             checking = false
         }
     }
@@ -2582,7 +2588,7 @@ private fun HostUpdatesPage(
             trailing = {
                 HostTopBarIconButton(
                     icon = KettuIcon.Refresh,
-                    enabled = online && !isRestarting && !checking && !actionBusy && details?.updates != false,
+                    enabled = online && !isRestarting && !checking && !actionBusy && !hostUi.daemonUpdate.checking && !hostUi.daemonUpdate.updating,
                     onClick = { triggerCheck() },
                     contentDescription = KettuStrings.t("Check for updates"),
                 )
@@ -2604,20 +2610,187 @@ private fun HostUpdatesPage(
                 }
             }
 
-            if (details?.updates == false) {
+            if (details?.updates == false && !isRestarting) {
                 item(key = "daemon_updates_card") {
+                    val daemonState = hostUi.daemonUpdate
+                    val currentVer = hostUi.effectiveVersion
+                    val latestCheck = daemonState.latest
+                    val hasUpdate = daemonState.hasUpdateFor(currentVer)
+                    val zh = KettuStrings.isChinese()
+                    val clipboard = LocalClipboardManager.current
+
+                    LaunchedEffect(host.id, online, details.updates) {
+                        if (online && latestCheck == null && !daemonState.checking) {
+                            host.checkDaemonUpdate(force = false)
+                        }
+                    }
+
                     KettuCard(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = KettuStrings.tf("%@ is updated from its terminal", hostUi.name),
-                            style = KettuType.rowTitle,
-                            color = colors.ink,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = KettuStrings.tf("Run kettu update on %@; the daemon restarts by itself.", hostUi.name),
-                            style = KettuType.facts,
-                            color = colors.ink3,
-                        )
+                        if (completedUpdate != null) {
+                            HostBanner(
+                                title = KettuStrings.tf("Updated to Kettu %@", completedUpdate.toVersion),
+                                text = KettuStrings.tf("Upgraded from %@ on %@.", completedUpdate.fromVersion, hostUi.name),
+                                icon = KettuIcon.CheckCircle,
+                                tone = "ok",
+                                onDismiss = { host.dismissCompletedUpdate() },
+                            )
+                            Spacer(Modifier.height(12.dp))
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = when {
+                                        daemonState.updating -> if (zh) "正在更新 Kettu Daemon…" else "Updating Kettu daemon…"
+                                        hasUpdate -> if (zh) "发现 Daemon 新版本 v${latestCheck?.latestVersion}" else "Daemon v${latestCheck?.latestVersion} available"
+                                        latestCheck != null -> if (zh) "Kettu Daemon 已是最新" else "Kettu daemon is up to date"
+                                        daemonState.checking -> if (zh) "正在检查 Daemon 更新…" else "Checking daemon updates…"
+                                        else -> if (zh) "Kettu Daemon 更新" else "Kettu daemon updates"
+                                    },
+                                    style = KettuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.ink,
+                                )
+                                val verDesc = buildString {
+                                    if (!currentVer.isNullOrBlank()) {
+                                        append(if (zh) "当前 v$currentVer" else "Installed v$currentVer")
+                                    }
+                                    if (latestCheck != null) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append(if (zh) "最新 v${latestCheck.latestVersion}" else "Latest v${latestCheck.latestVersion}")
+                                    }
+                                }.ifBlank {
+                                    if (zh) "通过移动端自检官方最新版本，并可一键执行 kettu update" else "Self-checks latest official release and runs kettu update remotely"
+                                }
+                                Text(
+                                    text = verDesc,
+                                    style = KettuType.facts,
+                                    color = if (hasUpdate) colors.control else colors.ink3,
+                                )
+                            }
+                            if (hasUpdate) {
+                                KettuTag(
+                                    text = "v${latestCheck?.latestVersion}",
+                                    color = colors.primaryInk,
+                                    background = colors.primaryBg,
+                                )
+                            } else if (latestCheck != null && !daemonState.checking && !daemonState.updating) {
+                                KettuIconView(icon = KettuIcon.CheckCircle, size = 18.dp, tint = colors.ok)
+                            }
+                        }
+
+                        daemonState.error?.takeIf { it.isNotBlank() }?.let { errMsg ->
+                            Spacer(Modifier.height(10.dp))
+                            HostBanner(text = errMsg, tone = "danger")
+                        }
+
+                        if (!latestCheck?.releaseNotes.isNullOrBlank() && hasUpdate) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = latestCheck!!.releaseNotes!!.lines().take(5).joinToString("\n"),
+                                style = KettuType.facts,
+                                color = colors.ink2,
+                                maxLines = 5,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (hostUi.terminalAllowed) {
+                                KettuButton(
+                                    text = when {
+                                        daemonState.updating -> if (zh) "更新中…" else "Updating…"
+                                        hasUpdate -> if (zh) "一键更新 Daemon" else "Update daemon"
+                                        else -> if (zh) "运行 kettu update" else "Run kettu update"
+                                    },
+                                    style = if (hasUpdate) KettuButtonStyle.Primary else KettuButtonStyle.Subtle,
+                                    compact = true,
+                                    loading = daemonState.updating,
+                                    enabled = online && !daemonState.updating && !daemonState.checking,
+                                    onClick = {
+                                        if (runningSessionsCount > 0) {
+                                            confirmRestart = true
+                                        } else {
+                                            scope.launch {
+                                                host.runDaemonSelfUpdate().onFailure { error = it.message }
+                                            }
+                                        }
+                                    },
+                                )
+                            } else {
+                                KettuButton(
+                                    text = if (zh) "复制 kettu update" else "Copy kettu update",
+                                    style = if (hasUpdate) KettuButtonStyle.Primary else KettuButtonStyle.Subtle,
+                                    compact = true,
+                                    onClick = {
+                                        clipboard.setText(androidx.compose.ui.text.AnnotatedString("kettu update"))
+                                        app.showToast(if (zh) "已复制 kettu update" else "Copied kettu update")
+                                    },
+                                )
+                            }
+                            KettuButton(
+                                text = KettuStrings.t("Check for updates"),
+                                style = KettuButtonStyle.Subtle,
+                                compact = true,
+                                loading = daemonState.checking || checking,
+                                enabled = online && !daemonState.checking && !daemonState.updating && !checking,
+                                onClick = { triggerCheck() },
+                            )
+                        }
+
+                        if (!hostUi.terminalAllowed) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = if (zh) {
+                                    "当前主机未开放远程终端，开启「远程访问 › 允许远程终端」后即可在手机上一键更新，或在主机终端手动执行 kettu update。"
+                                } else {
+                                    "Enable Remote Terminal under Remote Access to trigger one-tap daemon updates from mobile, or run kettu update on the host."
+                                },
+                                style = KettuType.facts,
+                                color = colors.ink3,
+                            )
+                        }
+
+                        if (daemonState.logLines.isNotEmpty()) {
+                            Spacer(Modifier.height(12.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.codeBlock)
+                                    .border(0.5.dp, colors.codeBlockRing, RoundedCornerShape(10.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = if (zh) "远程更新日志" else "Update log",
+                                    style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.ink3,
+                                )
+                                Text(
+                                    text = daemonState.logLines.takeLast(14).joinToString("\n"),
+                                    style = KettuType.code.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                                    color = colors.ink2,
+                                )
+                            }
+                        }
+
+                        latestCheck?.releaseUrl?.let { url ->
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = if (zh) "查看 GitHub Release 说明 →" else "View release notes on GitHub →",
+                                style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                                color = colors.control,
+                                modifier = Modifier.clickable { confirmUrl = url },
+                            )
+                        }
                     }
                 }
             } else if (isRestarting) {
@@ -2880,7 +3053,11 @@ private fun HostUpdatesPage(
                 TextButton(
                     onClick = {
                         confirmRestart = false
-                        runAction { host.restartToUpdate() }
+                        if (details?.updates == false) {
+                            scope.launch { host.runDaemonSelfUpdate().onFailure { error = it.message } }
+                        } else {
+                            runAction { host.restartToUpdate() }
+                        }
                     },
                 ) {
                     Text(KettuStrings.t("Restart"), color = colors.control)

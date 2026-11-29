@@ -3172,6 +3172,17 @@ private fun NotificationsSettingsSubScreen(
                                     }
                                 }
                             }
+                            if (fluidStyle == FluidCloudStyle.METRICS && android.os.Build.VERSION.SDK_INT < 37) {
+                                Text(
+                                    text = if (KettuStrings.isChinese()) {
+                                        "当前系统为 Android 16 (API ${android.os.Build.VERSION.SDK_INT})，A17 仪表盘需 Android 17，已自动回退为彩色进度条展示"
+                                    } else {
+                                        "Android 17 is required for MetricStyle; falling back to ProgressStyle on API ${android.os.Build.VERSION.SDK_INT}"
+                                    },
+                                    style = KettuType.tag,
+                                    color = colors.ink3,
+                                )
+                            }
                             // 流体云即时预览测试按钮（无需等待真实会话即可在 ColorOS 17 测试 3 种样式与提问/回复摘要）
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

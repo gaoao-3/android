@@ -6,8 +6,12 @@ import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -737,7 +741,7 @@ fun KettuButton(
     }
 }
 
-/** 柔和灰底滑动分段控件。 */
+/** Smoothly sliding segmented control with spring pill drawn in Draw phase (zero recomposition per tick). */
 @Composable
 fun <T> KettuSegmentedControl(
     options: List<Pair<T, String>>,
@@ -746,14 +750,42 @@ fun <T> KettuSegmentedControl(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val haptic = LocalHapticFeedback.current
+    val selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+    val animatedIndex = animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 560f),
+        label = "segmented_pill",
+    )
+    val raisedColor = colors.raised
+    val count = options.size.coerceAtLeast(1)
+
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(colors.subtle)
-            .padding(3.dp),
+            .padding(3.dp)
+            .drawBehind {
+                val gapPx = 2.dp.toPx()
+                val totalGap = gapPx * (count - 1).coerceAtLeast(0)
+                val segWidth = ((size.width - totalGap) / count).coerceAtLeast(0f)
+                val idx = animatedIndex.value.coerceIn(0f, (count - 1).toFloat())
+                val left = idx * (segWidth + gapPx)
+                val cornerPx = 8.dp.toPx()
+                drawRoundRect(
+                    color = raisedColor,
+                    topLeft = Offset(left, 0f),
+                    size = Size(segWidth, size.height),
+                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                )
+            },
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        val itemHorizontalPadding = if (options.size >= 5) 4.dp else 8.dp
+        val itemHorizontalPadding = when {
+            options.size >= 6 -> 2.dp
+            options.size >= 5 -> 4.dp
+            else -> 8.dp
+        }
         options.forEach { (value, label) ->
             val isSelected = value == selected
             Box(
@@ -761,8 +793,12 @@ fun <T> KettuSegmentedControl(
                     .weight(1f)
                     .height(32.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (isSelected) colors.raised else Color.Transparent)
-                    .clickable { onSelect(value) }
+                    .clickable {
+                        if (!isSelected) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        onSelect(value)
+                    }
                     .padding(horizontal = itemHorizontalPadding),
                 contentAlignment = Alignment.Center,
             ) {

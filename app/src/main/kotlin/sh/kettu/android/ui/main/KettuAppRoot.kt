@@ -4,13 +4,29 @@ import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -203,31 +219,65 @@ fun KettuAppRoot(
         }
     }
 
-    // Android 14+ 预测性返回手势进度（二级页栈跟手缩放预览；根页自动交还系统展示返回桌面动效）
+    // Android 14+ Predictive Back state (read strictly in Draw phase via lambdas for 120fps zero-recomp swipes).
     var backProgress by remember { mutableFloatStateOf(0f) }
     var backSwipeEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    var backTouchYStart by remember { mutableFloatStateOf(-1f) }
+    var backTouchYDelta by remember { mutableFloatStateOf(0f) }
+    var menuBackProgress by remember { mutableFloatStateOf(0f) }
+    var rootTabBackProgress by remember { mutableFloatStateOf(0f) }
 
     PredictiveBackHandler(
         enabled = ui.phase == AppPhase.Main && !ui.computerMenuOpen && currentStack.isNotEmpty(),
     ) { progressFlow ->
+        backTouchYStart = -1f
+        backTouchYDelta = 0f
         try {
             progressFlow.collect { event ->
+                if (backTouchYStart < 0f) backTouchYStart = event.touchY
                 backProgress = event.progress.coerceIn(0f, 1f)
                 backSwipeEdge = event.swipeEdge
+                backTouchYDelta = event.touchY - backTouchYStart
             }
             backProgress = 0f
+            backTouchYDelta = 0f
             popRoute()
         } catch (e: CancellationException) {
             backProgress = 0f
+            backTouchYDelta = 0f
             throw e
         }
     }
 
-    // 电脑切换弹窗与非首页根 Tab 的常规返回键处理
-    BackHandler(enabled = ui.phase == AppPhase.Main && (ui.computerMenuOpen || (currentStack.isEmpty() && ui.section != AppSection.Sessions))) {
-        when {
-            ui.computerMenuOpen -> app.setComputerMenuOpen(false)
-            ui.section != AppSection.Sessions -> app.setSection(AppSection.Sessions)
+    // Predictive Back for Computer Menu Overlay (smooth finger-following shrink & fade).
+    PredictiveBackHandler(
+        enabled = ui.phase == AppPhase.Main && ui.computerMenuOpen,
+    ) { progressFlow ->
+        try {
+            progressFlow.collect { event ->
+                menuBackProgress = event.progress.coerceIn(0f, 1f)
+            }
+            menuBackProgress = 0f
+            app.setComputerMenuOpen(false)
+        } catch (e: CancellationException) {
+            menuBackProgress = 0f
+            throw e
+        }
+    }
+
+    // Predictive Back on secondary root tabs (Bots / Artifacts / Usage -> Sessions).
+    PredictiveBackHandler(
+        enabled = ui.phase == AppPhase.Main && !ui.computerMenuOpen && currentStack.isEmpty() && ui.section != AppSection.Sessions,
+    ) { progressFlow ->
+        try {
+            progressFlow.collect { event ->
+                rootTabBackProgress = event.progress.coerceIn(0f, 1f)
+            }
+            rootTabBackProgress = 0f
+            app.setSection(AppSection.Sessions)
+        } catch (e: CancellationException) {
+            rootTabBackProgress = 0f
+            throw e
         }
     }
 
@@ -285,9 +335,11 @@ fun KettuAppRoot(
                         totalWaiting = totalWaiting,
                         totalBotWaiting = totalBotWaiting,
                         overviewAttention = overviewAttention,
-                        activeRoute = activeRoute,
-                        predictiveBackProgress = backProgress,
-                        predictiveBackSwipeEdge = backSwipeEdge,
+                        routeStack = currentStack,
+                        backProgressProvider = { backProgress },
+                        backSwipeEdgeProvider = { backSwipeEdge },
+                        backTouchYDeltaProvider = { backTouchYDelta },
+                        rootTabBackProgressProvider = { rootTabBackProgress },
                         onSelectSection = ::selectSection,
                         onOpenComputerMenu = { app.setComputerMenuOpen(true) },
                         onNavigate = ::pushRoute,
@@ -297,17 +349,18 @@ fun KettuAppRoot(
             }
         }
 
-        // 电脑切换弹窗遮罩（实色 ComputerMenuCard + 半透明压暗背景）
+        // 电脑切换弹窗遮罩（实色 ComputerMenuCard + 弹簧缩放与预测性返回跟手收起）
         AnimatedVisibility(
             visible = ui.phase == AppPhase.Main && ui.computerMenuOpen,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(170)),
+            exit = fadeOut(tween(150)),
         ) {
             ComputerMenuOverlay(
                 hostPairs = hostPairs,
                 selectedHostId = ui.hostFilter,
                 regionSnapshot = regionSnapshot,
                 relayMain = app.regions.main,
+                backProgressProvider = { menuBackProgress },
                 onSelectHost = { app.setHostFilter(it) },
                 onManageComputers = {
                     app.setComputerMenuOpen(false)
@@ -418,83 +471,218 @@ private fun PhoneMainShell(
     totalWaiting: Int,
     totalBotWaiting: Int,
     overviewAttention: Int,
-    activeRoute: AppRoute?,
-    predictiveBackProgress: Float,
-    predictiveBackSwipeEdge: Int,
+    routeStack: List<AppRoute>,
+    backProgressProvider: () -> Float,
+    backSwipeEdgeProvider: () -> Int,
+    backTouchYDeltaProvider: () -> Float,
+    rootTabBackProgressProvider: () -> Float,
     onSelectSection: (AppSection) -> Unit,
     onOpenComputerMenu: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = Palette.colors
+    val activeRoute = routeStack.lastOrNull()
+    val previousRoute = if (routeStack.size >= 2) routeStack[routeStack.size - 2] else null
+    val hasActiveRoute = activeRoute != null
 
-    if (activeRoute != null) {
-        val progress = predictiveBackProgress.coerceIn(0f, 1f)
-        val scale = 1f - progress * 0.06f
-        val corner = (progress * 24f).dp
-        val edgeSign = if (predictiveBackSwipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.desk)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = edgeSign * progress * 24.dp.toPx()
-                    shape = RoundedCornerShape(corner)
-                    clip = progress > 0.001f
-                },
-        ) {
-            RouteDispatcher(
-                app = app,
-                route = activeRoute,
-                activity = activity,
-                onBack = onBack,
-                onNavigate = onNavigate,
-            )
-        }
-        return
-    }
-
+    // Keep Layer 0 (root tabs) composed underneath so Predictive Back reveals the true previous
+    // screen with parallax & scrim, and scroll position on Sessions/Bots/Artifacts/Usage is preserved.
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            PhoneUnifiedTopBar(
-                hostFilter = hostFilter,
-                computerMenuOpen = computerMenuOpen,
-                hostPairs = hostPairs,
-                profile = profile,
-                overviewAttention = overviewAttention,
-                onOpenYou = { onNavigate(AppRoute.You) },
-                onOpenComputerMenu = onOpenComputerMenu,
-                onOpenOverview = { onNavigate(AppRoute.Overview) },
-                onOpenSearch = { onNavigate(AppRoute.Search) },
+        // Layer 0: Root tab shell with parallax + subtle dim underneath pushed routes, plus gentle
+        // predictive-back preview when swiping back from secondary root tabs to Sessions.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    if (hasActiveRoute && previousRoute == null) {
+                        val p = backProgressProvider().coerceIn(0f, 1f)
+                        val eased = 1f - (1f - p) * (1f - p)
+                        val underScale = 0.96f + 0.04f * eased
+                        scaleX = underScale
+                        scaleY = underScale
+                        translationX = -20.dp.toPx() * (1f - eased)
+                        alpha = 0.86f + 0.14f * eased
+                    } else if (!hasActiveRoute) {
+                        val tabP = rootTabBackProgressProvider().coerceIn(0f, 1f)
+                        if (tabP > 0.001f) {
+                            val s = 1f - tabP * 0.045f
+                            scaleX = s
+                            scaleY = s
+                            translationX = tabP * 18.dp.toPx()
+                            shape = RoundedCornerShape((tabP * 20f).dp)
+                            clip = true
+                        }
+                    }
+                },
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                PhoneUnifiedTopBar(
+                    hostFilter = hostFilter,
+                    computerMenuOpen = computerMenuOpen,
+                    hostPairs = hostPairs,
+                    profile = profile,
+                    overviewAttention = overviewAttention,
+                    onOpenYou = { onNavigate(AppRoute.You) },
+                    onOpenComputerMenu = onOpenComputerMenu,
+                    onOpenOverview = { onNavigate(AppRoute.Overview) },
+                    onOpenSearch = { onNavigate(AppRoute.Search) },
+                )
+                Box(modifier = Modifier.weight(1f)) {
+                    AnimatedContent(
+                        targetState = section,
+                        transitionSpec = {
+                            val forward = targetState.ordinal >= initialState.ordinal
+                            val drift = if (forward) 1 else -1
+                            (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                                slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { drift * (it / 16) })
+                                .togetherWith(
+                                    fadeOut(tween(130, easing = FastOutSlowInEasing)) +
+                                        slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { -drift * (it / 20) },
+                                )
+                        },
+                        label = "primary_tab_switch",
+                    ) { targetSection ->
+                        PrimarySectionContent(
+                            section = targetSection,
+                            app = app,
+                            onNavigate = onNavigate,
+                        )
+                    }
+                }
+            }
+
+            // Bottom floating frosted dock pill + circular `+` new session button.
+            PhoneFloatingBottomBar(
+                section = section,
+                waitingBadge = totalWaiting,
+                botWaitingBadge = totalBotWaiting,
+                showLabels = showTabBarLabels,
+                onSelectSection = onSelectSection,
+                onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = hostFilter))) },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             )
-            Box(modifier = Modifier.weight(1f)) {
-                PrimarySectionContent(
-                    section = section,
+        }
+
+        // Layer 1: Underlying previous route when stack depth >= 2 so Predictive Back reveals it smoothly.
+        if (previousRoute != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.desk)
+                    .graphicsLayer {
+                        val p = backProgressProvider().coerceIn(0f, 1f)
+                        val eased = 1f - (1f - p) * (1f - p)
+                        val underScale = 0.96f + 0.04f * eased
+                        scaleX = underScale
+                        scaleY = underScale
+                        translationX = -20.dp.toPx() * (1f - eased)
+                        alpha = 0.86f + 0.14f * eased
+                    },
+            ) {
+                RouteDispatcher(
                     app = app,
-                    onNavigate = onNavigate,
+                    route = previousRoute,
+                    activity = activity,
+                    onBack = {},
+                    onNavigate = {},
                 )
             }
         }
 
-        // 底部悬浮毛玻璃胶囊栏（默认纯图标，可在外观设置中开启文字标签）+ 右侧同材质圆形新建按钮
-        PhoneFloatingBottomBar(
-            section = section,
-            waitingBadge = totalWaiting,
-            botWaitingBadge = totalBotWaiting,
-            showLabels = showTabBarLabels,
-            onSelectSection = onSelectSection,
-            onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = hostFilter))) },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .bottomSafeInsetPadding(minBottomWhenNoNavBar = 10.dp)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        )
+        // Scrim between background layer and foreground route card during transitions & predictive back
+        // (also intercepts stray touches so pushed routes never leak clicks to underlying tabs).
+        if (hasActiveRoute) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .drawBehind {
+                        val p = backProgressProvider().coerceIn(0f, 1f)
+                        val scrimAlpha = (0.20f * (1f - p)).coerceIn(0f, 0.25f)
+                        if (scrimAlpha > 0.001f) {
+                            drawRect(Color.Black.copy(alpha = scrimAlpha))
+                        }
+                    },
+            )
+        }
+
+        // Layer 2: Active pushed route with crisp spring Push / Pop transitions and Draw-phase Predictive Back.
+        AnimatedContent(
+            targetState = routeStack,
+            contentKey = { stack -> stack.size to stack.lastOrNull() },
+            transitionSpec = {
+                val pushing = targetState.size > initialState.size
+                if (pushing) {
+                    (slideInHorizontally(
+                        animationSpec = spring(dampingRatio = 0.92f, stiffness = 500f),
+                        initialOffsetX = { fullWidth -> (fullWidth * 0.28f).toInt() },
+                    ) + fadeIn(tween(180, easing = FastOutSlowInEasing)))
+                        .togetherWith(
+                            slideOutHorizontally(
+                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                targetOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt() },
+                            ) + fadeOut(tween(150)),
+                        )
+                } else {
+                    (slideInHorizontally(
+                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        initialOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt() },
+                    ) + fadeIn(tween(160)))
+                        .togetherWith(
+                            slideOutHorizontally(
+                                animationSpec = tween(210, easing = FastOutSlowInEasing),
+                                targetOffsetX = { fullWidth -> (fullWidth * 0.26f).toInt() },
+                            ) + fadeOut(tween(160)),
+                        )
+                }
+            },
+            label = "route_stack_transition",
+        ) { targetStack ->
+            val targetRoute = targetStack.lastOrNull()
+            if (targetRoute != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val p = backProgressProvider().coerceIn(0f, 1f)
+                            if (p > 0.001f) {
+                                // Decelerated predictive-back curve matching Android 15/16 Material motion.
+                                val eased = 1f - (1f - p) * (1f - p)
+                                val scale = 1f - eased * 0.11f
+                                val edgeSign = if (backSwipeEdgeProvider() == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = edgeSign * eased * 34.dp.toPx()
+                                translationY = (backTouchYDeltaProvider() * 0.06f).coerceIn(-28.dp.toPx(), 28.dp.toPx())
+                                shadowElevation = eased * 18.dp.toPx()
+                                shape = RoundedCornerShape((eased * 28f).dp)
+                                clip = true
+                            }
+                        }
+                        .background(colors.desk),
+                ) {
+                    RouteDispatcher(
+                        app = app,
+                        route = targetRoute,
+                        activity = activity,
+                        onBack = onBack,
+                        onNavigate = onNavigate,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -703,12 +891,20 @@ private fun PhoneFloatingBottomBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val haptic = LocalHapticFeedback.current
     val tabs = listOf(
         Triple(AppSection.Sessions, KettuStrings.t("Sessions"), KettuIcon.Sessions),
         Triple(AppSection.Bots, KettuStrings.t("Bots"), KettuIcon.Bot),
         Triple(AppSection.Artifacts, KettuStrings.t("Artifacts"), KettuIcon.Artifacts),
         Triple(AppSection.Usage, KettuStrings.t("Usage"), KettuIcon.Usage),
     )
+    val selectedTabIndex = tabs.indexOfFirst { it.first == section }.coerceAtLeast(0)
+    val animatedTabIndex = animateFloatAsState(
+        targetValue = selectedTabIndex.toFloat(),
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = 540f),
+        label = "bottom_bar_pill",
+    )
+    val pillColor = colors.subtle
     val dockHeight = if (showLabels) 58.dp else 54.dp
 
     Row(
@@ -716,7 +912,7 @@ private fun PhoneFloatingBottomBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 左侧 4-Tab 浅色半透毛玻璃感胶囊
+        // 左侧 4-Tab 浅色半透毛玻璃感胶囊（Draw 阶段弹簧滑动高亮指示器）
         Surface(
             modifier = Modifier
                 .weight(1f)
@@ -729,12 +925,28 @@ private fun PhoneFloatingBottomBar(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                    .drawBehind {
+                        val slotW = size.width / tabs.size.toFloat()
+                        val left = animatedTabIndex.value.coerceIn(0f, (tabs.size - 1).toFloat()) * slotW
+                        val radius = size.height / 2f
+                        drawRoundRect(
+                            color = pillColor,
+                            topLeft = Offset(left, 0f),
+                            size = Size(slotW, size.height),
+                            cornerRadius = CornerRadius(radius, radius),
+                        )
+                    },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
                 tabs.forEach { (tabSection, label, icon) ->
                     val selected = section == tabSection
+                    val iconScale = animateFloatAsState(
+                        targetValue = if (selected) 1.07f else 1f,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 620f),
+                        label = "tab_icon_scale",
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -745,13 +957,22 @@ private fun PhoneFloatingBottomBar(
                                 this.selected = selected
                             }
                             .clip(CircleShape)
-                            .background(if (selected) colors.subtle else Color.Transparent)
-                            .clickable { onSelectSection(tabSection) },
+                            .clickable {
+                                if (!selected) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                onSelectSection(tabSection)
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.graphicsLayer {
+                                val s = iconScale.value
+                                scaleX = s
+                                scaleY = s
+                            },
                         ) {
                             Box(contentAlignment = Alignment.TopEnd) {
                                 KettuIconView(
@@ -1102,11 +1323,12 @@ private fun TabletNavRow(
 // ============================================================================
 
 @Composable
-private fun ComputerMenuOverlay(
+private fun AnimatedVisibilityScope.ComputerMenuOverlay(
     hostPairs: List<Pair<HostModel, HostUiState>>,
     selectedHostId: String?,
     regionSnapshot: RelayRegionService.Snapshot,
     relayMain: String,
+    backProgressProvider: () -> Float,
     onSelectHost: (String?) -> Unit,
     onManageComputers: () -> Unit,
     onAddComputer: () -> Unit,
@@ -1125,16 +1347,41 @@ private fun ComputerMenuOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                val p = backProgressProvider().coerceIn(0f, 1f)
+                alpha = 1f - p * 0.45f
+            }
             .background(Color.Black.copy(alpha = if (colors.isDark) 0.42f else 0.14f))
             .clickable(interactionSource = interaction, indication = null, onClick = onDismiss),
         contentAlignment = Alignment.TopStart,
     ) {
         Surface(
             modifier = Modifier
+                .animateEnterExit(
+                    enter = scaleIn(
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 560f),
+                        initialScale = 0.92f,
+                        transformOrigin = TransformOrigin(0.25f, 0f),
+                    ) + fadeIn(tween(150)),
+                    exit = scaleOut(
+                        animationSpec = tween(130, easing = FastOutSlowInEasing),
+                        targetScale = 0.94f,
+                        transformOrigin = TransformOrigin(0.25f, 0f),
+                    ) + fadeOut(tween(120)),
+                )
                 .statusBarsPadding()
                 .padding(top = 56.dp, start = 16.dp, end = 16.dp)
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
+                .graphicsLayer {
+                    val p = backProgressProvider().coerceIn(0f, 1f)
+                    val s = 1f - p * 0.12f
+                    transformOrigin = TransformOrigin(0.25f, 0f)
+                    scaleX = s
+                    scaleY = s
+                    translationY = -p * 18.dp.toPx()
+                    alpha = 1f - p * 0.55f
+                }
                 .shadow(elevation = 20.dp, shape = cardShape, ambientColor = Color.Black.copy(alpha = 0.2f))
                 .border(0.5.dp, colors.line, cardShape)
                 .clickable(

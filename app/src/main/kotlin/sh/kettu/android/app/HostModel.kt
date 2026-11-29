@@ -18,7 +18,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import sh.kettu.android.system.DaemonReleaseCheck
+import sh.kettu.android.system.DaemonUpdateHelper
+import sh.kettu.android.system.DaemonUpdateState
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.kit.client.HostClient
 import sh.kettu.kit.client.MobileDeviceClient
@@ -78,6 +82,8 @@ import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.SessionDraft
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.TaskSummary
+import sh.kettu.kit.model.TerminalCommand
+import sh.kettu.kit.model.TerminalEvent
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ThreadState
@@ -144,6 +150,8 @@ data class HostUiState(
     val hostDetails: HostDetails? = null,
     /** 远程更新全生命周期客户端状态机（含瞬时操作态、跨断连重启会话与升级完成提示）。 */
     val updateTracker: HostUpdateTracker = HostUpdateTracker(),
+    /** 无头 Daemon 主机的移动端自检版本与一键 `kettu update` 执行状态。 */
+    val daemonUpdate: DaemonUpdateState = DaemonUpdateState(),
     val load: HostLoad? = null,
     val liveLoad: LiveLoad? = null,
     val sessions: List<SessionSummary> = emptyList(),
@@ -203,6 +211,15 @@ data class HostUiState(
     fun updateBadge(): HostUpdateBadge? {
         if (isRestartingForUpdate) {
             return HostUpdateBadge(KettuStrings.t("Restarting…"), HostUpdateBadge.Tone.Blue)
+        }
+        if (hostDetails?.updates == false) {
+            if (daemonUpdate.updating) {
+                return HostUpdateBadge(KettuStrings.t("Updating…"), HostUpdateBadge.Tone.Blue)
+            }
+            if (daemonUpdate.hasUpdateFor(effectiveVersion)) {
+                return HostUpdateBadge(KettuStrings.t("Update"), HostUpdateBadge.Tone.Blue)
+            }
+            return null
         }
         val status = updateStatus ?: return updateReadyVersion?.takeIf { it.isNotBlank() }?.let {
             HostUpdateBadge(KettuStrings.t("Update ready"), HostUpdateBadge.Tone.Blue)
@@ -1268,6 +1285,17 @@ class HostModel(
                 nowMs = nowMs(),
             )
         }
+        if (!supportsUpdates) {
+            // Reconcile daemon update state after reconnect (e.g. daemon restarted onto new version)
+            _state.update { cur ->
+                if (cur.daemonUpdate.updating) {
+                    cur.copy(daemonUpdate = cur.daemonUpdate.copy(updating = false, terminalId = null))
+                } else {
+                    cur
+                }
+            }
+            scope.launch { checkDaemonUpdate(force = false) }
+        }
     }
 
     /** 主动拉取一次主机更新状态并应用到状态机。 */
@@ -1427,6 +1455,227 @@ class HostModel(
     /** 关闭升级成功后的一次性完成提示横幅。 */
     fun dismissCompletedUpdate() {
         updateTrackerState { it.dismissCompletedUpdate() }
+    }
+
+    private var daemonUpdateJob: Job? = null
+
+    /**
+     * Self-checks the latest official Kettu daemon release on mobile (15-minute throttle unless
+     * [force] is true) so headless daemon hosts (`host.info.updates == false`) show live update
+     * status and release notes.
+     */
+    suspend fun checkDaemonUpdate(force: Boolean = false): Result<DaemonReleaseCheck> {
+        val current = _state.value.daemonUpdate
+        val now = nowMs()
+        if (!force && current.latest != null && now - current.latest.checkedAtMs < 15 * 60_000L) {
+            return Result.success(current.latest)
+        }
+        if (current.checking) {
+            return current.latest?.let { Result.success(it) }
+                ?: Result.failure(IllegalStateException("Already checking daemon updates"))
+        }
+        _state.update { it.copy(daemonUpdate = it.daemonUpdate.copy(checking = true, error = null)) }
+        return runCatching {
+            withContext(Dispatchers.IO) { DaemonUpdateHelper.fetchLatestRelease(nowMs = nowMs()) }
+        }.onSuccess { check ->
+            _state.update {
+                it.copy(
+                    daemonUpdate = it.daemonUpdate.copy(
+                        checking = false,
+                        latest = check,
+                        error = null,
+                    ),
+                )
+            }
+        }.onFailure { err ->
+            if (err is CancellationException) {
+                _state.update { it.copy(daemonUpdate = it.daemonUpdate.copy(checking = false)) }
+                throw err
+            }
+            _state.update {
+                it.copy(
+                    daemonUpdate = it.daemonUpdate.copy(
+                        checking = false,
+                        error = err.message,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Triggers `kettu update` on a headless daemon host via Kettu's encrypted terminal channel,
+     * streaming ANSI-cleaned output into [HostUiState.daemonUpdate] and smoothly handing off to
+     * [HostUpdateTracker] when the daemon restarts to apply the new release.
+     */
+    suspend fun runDaemonSelfUpdate(): Result<Unit> {
+        val cur = _state.value
+        if (!isOnline) {
+            return Result.failure(IllegalStateException(if (KettuStrings.isChinese()) "主机当前离线" else "Computer is offline"))
+        }
+        if (!cur.terminalAllowed) {
+            return Result.failure(
+                IllegalStateException(
+                    if (KettuStrings.isChinese()) {
+                        "该主机未开启远程终端权限，请先在远程访问设置中启用终端，或手动执行 kettu update"
+                    } else {
+                        "Remote terminal is disabled on this host. Enable it in Remote Access settings or run kettu update manually."
+                    },
+                ),
+            )
+        }
+        if (cur.daemonUpdate.updating) return Result.success(Unit)
+
+        val workDir = cur.projects.firstOrNull()?.path
+            ?: cur.sessions.firstOrNull { !it.scratch && it.projectPath.isNotBlank() }?.projectPath
+            ?: "/"
+        val targetVersion = cur.daemonUpdate.latest?.latestVersion
+        val startVersion = cur.effectiveVersion
+
+        _state.update {
+            it.copy(
+                daemonUpdate = it.daemonUpdate.copy(
+                    updating = true,
+                    terminalId = null,
+                    logLines = listOf(
+                        if (KettuStrings.isChinese()) "$ kettu update（正在启动远程终端…）" else "$ kettu update (starting remote terminal…)",
+                    ),
+                    exitCode = null,
+                    error = null,
+                ),
+            )
+        }
+
+        return runCatching {
+            val created = terminals.create(
+                projectPath = workDir,
+                cols = 100,
+                rows = 24,
+                command = TerminalCommand(
+                    text = DaemonUpdateHelper.buildUpdateShellCommand(),
+                    run = true,
+                ),
+            )
+            _state.update {
+                it.copy(daemonUpdate = it.daemonUpdate.copy(terminalId = created.id))
+            }
+            val replay = runCatching { terminals.attach(created.id) }.getOrDefault("")
+            if (replay.isNotBlank()) {
+                _state.update { st ->
+                    st.copy(
+                        daemonUpdate = st.daemonUpdate.copy(
+                            logLines = DaemonUpdateHelper.appendTerminalLog(st.daemonUpdate.logLines, replay),
+                        ),
+                    )
+                }
+            }
+
+            daemonUpdateJob?.cancel()
+            daemonUpdateJob = scope.launch {
+                var finished = false
+                try {
+                    channel.events.collect { raw ->
+                        val obj = raw.payload as? JsonObject ?: return@collect
+                        when (val ev = TerminalEvent.fromJson(obj)) {
+                            is TerminalEvent.Data -> if (ev.id == created.id) {
+                                _state.update { st ->
+                                    st.copy(
+                                        daemonUpdate = st.daemonUpdate.copy(
+                                            logLines = DaemonUpdateHelper.appendTerminalLog(st.daemonUpdate.logLines, ev.data),
+                                        ),
+                                    )
+                                }
+                                runCatching { terminals.ack(created.id, ev.data.length) }
+                            }
+                            is TerminalEvent.Replay -> if (ev.id == created.id) {
+                                _state.update { st ->
+                                    st.copy(
+                                        daemonUpdate = st.daemonUpdate.copy(
+                                            logLines = DaemonUpdateHelper.appendTerminalLog(st.daemonUpdate.logLines, ev.replay),
+                                        ),
+                                    )
+                                }
+                            }
+                            is TerminalEvent.Info -> if (ev.info.id == created.id && ev.info.exitCode != null) {
+                                val code = ev.info.exitCode
+                                finished = true
+                                val expectingRestart = code == 0 && targetVersion != null &&
+                                    (startVersion == null || sh.kettu.kit.update.AppUpdateHelper.isNewer(targetVersion, startVersion))
+                                _state.update { st ->
+                                    st.copy(
+                                        daemonUpdate = st.daemonUpdate.copy(
+                                            updating = false,
+                                            exitCode = code,
+                                            error = if (code != 0) {
+                                                if (KettuStrings.isChinese()) "kettu update 退出码：$code" else "kettu update exited with code $code"
+                                            } else {
+                                                null
+                                            },
+                                        ),
+                                    )
+                                }
+                                runCatching { terminals.kill(created.id) }
+                                if (expectingRestart) {
+                                    // Trigger host info refresh / restart tracker in case service restarts shortly after exit.
+                                    updateTrackerState {
+                                        it.beginAction(HostUpdateTracker.PendingAction.Restarting)
+                                            .finishAction(returnedStatus = null, expectedRestart = true, nowMs = nowMs())
+                                    }
+                                    scope.launch {
+                                        delay(3_000L)
+                                        if (isOnline) refreshUpdateAdminState()
+                                    }
+                                } else if (code == 0) {
+                                    scope.launch { refreshUpdateAdminState() }
+                                }
+                                cancel()
+                            }
+                            is TerminalEvent.Removed -> if (ev.id == created.id) {
+                                finished = true
+                                _state.update { st ->
+                                    st.copy(daemonUpdate = st.daemonUpdate.copy(updating = false, terminalId = null))
+                                }
+                                cancel()
+                            }
+                            else -> Unit
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Expected when the daemon service restarts mid-update and drops the connection.
+                    if (!finished) {
+                        val now = nowMs()
+                        updateTrackerState {
+                            it.beginAction(HostUpdateTracker.PendingAction.Restarting)
+                                .finishAction(returnedStatus = null, expectedRestart = true, nowMs = now)
+                                .connectionChanged(connected = false, nowMs = now)
+                        }
+                        _state.update { st ->
+                            st.copy(
+                                daemonUpdate = st.daemonUpdate.copy(
+                                    updating = false,
+                                    logLines = DaemonUpdateHelper.appendTerminalLog(
+                                        st.daemonUpdate.logLines,
+                                        if (KettuStrings.isChinese()) "Daemon 正在重启以应用更新，等待自动重连…" else "Daemon restarting to apply update, reconnecting…",
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            Unit
+        }.onFailure { err ->
+            _state.update { st ->
+                st.copy(
+                    daemonUpdate = st.daemonUpdate.copy(
+                        updating = false,
+                        error = err.message,
+                    ),
+                )
+            }
+        }
     }
 
     private fun applyUpdateStatus(status: HostUpdateStatus) {

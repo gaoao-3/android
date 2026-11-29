@@ -356,9 +356,39 @@ private fun mergeUsageTotals(totals: List<UsageTotal>): UsageTotal {
     )
 }
 
-/** 顶部时间范围分段枚举（7D / 30D / 90D / Year / Custom）。 */
+/** Top time-range segmented control presets (1D / 7D / 30D / 90D / Year / Custom). */
 private enum class UsageRangeSegment {
-    D7, D30, D90, YEAR, CUSTOM
+    D1, D7, D30, D90, YEAR, CUSTOM
+}
+
+private const val USAGE_PREFS_NAME = "kettu_usage_prefs"
+private const val KEY_USAGE_RANGE_PRESET = "usage_range_preset"
+
+private fun loadSavedUsageRange(context: android.content.Context): UsageRange {
+    val prefs = context.getSharedPreferences(USAGE_PREFS_NAME, android.content.Context.MODE_PRIVATE)
+    return when (prefs.getString(KEY_USAGE_RANGE_PRESET, null)) {
+        "1d" -> UsageRange.Days(1)
+        "7d" -> UsageRange.Days(7)
+        "30d" -> UsageRange.Days(30)
+        "90d" -> UsageRange.Days(90)
+        "365d" -> UsageRange.Days(365)
+        else -> UsageRange.Days(30)
+    }
+}
+
+private fun saveUsageRangePreset(context: android.content.Context, range: UsageRange) {
+    val key = when (range) {
+        UsageRange.Days(1) -> "1d"
+        UsageRange.Days(7) -> "7d"
+        UsageRange.Days(30) -> "30d"
+        UsageRange.Days(90) -> "90d"
+        UsageRange.Days(365) -> "365d"
+        else -> return
+    }
+    context.getSharedPreferences(USAGE_PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        .edit()
+        .putString(KEY_USAGE_RANGE_PRESET, key)
+        .apply()
 }
 
 // ============================================================================
@@ -390,7 +420,7 @@ fun UsageTabScreen(
 
     var selectedAgentFilter by remember { mutableStateOf<String?>(null) }
     var usageScope by remember { mutableStateOf(UsageScope.COMPUTER) }
-    var usageRange by remember { mutableStateOf<UsageRange>(UsageRange.Days(30)) }
+    var usageRange by remember { mutableStateOf(loadSavedUsageRange(app.context)) }
     var metric by remember { mutableStateOf(UsageMetric.COST) }
 
     // 远端汇总数据状态
@@ -576,6 +606,7 @@ fun UsageTabScreen(
     }
 
     val activeSegment = when (usageRange) {
+        UsageRange.Days(1) -> UsageRangeSegment.D1
         UsageRange.Days(7) -> UsageRangeSegment.D7
         UsageRange.Days(30) -> UsageRangeSegment.D30
         UsageRange.Days(90) -> UsageRangeSegment.D90
@@ -763,7 +794,7 @@ fun UsageTabScreen(
                     }
                 }
 
-                // 2. 时间范围分段条（7D / 30D / 90D / Year / Custom）+ 当前区间标签
+                // 2. 时间范围分段条（1D / 7D / 30D / 90D / Year / Custom）+ 当前区间标签
                 item(key = "range_controls") {
                     Column(
                         modifier = Modifier
@@ -773,19 +804,37 @@ fun UsageTabScreen(
                     ) {
                         KettuSegmentedControl(
                             options = listOf(
+                                UsageRangeSegment.D1 to "1D",
                                 UsageRangeSegment.D7 to "7D",
                                 UsageRangeSegment.D30 to "30D",
                                 UsageRangeSegment.D90 to "90D",
                                 UsageRangeSegment.YEAR to trU(isZh, "Year", "全年"),
-                                UsageRangeSegment.CUSTOM to trU(isZh, "Custom", "自定义"),
+                                UsageRangeSegment.CUSTOM to trU(isZh, "Custom", "自定"),
                             ),
                             selected = activeSegment,
                             onSelect = { seg ->
+                                selectedTrendIndex = null
                                 when (seg) {
-                                    UsageRangeSegment.D7 -> usageRange = UsageRange.Days(7)
-                                    UsageRangeSegment.D30 -> usageRange = UsageRange.Days(30)
-                                    UsageRangeSegment.D90 -> usageRange = UsageRange.Days(90)
-                                    UsageRangeSegment.YEAR -> usageRange = UsageRange.Days(365)
+                                    UsageRangeSegment.D1 -> {
+                                        usageRange = UsageRange.Days(1)
+                                        saveUsageRangePreset(app.context, usageRange)
+                                    }
+                                    UsageRangeSegment.D7 -> {
+                                        usageRange = UsageRange.Days(7)
+                                        saveUsageRangePreset(app.context, usageRange)
+                                    }
+                                    UsageRangeSegment.D30 -> {
+                                        usageRange = UsageRange.Days(30)
+                                        saveUsageRangePreset(app.context, usageRange)
+                                    }
+                                    UsageRangeSegment.D90 -> {
+                                        usageRange = UsageRange.Days(90)
+                                        saveUsageRangePreset(app.context, usageRange)
+                                    }
+                                    UsageRangeSegment.YEAR -> {
+                                        usageRange = UsageRange.Days(365)
+                                        saveUsageRangePreset(app.context, usageRange)
+                                    }
                                     UsageRangeSegment.CUSTOM -> showCustomRangeSheet = true
                                 }
                             },
@@ -807,7 +856,11 @@ fun UsageTabScreen(
                             ) {
                                 KettuIconView(KettuIcon.Calendar, size = 14.dp, tint = colors.control)
                                 Text(
-                                    text = formatDayRangeLabel(activeDayRange, isZh),
+                                    text = if (isOneDay) {
+                                        "${formatDayRangeLabel(activeDayRange, isZh)} · ${trU(isZh, "Hourly", "按小时")}"
+                                    } else {
+                                        formatDayRangeLabel(activeDayRange, isZh)
+                                    },
                                     style = KettuType.facts,
                                     color = colors.ink2,
                                 )
@@ -877,6 +930,7 @@ fun UsageTabScreen(
                         figures = figures,
                         rangeTotal = rangeTotal,
                         scope = usageScope,
+                        isOneDay = isOneDay,
                         loading = loading && figures.tokens == 0,
                         isZh = isZh,
                         modifier = Modifier.padding(horizontal = 16.dp),
@@ -994,6 +1048,7 @@ fun UsageTabScreen(
             isZh = isZh,
             onApply = { chosen ->
                 usageRange = chosen
+                saveUsageRangePreset(app.context, chosen)
                 showCustomRangeSheet = false
             },
             onDismiss = { showCustomRangeSheet = false },
@@ -1356,6 +1411,7 @@ private fun OverviewMetricsCard(
     figures: sh.kettu.kit.model.UsageFigures,
     rangeTotal: UsageTotal,
     scope: UsageScope,
+    isOneDay: Boolean,
     loading: Boolean,
     isZh: Boolean,
     modifier: Modifier = Modifier,
@@ -1405,7 +1461,11 @@ private fun OverviewMetricsCard(
                 MetricTile(
                     label = trU(isZh, "Total tokens", "Token 总量"),
                     value = formatCompactNumber(totalTokens.toDouble()),
-                    sub = trU(isZh, "${figures.activeDays}/${max(1, figures.days)} active days", "活跃 ${figures.activeDays}/${max(1, figures.days)} 天"),
+                    sub = if (isOneDay) {
+                        trU(isZh, "${figures.activeDays}/${max(1, figures.days)} active hrs", "活跃 ${figures.activeDays}/${max(1, figures.days)} 小时")
+                    } else {
+                        trU(isZh, "${figures.activeDays}/${max(1, figures.days)} active days", "活跃 ${figures.activeDays}/${max(1, figures.days)} 天")
+                    },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -1741,8 +1801,16 @@ private fun InteractiveTrendChartCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     val avgText = figures.average?.let {
-                        trU(isZh, "Avg ${formatMetricValue(it, metric, scope)}/day", "日均 ${formatMetricValue(it, metric, scope)}")
-                    } ?: trU(isZh, "Touch or drag bars to inspect", "点击或滑动柱条查看每日明细")
+                        if (unit == TrendUnit.HOUR) {
+                            trU(isZh, "Avg ${formatMetricValue(it, metric, scope)}/hr", "时均 ${formatMetricValue(it, metric, scope)}")
+                        } else {
+                            trU(isZh, "Avg ${formatMetricValue(it, metric, scope)}/day", "日均 ${formatMetricValue(it, metric, scope)}")
+                        }
+                    } ?: if (unit == TrendUnit.HOUR) {
+                        trU(isZh, "Touch or drag bars to inspect", "点击或滑动柱条查看每小时明细")
+                    } else {
+                        trU(isZh, "Touch or drag bars to inspect", "点击或滑动柱条查看每日明细")
+                    }
                     Text(text = avgText, style = KettuType.facts, color = colors.ink3)
                     figures.peak?.let { pk ->
                         Text(

@@ -168,11 +168,15 @@ fun HostDashboardScreen(
         }
     }
 
-    val pendingUpdateVersion = remember(updates, hostUi.updateReadyVersion) {
-        when (val st = updates?.state) {
-            is HostUpdateStatus.State.Ready -> if (updates.dismissed != st.version) st.version else null
-            is HostUpdateStatus.State.Available -> if (updates.dismissed != st.version) st.version else null
-            else -> hostUi.updateReadyVersion
+    val pendingUpdateVersion = remember(updates, hostUi.updateReadyVersion, hostUi.daemonUpdate, hostUi.effectiveVersion) {
+        if (hostUi.hostDetails?.updates == false && hostUi.daemonUpdate.hasUpdateFor(hostUi.effectiveVersion)) {
+            hostUi.daemonUpdate.latest?.latestVersion
+        } else {
+            when (val st = updates?.state) {
+                is HostUpdateStatus.State.Ready -> if (updates.dismissed != st.version) st.version else null
+                is HostUpdateStatus.State.Available -> if (updates.dismissed != st.version) st.version else null
+                else -> hostUi.updateReadyVersion
+            }
         }
     }
 

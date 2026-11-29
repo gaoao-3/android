@@ -391,7 +391,11 @@ internal class FluidCloudReducer {
                         s.branch?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
                     }
                 }
-                if (userPrompt != null && freshLiveReply == null && !startsWith("问:") && !startsWith("\"")) {
+                val promptAlreadyInTitle = userPrompt != null && (
+                    title.contains(userPrompt.take(12), ignoreCase = true) ||
+                        userPrompt.contains(title.take(12), ignoreCase = true)
+                    )
+                if (userPrompt != null && freshLiveReply == null && !promptAlreadyInTitle && !startsWith("问:") && !startsWith("\"")) {
                     append(if (zh) " · 问「${userPrompt.take(20)}」" else " · \"${userPrompt.take(20)}\"")
                 } else if (length < 28 && !contains(lead.hostName)) {
                     append(" · ${lead.hostName}")
