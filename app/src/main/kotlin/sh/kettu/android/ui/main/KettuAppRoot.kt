@@ -26,6 +26,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -597,17 +598,19 @@ private fun PhoneMainShell(
             }
         }
 
-        // Scrim between background layer and foreground route card during transitions & predictive back
-        // (also intercepts stray touches so pushed routes never leak clicks to underlying tabs).
+        // Scrim between background layer and foreground route card during transitions & predictive back.
+        // Consumes pointer events without adding an unlabeled CLICKABLE node to the accessibility tree.
         if (hasActiveRoute) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    )
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    }
                     .drawBehind {
                         val p = backProgressProvider().coerceIn(0f, 1f)
                         val scrimAlpha = (0.20f * (1f - p)).coerceIn(0f, 0.25f)

@@ -296,7 +296,8 @@ fun ComposerTray(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.tray)
-            .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp),
+            .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp)
+            .padding(bottom = if (cornerMetrics.imeVisible) 6.dp else 0.dp),
     ) {
         HorizontalDivider(color = colors.line, thickness = 0.5.dp)
 
