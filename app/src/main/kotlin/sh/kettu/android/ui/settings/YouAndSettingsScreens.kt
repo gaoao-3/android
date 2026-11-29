@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -94,6 +95,7 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.system.FluidCloudStyle
+import sh.kettu.android.system.FluidPreviewKind
 import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.app.YouSubPage
 import sh.kettu.android.system.BiometricHelper
@@ -2853,9 +2855,20 @@ private fun NotificationsSettingsSubScreen(
 
     var systemGranted by remember { mutableStateOf(app.notifications.hasPermission()) }
     var promotedGranted by remember { mutableStateOf(app.notifications.canPostPromotedNotifications()) }
+    var batteryIgnored by remember {
+        mutableStateOf(
+            runCatching {
+                activity.getSystemService(PowerManager::class.java)
+                    ?.isIgnoringBatteryOptimizations(activity.packageName) == true
+            }.getOrDefault(false),
+        )
+    }
     var masterEnabled by remember { mutableStateOf(app.notifications.enabled) }
     var liveUpdates by remember { mutableStateOf(app.notifications.liveUpdatesEnabled) }
     var fluidStyle by remember { mutableStateOf(app.notifications.fluidCloudStyle) }
+    var fluidHaptics by remember { mutableStateOf(app.notifications.fluidCloudHapticAlerts) }
+    var fluidPreviewActive by remember { mutableStateOf(app.notifications.isFluidCloudPreviewActive) }
+    var fluidDiagnostic by remember { mutableStateOf(app.notifications.fluidCloudDiagnosticSummary) }
     var keepAliveInBackground by remember { mutableStateOf(app.notifications.keepAliveInBackgroundEnabled) }
     // 锁屏隐私开关：开启表示隐藏敏感会话与命令内容（对应 showLockScreenDetails == false）
     var hideLockScreenContent by remember { mutableStateOf(!app.notifications.showLockScreenDetails) }
@@ -2877,6 +2890,12 @@ private fun NotificationsSettingsSubScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 systemGranted = app.notifications.hasPermission()
                 promotedGranted = app.notifications.canPostPromotedNotifications()
+                batteryIgnored = runCatching {
+                    activity.getSystemService(PowerManager::class.java)
+                        ?.isIgnoringBatteryOptimizations(activity.packageName) == true
+                }.getOrDefault(false)
+                fluidPreviewActive = app.notifications.isFluidCloudPreviewActive
+                fluidDiagnostic = app.notifications.fluidCloudDiagnosticSummary
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -3138,6 +3157,7 @@ private fun NotificationsSettingsSubScreen(
                                                 fluidStyle = st
                                                 app.notifications.fluidCloudStyle = st
                                                 app.syncWidgetsAndLiveNotifications()
+                                                fluidDiagnostic = app.notifications.fluidCloudDiagnosticSummary
                                             }
                                             .padding(vertical = 8.dp),
                                         contentAlignment = Alignment.Center,
@@ -3152,7 +3172,86 @@ private fun NotificationsSettingsSubScreen(
                                     }
                                 }
                             }
+                            // 流体云即时预览测试按钮（无需等待真实会话即可在 ColorOS 17 测试 3 种样式与提问/回复摘要）
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                val previews = listOf(
+                                    FluidPreviewKind.RUNNING to (if (KettuStrings.isChinese()) "预览运行" else "Run"),
+                                    FluidPreviewKind.WAITING to (if (KettuStrings.isChinese()) "预览审批" else "Wait"),
+                                    FluidPreviewKind.DONE to (if (KettuStrings.isChinese()) "预览摘要" else "Done"),
+                                )
+                                previews.forEach { (kind, lbl) ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.subtle)
+                                            .clickable(enabled = controlsActive && liveUpdates) {
+                                                app.notifications.showFluidCloudPreview(kind)
+                                                fluidPreviewActive = app.notifications.isFluidCloudPreviewActive
+                                                fluidDiagnostic = app.notifications.fluidCloudDiagnosticSummary
+                                            }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = lbl,
+                                            style = KettuType.tag,
+                                            color = if (controlsActive && liveUpdates) colors.ink else colors.faint,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                if (fluidPreviewActive) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.danger.copy(alpha = 0.14f))
+                                            .clickable {
+                                                app.notifications.clearFluidCloudPreview()
+                                                fluidPreviewActive = false
+                                                fluidDiagnostic = app.notifications.fluidCloudDiagnosticSummary
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = if (KettuStrings.isChinese()) "关闭" else "Stop",
+                                            style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.danger,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                            fluidDiagnostic?.let { diag ->
+                                Text(
+                                    text = if (KettuStrings.isChinese()) "最近渲染：$diag" else "Last render: $diag",
+                                    style = KettuType.facts,
+                                    color = colors.faint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
+                        SettingsRowDivider()
+                        SettingsToggleRow(
+                            title = if (KettuStrings.isChinese()) "待审批 / 出错轻震提醒" else "Haptic nudge on approval or error",
+                            subtitle = if (KettuStrings.isChinese()) {
+                                "新审批或任务异常出现时轻震一次，普通进度刷新保持静音"
+                            } else {
+                                "Gently vibrate once when a new approval or error appears"
+                            },
+                            icon = KettuIcon.Activity,
+                            checked = fluidHaptics,
+                            enabled = controlsActive && liveUpdates,
+                            onCheckedChange = { on ->
+                                fluidHaptics = on
+                                app.notifications.fluidCloudHapticAlerts = on
+                            },
+                        )
                     }
                     SettingsRowDivider()
                     SettingsToggleRow(
@@ -3169,6 +3268,33 @@ private fun NotificationsSettingsSubScreen(
                             keepAliveInBackground = on
                             app.notifications.keepAliveInBackgroundEnabled = on
                             app.syncWidgetsAndLiveNotifications()
+                        },
+                    )
+                    SettingsRowDivider()
+                    SettingsItemRow(
+                        title = if (KettuStrings.isChinese()) "电池优化白名单" else "Battery optimization whitelist",
+                        subtitle = if (batteryIgnored) {
+                            if (KettuStrings.isChinese()) "已设为不受限制，息屏后流体云更新更稳定" else "Unrestricted for reliable background updates"
+                        } else {
+                            if (KettuStrings.isChinese()) "建议放行以防 ColorOS 息屏冻结长连接" else "Allow unrestricted background use"
+                        },
+                        icon = KettuIcon.Settings,
+                        value = if (batteryIgnored) {
+                            if (KettuStrings.isChinese()) "已放行" else "Allowed"
+                        } else {
+                            if (KettuStrings.isChinese()) "去设置" else "Configure"
+                        },
+                        valueColor = if (batteryIgnored) colors.ok else colors.warning,
+                        showChevron = true,
+                        onClick = {
+                            val reqIntent = Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${activity.packageName}"),
+                            )
+                            val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            if (runCatching { activity.startActivity(reqIntent) }.isFailure) {
+                                runCatching { activity.startActivity(fallback) }
+                            }
                         },
                     )
                     SettingsRowDivider()

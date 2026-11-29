@@ -89,10 +89,46 @@ class KettuNotificationManager(private val context: Context) {
         get() = FluidCloudStyle.fromPref(prefs.getString("fluidCloudStyle", null))
         set(value) = prefs.edit().putString("fluidCloudStyle", value.prefValue).apply()
 
+    var fluidCloudHapticAlerts: Boolean
+        get() = prefs.getBoolean("fluidCloudHapticAlerts", true)
+        set(value) = prefs.edit().putBoolean("fluidCloudHapticAlerts", value).apply()
+
     fun canPostPromotedNotifications(): Boolean = fluidCloud.canPostPromoted()
+
+    val isFluidCloudPreviewActive: Boolean get() = fluidCloud.isPreviewActive
+
+    val fluidCloudDiagnosticSummary: String? get() = fluidCloud.diagnosticSummary
+
+    fun showFluidCloudPreview(kind: FluidPreviewKind) {
+        fluidCloud.showPreview(
+            kind = kind,
+            enabled = enabled,
+            liveUpdatesEnabled = liveUpdatesEnabled,
+            hasPermission = hasPermission(),
+            showLockScreenDetails = showLockScreenDetails,
+            style = fluidCloudStyle,
+        )
+    }
+
+    fun clearFluidCloudPreview() {
+        fluidCloud.clearPreview()
+    }
 
     fun dismissFluidCloud() {
         fluidCloud.dismissTransient()
+    }
+
+    fun updateFluidCloudDigest(
+        hostId: String,
+        sessionId: String,
+        updater: (FluidSessionDigest) -> FluidSessionDigest,
+    ): Boolean = fluidCloud.updateDigest(hostId, sessionId, updater)
+
+    fun currentFluidCloudDigest(hostId: String, sessionId: String): FluidSessionDigest? =
+        fluidCloud.currentDigest(hostId, sessionId)
+
+    fun recordFluidCloudQuickReply(hostId: String, sessionId: String, text: String) {
+        fluidCloud.recordQuickReply(hostId, sessionId, text)
     }
 
     fun syncFluidCloud(allSessions: List<HostSessionRef>) {
@@ -102,6 +138,7 @@ class KettuNotificationManager(private val context: Context) {
             hasPermission = hasPermission(),
             showLockScreenDetails = showLockScreenDetails,
             style = fluidCloudStyle,
+            hapticAlerts = fluidCloudHapticAlerts,
             allSessions = allSessions,
         )
     }
@@ -418,6 +455,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
         @Volatile
         var onDismissIsland: (() -> Unit)? = null
+
+        @Volatile
+        var onQuickReply: ((hostId: String, sessionId: String, text: String, isRunning: Boolean) -> Unit)? = null
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -435,6 +475,20 @@ class NotificationActionReceiver : BroadcastReceiver() {
             val hostId = intent.getStringExtra(KettuNotificationManager.EXTRA_HOST_ID) ?: return
             val sessionId = intent.getStringExtra(KettuNotificationManager.EXTRA_SESSION_ID) ?: return
             onCancelSession?.invoke(hostId, sessionId)
+            return
+        }
+        if (intent.action == FluidCloudLiveUpdates.ACTION_QUICK_REPLY) {
+            val hostId = intent.getStringExtra(KettuNotificationManager.EXTRA_HOST_ID) ?: return
+            val sessionId = intent.getStringExtra(KettuNotificationManager.EXTRA_SESSION_ID) ?: return
+            val isRunning = intent.getBooleanExtra(FluidCloudLiveUpdates.EXTRA_IS_RUNNING, false)
+            val replyText = android.app.RemoteInput.getResultsFromIntent(intent)
+                ?.getCharSequence(FluidCloudLiveUpdates.KEY_QUICK_REPLY_TEXT)
+                ?.toString()
+                ?.trim()
+                .orEmpty()
+            if (replyText.isNotEmpty()) {
+                onQuickReply?.invoke(hostId, sessionId, replyText, isRunning)
+            }
             return
         }
         val hostId = intent.getStringExtra(KettuNotificationManager.EXTRA_HOST_ID) ?: return
