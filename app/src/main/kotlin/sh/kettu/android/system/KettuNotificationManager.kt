@@ -131,7 +131,15 @@ class KettuNotificationManager(private val context: Context) {
         fluidCloud.recordQuickReply(hostId, sessionId, text)
     }
 
-    fun syncFluidCloud(allSessions: List<HostSessionRef>) {
+    fun pruneFluidCloud(knownKeys: Set<String>) {
+        fluidCloud.pruneToKnownKeys(knownKeys)
+    }
+
+    fun removeFluidCloudHost(hostId: String) {
+        fluidCloud.removeHost(hostId)
+    }
+
+    fun syncFluidCloud(allSessions: List<HostSessionRef>): FluidCloudLiveUpdates.SyncedLead? =
         fluidCloud.sync(
             enabled = enabled,
             liveUpdatesEnabled = liveUpdatesEnabled,
@@ -141,7 +149,6 @@ class KettuNotificationManager(private val context: Context) {
             hapticAlerts = fluidCloudHapticAlerts,
             allSessions = allSessions,
         )
-    }
 
     /** 是否在有运行中会话或待处理请求且退入后台时按需保持加密长连接。 */
     var keepAliveInBackgroundEnabled: Boolean
@@ -153,7 +160,7 @@ class KettuNotificationManager(private val context: Context) {
             }
         }
 
-    /** 创建通知渠道（Android 8.0+）。 */
+    /** 创建通知渠道（Android 8.0+；API 36+ 仅创建 Promoted Live Updates 渠道，低版本仅创建旧版低优通道）。 */
     fun ensureChannels() {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         val attention = NotificationChannel(
@@ -171,16 +178,21 @@ class KettuNotificationManager(private val context: Context) {
         ).apply {
             description = KettuStrings.t("Finished turns and errors")
         }
-        val live = NotificationChannel(
-            CHANNEL_LIVE,
-            KettuStrings.t("Live updates"),
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = KettuStrings.t("Ongoing requests waiting for your answer")
-            setShowBadge(false)
+        val channels = mutableListOf(attention, updates)
+        if (Build.VERSION.SDK_INT < 36) {
+            channels += NotificationChannel(
+                CHANNEL_LIVE,
+                KettuStrings.t("Live updates"),
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = KettuStrings.t("Ongoing requests waiting for your answer")
+                setShowBadge(false)
+            }
         }
-        nm.createNotificationChannels(listOf(attention, updates, live))
-        fluidCloud.ensureChannel()
+        nm.createNotificationChannels(channels)
+        if (Build.VERSION.SDK_INT >= 36) {
+            fluidCloud.ensureChannel()
+        }
         KettuKeepAliveService.ensureChannel(context)
     }
 

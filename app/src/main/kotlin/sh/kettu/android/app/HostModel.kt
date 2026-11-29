@@ -1029,8 +1029,13 @@ class HostModel(
             .getOrDefault(NotificationChoices())
     }
 
+    /** Synchronously reads cached notification choices if already fetched for this computer. */
+    val cachedNotificationChoices: NotificationChoices?
+        get() = notificationChoices
+
     fun rememberNotificationChoices(choices: NotificationChoices) {
         notificationChoices = choices
+        app?.syncWidgetsAndLiveNotifications()
     }
 
     /**

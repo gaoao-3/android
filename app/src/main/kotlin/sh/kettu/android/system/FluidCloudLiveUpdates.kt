@@ -30,8 +30,10 @@ import sh.kettu.android.theme.renderAgentMarkBitmap
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.PlanProgress
+import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
+import sh.kettu.kit.push.NotificationChoices
 import java.time.Duration
 import java.time.Instant
 import java.util.Locale
@@ -61,6 +63,7 @@ data class HostSessionRef(
     val hostId: String,
     val hostName: String,
     val session: SessionSummary,
+    val choices: NotificationChoices = NotificationChoices(),
 )
 
 /**
@@ -180,6 +183,23 @@ internal class FluidCloudReducer {
         recentEvent = null
     }
 
+    fun pruneToKnownKeys(knownKeys: Set<String>) {
+        previouslyActiveIds.retainAll(knownKeys)
+        completedPlanAlreadyShown.keys.retainAll(knownKeys)
+        incompletePlanSeenInTurn.retainAll(knownKeys)
+        recentEvent?.let { ev ->
+            if ("${ev.ref.hostId}:${ev.ref.session.id}" !in knownKeys) recentEvent = null
+        }
+    }
+
+    fun removeHost(hostId: String) {
+        val prefix = "$hostId:"
+        previouslyActiveIds.removeAll { it.startsWith(prefix) }
+        completedPlanAlreadyShown.keys.removeAll { it.startsWith(prefix) }
+        incompletePlanSeenInTurn.removeAll { it.startsWith(prefix) }
+        if (recentEvent?.ref?.hostId == hostId) recentEvent = null
+    }
+
     private fun planSignature(plan: PlanProgress?, todos: List<PlanItem>): String? {
         if (todos.isNotEmpty()) {
             return todos.joinToString("|") { "${it.status.rawValue}:${it.content}" }
@@ -221,8 +241,15 @@ internal class FluidCloudReducer {
         zh: Boolean = true,
         nowMs: Long = System.currentTimeMillis(),
     ): Snapshot? {
+        val eligible = allSessions.filter { ref ->
+            val s = ref.session
+            s.origin != SessionOrigin.SUBAGENT &&
+                !s.missing &&
+                s.prepared == null &&
+                s.id !in ref.choices.muted
+        }
         val currentActive = mutableSetOf<String>()
-        for (ref in allSessions) {
+        for (ref in eligible) {
             val s = ref.session
             val sid = "${ref.hostId}:${s.id}"
             val digest = digestsByKey[sid]
@@ -251,13 +278,16 @@ internal class FluidCloudReducer {
                 val reason = s.lastTurn?.reason
                 val isLimit = reason == LastTurn.Reason.LIMIT
                 val isErr = s.status == SessionStatus.FAILED || reason == LastTurn.Reason.FAILED || isLimit
-                recentEvent = RecentEvent(
-                    ref = ref,
-                    observedAtMs = nowMs,
-                    isError = isErr,
-                    isLimit = isLimit,
-                    showCompletedPlan = !isErr && hadIncomplete,
-                )
+                val allowed = if (isErr) ref.choices.errors else ref.choices.turnEnded
+                if (allowed) {
+                    recentEvent = RecentEvent(
+                        ref = ref,
+                        observedAtMs = nowMs,
+                        isError = isErr,
+                        isLimit = isLimit,
+                        showCompletedPlan = !isErr && hadIncomplete,
+                    )
+                }
             }
         }
         previouslyActiveIds.clear()
@@ -268,10 +298,10 @@ internal class FluidCloudReducer {
             if (nowMs - ev.observedAtMs > keepMs) recentEvent = null
         }
 
-        val waiting = allSessions
-            .filter { it.session.permissionCount > 0 || it.session.status == SessionStatus.AWAITING_PERMISSION }
+        val waiting = eligible
+            .filter { it.choices.permission && (it.session.permissionCount > 0 || it.session.status == SessionStatus.AWAITING_PERMISSION) }
             .sortedByDescending { it.session.updatedAt }
-        val running = allSessions
+        val running = eligible
             .filter {
                 (it.session.status.isRunning || it.session.turnStartedAt != null) &&
                     it.session.permissionCount <= 0 &&
@@ -667,6 +697,9 @@ class FluidCloudLiveUpdates(private val context: Context) {
     private var activePreviewKind: FluidPreviewKind? = null
 
     @Volatile
+    private var previewAnchoredMs: Long = 0L
+
+    @Volatile
     private var lastDiagnostic: String? = null
 
     private var lastRenderKey: RenderKey? = null
@@ -677,6 +710,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
     val diagnosticSummary: String? get() = lastDiagnostic
 
     fun ensureChannel() {
+        if (Build.VERSION.SDK_INT < 36) return
         val manager = nm ?: return
         val channel = NotificationChannel(
             CHANNEL_LIVE_ISLAND,
@@ -721,6 +755,21 @@ class FluidCloudLiveUpdates(private val context: Context) {
     }
 
     @Synchronized
+    fun pruneToKnownKeys(knownKeys: Set<String>) {
+        digestsByKey.keys.retainAll(knownKeys)
+        lastRepliesByKey.keys.retainAll(knownKeys)
+        reducer.pruneToKnownKeys(knownKeys)
+    }
+
+    @Synchronized
+    fun removeHost(hostId: String) {
+        val prefix = "$hostId:"
+        digestsByKey.keys.removeAll { it.startsWith(prefix) }
+        lastRepliesByKey.keys.removeAll { it.startsWith(prefix) }
+        reducer.removeHost(hostId)
+    }
+
+    @Synchronized
     fun showPreview(
         kind: FluidPreviewKind,
         enabled: Boolean,
@@ -735,8 +784,9 @@ class FluidCloudLiveUpdates(private val context: Context) {
             return
         }
         activePreviewKind = kind
+        previewAnchoredMs = System.currentTimeMillis()
         val zh = KettuStrings.isChinese()
-        val snap = reducer.buildPreviewSnapshot(kind, zh)
+        val snap = reducer.buildPreviewSnapshot(kind, zh, previewAnchoredMs)
         postSnapshot(snap, style, showLockScreenDetails, hapticAlerts = false)
     }
 
@@ -763,6 +813,13 @@ class FluidCloudLiveUpdates(private val context: Context) {
         nm?.cancel(LIVE_ISLAND_NOTIFICATION_ID)
     }
 
+    data class SyncedLead(
+        val hostId: String,
+        val sessionId: String,
+        val isTerminal: Boolean,
+        val allowDetails: Boolean,
+    )
+
     @Synchronized
     fun sync(
         enabled: Boolean,
@@ -772,11 +829,11 @@ class FluidCloudLiveUpdates(private val context: Context) {
         style: FluidCloudStyle,
         hapticAlerts: Boolean,
         allSessions: List<HostSessionRef>,
-    ) {
+    ): SyncedLead? {
         if (!enabled || !liveUpdatesEnabled || !hasPermission) {
             activePreviewKind = null
             cancel()
-            return
+            return null
         }
         val zh = KettuStrings.isChinese()
         val nowMs = System.currentTimeMillis()
@@ -794,18 +851,34 @@ class FluidCloudLiveUpdates(private val context: Context) {
                 activePreviewKind = null
             }
             if (activePreviewKind != null) {
-                reducer.buildPreviewSnapshot(activePreviewKind!!, zh, nowMs)
+                reducer.buildPreviewSnapshot(activePreviewKind!!, zh, previewAnchoredMs.takeIf { it > 0L } ?: nowMs)
             } else {
                 liveSnapshot
             }
         } else if (activePreviewKind != null) {
-            reducer.buildPreviewSnapshot(activePreviewKind!!, zh, nowMs)
+            reducer.buildPreviewSnapshot(activePreviewKind!!, zh, previewAnchoredMs.takeIf { it > 0L } ?: nowMs)
         } else {
             cancel()
-            return
+            return null
         }
 
-        postSnapshot(snapshot, style, showLockScreenDetails, hapticAlerts)
+        val leadChoices = allSessions.firstOrNull {
+            it.hostId == snapshot.hostId && it.session.id == snapshot.sessionId
+        }?.choices
+        val effectiveShowDetails = showLockScreenDetails && (leadChoices?.details != false)
+        postSnapshot(snapshot, style, effectiveShowDetails, hapticAlerts)
+        val hid = snapshot.hostId
+        val sid = snapshot.sessionId
+        return if (!snapshot.isPreview && hid != null && sid != null) {
+            SyncedLead(
+                hostId = hid,
+                sessionId = sid,
+                isTerminal = snapshot.kind == FluidCloudReducer.Kind.DONE || snapshot.kind == FluidCloudReducer.Kind.ERROR,
+                allowDetails = effectiveShowDetails,
+            )
+        } else {
+            null
+        }
     }
 
     private fun isSystemDarkMode(): Boolean =
@@ -1284,12 +1357,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
             val pct = ((done * 100) / total + (50 / total)).coerceIn(8, 100)
             style.setProgress(pct)
         } else {
-            style.addProgressSegment(Notification.ProgressStyle.Segment(34).setColor(0xFF6366F1.toInt()))
-            style.addProgressSegment(Notification.ProgressStyle.Segment(33).setColor(COLOR_RUNNING))
-            style.addProgressSegment(Notification.ProgressStyle.Segment(33).setColor(COLOR_PENDING))
-            style.addProgressPoint(Notification.ProgressStyle.Point(34).setColor(COLOR_COMPLETED))
-            style.addProgressPoint(Notification.ProgressStyle.Point(67).setColor(COLOR_RUNNING))
-            style.setProgress(52)
+            style.setProgressIndeterminate(true)
         }
         return style
     }
