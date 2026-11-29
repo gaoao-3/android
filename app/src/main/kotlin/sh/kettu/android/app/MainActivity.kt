@@ -163,7 +163,14 @@ class MainActivity : AppCompatActivity() {
         if ((BuildConfig.DEBUG || BuildConfig.BENCH) && intent.getBooleanExtra("kettu_bench_stream", false)) {
             appModel.playBenchTurn()
         }
+        if ((BuildConfig.DEBUG || BuildConfig.BENCH) && intent.getBooleanExtra("kettu_demo_multi", false)) {
+            appModel.playMultiAgentDemo()
+        }
         intent.data?.let { appModel.handleIncomingUri(it) }
+        if (intent.getBooleanExtra(KettuNotificationManager.EXTRA_OPEN_OVERVIEW, false)) {
+            appModel.navigateTo(AppRoute.Overview)
+            return
+        }
         val hostId = intent.getStringExtra(KettuNotificationManager.EXTRA_HOST_ID)
         val sessionId = intent.getStringExtra(KettuNotificationManager.EXTRA_SESSION_ID)
         if (!hostId.isNullOrBlank() && !sessionId.isNullOrBlank()) {

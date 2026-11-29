@@ -42,6 +42,7 @@ class KettuNotificationManager(private val context: Context) {
         const val EXTRA_REQUEST_ID = "request_id"
         const val EXTRA_OPTION_ID = "option_id"
         const val EXTRA_NOTIFICATION_ID = "notification_id"
+        const val EXTRA_OPEN_OVERVIEW = "open_overview"
 
         private const val LIVE_NOTIFICATION_ID = 90001
 
@@ -51,6 +52,13 @@ class KettuNotificationManager(private val context: Context) {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_HOST_ID, hostId)
                 putExtra(EXTRA_SESSION_ID, sessionId)
+            }
+
+        /** Opens the Overview screen to manage multiple concurrent sessions. */
+        fun overviewIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_OVERVIEW, true)
             }
     }
 

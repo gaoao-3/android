@@ -548,6 +548,63 @@ class AppModel(val context: Context) {
         scope.launch(Dispatchers.Default) { BenchThread.play(channel, System.currentTimeMillis().toDouble()) }
     }
 
+    /** Debug-only helper: emits 3 concurrent heterogeneous demo sessions for multi-agent island testing. */
+    fun playMultiAgentDemo() {
+        val channel = demoChannel ?: return
+        scope.launch(Dispatchers.Default) {
+            delay(400L)
+            val now = System.currentTimeMillis().toDouble()
+            val sessions = listOf(
+                kotlinx.serialization.json.buildJsonObject {
+                    put("id", kotlinx.serialization.json.JsonPrimitive("demo-multi-claude"))
+                    put("agentId", kotlinx.serialization.json.JsonPrimitive("claude-code"))
+                    put("projectPath", kotlinx.serialization.json.JsonPrimitive("/Users/me/Dev/kettu-android"))
+                    put("title", kotlinx.serialization.json.JsonPrimitive("修复登录回调"))
+                    put("description", kotlinx.serialization.json.JsonPrimitive("请求运行 ./gradlew test"))
+                    put("status", kotlinx.serialization.json.JsonPrimitive("awaiting_permission"))
+                    put("permissionCount", kotlinx.serialization.json.JsonPrimitive(1))
+                    put("updatedAt", kotlinx.serialization.json.JsonPrimitive(now))
+                    put("turnStartedAt", kotlinx.serialization.json.JsonPrimitive(now - 35_000.0))
+                },
+                kotlinx.serialization.json.buildJsonObject {
+                    put("id", kotlinx.serialization.json.JsonPrimitive("demo-multi-agy"))
+                    put("agentId", kotlinx.serialization.json.JsonPrimitive("antigravity"))
+                    put("projectPath", kotlinx.serialization.json.JsonPrimitive("/Users/me/Dev/kettu-android"))
+                    put("title", kotlinx.serialization.json.JsonPrimitive("整理 Android PR"))
+                    put("status", kotlinx.serialization.json.JsonPrimitive("running"))
+                    put("permissionCount", kotlinx.serialization.json.JsonPrimitive(0))
+                    put("updatedAt", kotlinx.serialization.json.JsonPrimitive(now - 1_000.0))
+                    put("turnStartedAt", kotlinx.serialization.json.JsonPrimitive(now - 52_000.0))
+                    put(
+                        "plan",
+                        kotlinx.serialization.json.buildJsonObject {
+                            put("done", kotlinx.serialization.json.JsonPrimitive(2))
+                            put("total", kotlinx.serialization.json.JsonPrimitive(4))
+                        },
+                    )
+                },
+                kotlinx.serialization.json.buildJsonObject {
+                    put("id", kotlinx.serialization.json.JsonPrimitive("demo-multi-codex"))
+                    put("agentId", kotlinx.serialization.json.JsonPrimitive("codex"))
+                    put("projectPath", kotlinx.serialization.json.JsonPrimitive("/Users/me/Dev/kettu-kit"))
+                    put("title", kotlinx.serialization.json.JsonPrimitive("跑全量单元测试"))
+                    put("status", kotlinx.serialization.json.JsonPrimitive("running"))
+                    put("permissionCount", kotlinx.serialization.json.JsonPrimitive(0))
+                    put("updatedAt", kotlinx.serialization.json.JsonPrimitive(now - 2_000.0))
+                    put("turnStartedAt", kotlinx.serialization.json.JsonPrimitive(now - 18_000.0))
+                },
+            )
+            for (summary in sessions) {
+                channel.emitEvent(
+                    "session.summary",
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("summary", summary)
+                    },
+                )
+            }
+        }
+    }
+
     fun hostById(id: String): HostModel? = hostModels[id]
 
     fun finishWelcome() {

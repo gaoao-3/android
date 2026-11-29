@@ -113,6 +113,17 @@ internal class FluidCloudReducer {
 
     enum class Kind { IDLE, RUNNING, WAITING, DONE, ERROR }
 
+    data class ConcurrentSessionSlice(
+        val hostId: String,
+        val sessionId: String,
+        val agentId: String?,
+        val agentLabel: String,
+        val title: String,
+        val isWaiting: Boolean,
+        val progressDone: Int? = null,
+        val progressTotal: Int? = null,
+    )
+
     data class Snapshot(
         val kind: Kind,
         val shortChip: String,
@@ -136,7 +147,12 @@ internal class FluidCloudReducer {
         val lastTurnMs: Long? = null,
         val lastReplyEcho: String? = null,
         val limitResetAtMs: Long? = null,
-    )
+        val concurrentSessions: List<ConcurrentSessionSlice> = emptyList(),
+        val isHeterogeneousAgents: Boolean = false,
+        val openOverviewOnTap: Boolean = false,
+    ) {
+        val isMultiSession: Boolean get() = concurrentSessions.size > 1
+    }
 
     private data class RecentEvent(
         val ref: HostSessionRef,
@@ -149,6 +165,7 @@ internal class FluidCloudReducer {
     private val previouslyActiveIds = mutableSetOf<String>()
     private val incompletePlanSeenInTurn = mutableSetOf<String>()
     private val completedPlanAlreadyShown = mutableMapOf<String, String>()
+    private var stickyLeadKey: String? = null
     private var recentEvent: RecentEvent? = null
     private var dismissedAtMs: Long = 0L
 
@@ -161,6 +178,7 @@ internal class FluidCloudReducer {
         previouslyActiveIds.retainAll(knownKeys)
         completedPlanAlreadyShown.keys.retainAll(knownKeys)
         incompletePlanSeenInTurn.retainAll(knownKeys)
+        if (stickyLeadKey != null && stickyLeadKey !in knownKeys) stickyLeadKey = null
         recentEvent?.let { ev ->
             if ("${ev.ref.hostId}:${ev.ref.session.id}" !in knownKeys) recentEvent = null
         }
@@ -171,6 +189,7 @@ internal class FluidCloudReducer {
         previouslyActiveIds.removeAll { it.startsWith(prefix) }
         completedPlanAlreadyShown.keys.removeAll { it.startsWith(prefix) }
         incompletePlanSeenInTurn.removeAll { it.startsWith(prefix) }
+        if (stickyLeadKey?.startsWith(prefix) == true) stickyLeadKey = null
         if (recentEvent?.ref?.hostId == hostId) recentEvent = null
     }
 
@@ -276,13 +295,16 @@ internal class FluidCloudReducer {
             }
         }
 
+        val stableOrder = compareByDescending<HostSessionRef> { it.session.turnStartedAt ?: 0.0 }
+            .thenBy { "${it.hostId}:${it.session.id}" }
+
         val waiting = eligible
             .filter {
                 "${it.hostId}:${it.session.id}" !in suppressedKeys &&
                     it.choices.permission &&
                     (it.session.permissionCount > 0 || it.session.status == SessionStatus.AWAITING_PERMISSION)
             }
-            .sortedByDescending { it.session.updatedAt }
+            .sortedWith(stableOrder)
         val running = eligible
             .filter {
                 "${it.hostId}:${it.session.id}" !in suppressedKeys &&
@@ -290,10 +312,65 @@ internal class FluidCloudReducer {
                     it.session.permissionCount <= 0 &&
                     it.session.status != SessionStatus.AWAITING_PERMISSION
             }
-            .sortedByDescending { it.session.updatedAt }
+            .sortedWith(stableOrder)
+
+        fun pickStickyLead(candidates: List<HostSessionRef>): HostSessionRef {
+            val existing = stickyLeadKey?.let { key ->
+                candidates.firstOrNull { "${it.hostId}:${it.session.id}" == key }
+            }
+            val chosen = existing ?: candidates.first()
+            stickyLeadKey = "${chosen.hostId}:${chosen.session.id}"
+            return chosen
+        }
+
+        fun buildConcurrentSlices(
+            waitingList: List<HostSessionRef>,
+            runningList: List<HostSessionRef>,
+            leadKey: String,
+        ): List<ConcurrentSessionSlice> {
+            val orderedWaiting = waitingList.sortedByDescending { "${it.hostId}:${it.session.id}" == leadKey }
+            val orderedRunning = runningList.sortedByDescending { "${it.hostId}:${it.session.id}" == leadKey }
+            val combined = (orderedWaiting.map { it to true } + orderedRunning.map { it to false }).take(6)
+            return combined.map { (ref, isWait) ->
+                val sess = ref.session
+                val key = "${ref.hostId}:${sess.id}"
+                val dig = digestsByKey[key]
+                val rawPlan = sess.plan?.takeIf { it.total > 0 }
+                val rawTodos = dig?.todoItems.orEmpty()
+                val sup = shouldSuppressPlan(key, rawPlan, rawTodos)
+                val p = if (sup) null else rawPlan
+                val vt = if (sup) emptyList() else rawTodos
+                ConcurrentSessionSlice(
+                    hostId = ref.hostId,
+                    sessionId = sess.id,
+                    agentId = sess.agentId,
+                    agentLabel = displayAgent(sess.agentId),
+                    title = sess.title?.takeIf { it.isNotBlank() }
+                        ?: (if (isWait) (if (zh) "待处理" else "Waiting") else (if (zh) "运行中" else "Running")),
+                    isWaiting = isWait,
+                    progressDone = p?.done ?: vt.count { it.status == PlanItem.Status.COMPLETED }.takeIf { vt.isNotEmpty() },
+                    progressTotal = p?.total ?: vt.size.takeIf { it > 0 },
+                )
+            }
+        }
+
+        fun formatMultiSubtitle(slices: List<ConcurrentSessionSlice>, totalCount: Int): String {
+            val head = slices.take(3).joinToString(" · ") { sl ->
+                val glyph = if (sl.isWaiting) "⚠" else "▸"
+                val prog = if (!sl.isWaiting && sl.progressDone != null && sl.progressTotal != null) {
+                    "(${sl.progressDone}/${sl.progressTotal})"
+                } else {
+                    ""
+                }
+                "$glyph ${sl.agentLabel} ${sl.title.take(10)}$prog"
+            }
+            return if (totalCount > 3) "$head +${totalCount - 3}" else head
+        }
+
+        val totalActive = waiting.size + running.size
 
         if (waiting.isNotEmpty()) {
-            val lead = waiting.first()
+            val lead = pickStickyLead(waiting)
             val s = lead.session
             val sid = "${lead.hostId}:${s.id}"
             val digest = digestsByKey[sid]
@@ -317,24 +394,39 @@ internal class FluidCloudReducer {
             } else {
                 null
             }
+            val slices = if (totalActive > 1) buildConcurrentSlices(waiting, running, sid) else emptyList()
+            val heterogeneous = slices.map { normalizeHarnessMarkId(it.agentId) }.distinct().size > 1
             val chip = when {
+                running.isNotEmpty() -> if (zh) "${totalWaiting}批·${running.size}跑" else "${totalWaiting}w·${running.size}r"
                 totalWaiting > 1 -> if (zh) "${totalWaiting}待批" else "$totalWaiting wait"
                 else -> if (zh) "待审批" else "Approve"
-            }
+            }.take(7)
             val userPrompt = digest?.latestPrompt?.takeIf { it.isNotBlank() }
-            val sub = buildString {
-                if (waiting.size > 1) append(if (zh) "${waiting.size} 个会话待处理 · " else "${waiting.size} sessions · ")
-                val base = s.description?.takeIf { it.isNotBlank() }
-                    ?: (if (zh) "${lead.hostName} · 等待你确认授权" else "${lead.hostName} · Waiting for approval")
-                append(base)
-                if (userPrompt != null && length < 36) {
-                    append(if (zh) " · 问「${userPrompt.take(20)}」" else " · \"${userPrompt.take(20)}\"")
+            val finalTitle = when {
+                totalActive > 1 && running.isNotEmpty() ->
+                    if (zh) "${totalWaiting} 项待审批 · ${running.size} 个运行中"
+                    else "$totalWaiting waiting · ${running.size} running"
+                totalActive > 1 ->
+                    if (zh) "${waiting.size} 个会话待审批"
+                    else "${waiting.size} sessions waiting"
+                else -> "$agentLabel · $title"
+            }
+            val sub = if (totalActive > 1) {
+                formatMultiSubtitle(slices, totalActive)
+            } else {
+                buildString {
+                    val base = s.description?.takeIf { it.isNotBlank() }
+                        ?: (if (zh) "${lead.hostName} · 等待你确认授权" else "${lead.hostName} · Waiting for approval")
+                    append(base)
+                    if (userPrompt != null && length < 36) {
+                        append(if (zh) " · 问「${userPrompt.take(20)}」" else " · \"${userPrompt.take(20)}\"")
+                    }
                 }
             }
             return Snapshot(
                 kind = Kind.WAITING,
                 shortChip = chip,
-                title = "$agentLabel · $title",
+                title = finalTitle,
                 subtitle = sub,
                 hostId = lead.hostId,
                 hostName = lead.hostName,
@@ -354,11 +446,14 @@ internal class FluidCloudReducer {
                 replySummary = freshReply,
                 lastTurnMs = digest?.lastTurnMs,
                 lastReplyEcho = lastRepliesByKey[sid],
+                concurrentSessions = slices,
+                isHeterogeneousAgents = heterogeneous,
+                openOverviewOnTap = totalActive > 1 && waiting.size != 1,
             )
         }
 
         if (running.isNotEmpty()) {
-            val lead = running.first()
+            val lead = pickStickyLead(running)
             val s = lead.session
             val sid = "${lead.hostId}:${s.id}"
             val digest = digestsByKey[sid]
@@ -385,39 +480,49 @@ internal class FluidCloudReducer {
             } else {
                 null
             }
+            val slices = if (running.size > 1) buildConcurrentSlices(emptyList(), running, sid) else emptyList()
+            val heterogeneous = slices.map { normalizeHarnessMarkId(it.agentId) }.distinct().size > 1
             val chip = when {
                 running.size > 1 -> if (zh) "${running.size}运行中" else "${running.size} live"
                 doneCount != null && totalCount != null -> "$doneCount/$totalCount " + (if (zh) "运行" else "run")
                 else -> if (zh) "运行中" else "Running"
             }.take(7)
-            val sub = buildString {
-                if (running.size > 1) append(if (zh) "共 ${running.size} 个任务 · " else "${running.size} running · ")
-                when {
-                    freshLiveReply != null -> append(if (zh) "答: ${freshLiveReply.take(56)}" else freshLiveReply.take(56))
-                    doneCount != null && totalCount != null -> {
-                        append("Todo $doneCount/$totalCount")
-                        if (!activeStep.isNullOrBlank()) append(" · ▸ $activeStep")
+            val finalTitle = if (running.size > 1) {
+                if (zh) "${running.size} 个任务运行中" else "${running.size} tasks running"
+            } else {
+                "$agentLabel · $title"
+            }
+            val sub = if (running.size > 1) {
+                formatMultiSubtitle(slices, running.size)
+            } else {
+                buildString {
+                    when {
+                        freshLiveReply != null -> append(if (zh) "答: ${freshLiveReply.take(56)}" else freshLiveReply.take(56))
+                        doneCount != null && totalCount != null -> {
+                            append("Todo $doneCount/$totalCount")
+                            if (!activeStep.isNullOrBlank()) append(" · ▸ $activeStep")
+                        }
+                        userPrompt != null -> append(if (zh) "问: ${userPrompt.take(44)}" else "\"${userPrompt.take(44)}\"")
+                        else -> {
+                            append(lead.hostName)
+                            s.branch?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                        }
                     }
-                    userPrompt != null -> append(if (zh) "问: ${userPrompt.take(44)}" else "\"${userPrompt.take(44)}\"")
-                    else -> {
-                        append(lead.hostName)
-                        s.branch?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                    val promptAlreadyInTitle = userPrompt != null && (
+                        title.contains(userPrompt.take(12), ignoreCase = true) ||
+                            userPrompt.contains(title.take(12), ignoreCase = true)
+                        )
+                    if (userPrompt != null && freshLiveReply == null && !promptAlreadyInTitle && !startsWith("问:") && !startsWith("\"")) {
+                        append(if (zh) " · 问「${userPrompt.take(20)}」" else " · \"${userPrompt.take(20)}\"")
+                    } else if (length < 28 && !contains(lead.hostName)) {
+                        append(" · ${lead.hostName}")
                     }
-                }
-                val promptAlreadyInTitle = userPrompt != null && (
-                    title.contains(userPrompt.take(12), ignoreCase = true) ||
-                        userPrompt.contains(title.take(12), ignoreCase = true)
-                    )
-                if (userPrompt != null && freshLiveReply == null && !promptAlreadyInTitle && !startsWith("问:") && !startsWith("\"")) {
-                    append(if (zh) " · 问「${userPrompt.take(20)}」" else " · \"${userPrompt.take(20)}\"")
-                } else if (length < 28 && !contains(lead.hostName)) {
-                    append(" · ${lead.hostName}")
                 }
             }
             return Snapshot(
                 kind = Kind.RUNNING,
                 shortChip = chip,
-                title = "$agentLabel · $title",
+                title = finalTitle,
                 subtitle = sub,
                 hostId = lead.hostId,
                 hostName = lead.hostName,
@@ -436,8 +541,13 @@ internal class FluidCloudReducer {
                 replySummary = freshLiveReply,
                 lastTurnMs = digest?.lastTurnMs,
                 lastReplyEcho = lastRepliesByKey[sid],
+                concurrentSessions = slices,
+                isHeterogeneousAgents = heterogeneous,
+                openOverviewOnTap = running.size > 1,
             )
         }
+
+        stickyLeadKey = null
 
         recentEvent?.takeIf { it.observedAtMs > dismissedAtMs }?.let { ev ->
             val s = ev.ref.session
@@ -757,10 +867,11 @@ class FluidCloudLiveUpdates(private val context: Context) {
             FluidCloudReducer.Kind.IDLE -> COLOR_RUNNING
         }
 
-        val openIntent = if (snap.hostId != null && snap.sessionId != null) {
-            KettuNotificationManager.sessionIntent(context, snap.hostId, snap.sessionId)
-        } else {
-            Intent(context, sh.kettu.android.app.MainActivity::class.java).apply {
+        val openIntent = when {
+            snap.openOverviewOnTap -> KettuNotificationManager.overviewIntent(context)
+            snap.hostId != null && snap.sessionId != null ->
+                KettuNotificationManager.sessionIntent(context, snap.hostId, snap.sessionId)
+            else -> Intent(context, sh.kettu.android.app.MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
         }
@@ -787,6 +898,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
         val styledTitle: CharSequence = if (!showDetails) snap.hostName ?: "Kettu" else buildSemanticTitle(snap, zh)
         val styledBody: CharSequence = if (!showDetails) redactedBody else buildSemanticBody(snap)
         val subTextLabel = if (!showDetails) "Kettu" else (snap.hostName ?: snap.agentLabel)
+        val useBrandFoxIcons = !showDetails || (snap.isMultiSession && snap.isHeterogeneousAgents)
 
         val dismissPi = PendingIntent.getBroadcast(
             context,
@@ -796,8 +908,8 @@ class FluidCloudLiveUpdates(private val context: Context) {
         )
         val builder = Notification.Builder(context, CHANNEL_LIVE_ISLAND)
             .setSmallIcon(
-                if (showDetails) harnessSmallIcon(snap.agentId)
-                else Icon.createWithResource(context, R.drawable.ic_notification_icon),
+                if (useBrandFoxIcons) Icon.createWithResource(context, R.drawable.ic_notification_icon)
+                else harnessSmallIcon(snap.agentId),
             )
             .setContentTitle(styledTitle)
             .setContentText(styledBody)
@@ -812,7 +924,10 @@ class FluidCloudLiveUpdates(private val context: Context) {
             .setDeleteIntent(dismissPi)
 
         if (showDetails) {
-            builder.setLargeIcon(harnessBadgeIcon(snap.agentId, snap.agentLabel, isDark))
+            builder.setLargeIcon(
+                if (useBrandFoxIcons) Icon.createWithResource(context, R.mipmap.ic_launcher)
+                else harnessBadgeIcon(snap.agentId, snap.agentLabel, isDark),
+            )
         } else {
             builder.setPublicVersion(buildRedactedPublicVersion(snap, accent, contentPi, zh))
         }
@@ -864,8 +979,8 @@ class FluidCloudLiveUpdates(private val context: Context) {
             builder.setStyle(Notification.BigTextStyle().bigText(if (showDetails) buildDetailBigText(snap, zh) else redactedBody))
         }
 
-        // Direct card actions (require unlocked phone on Android 12+ and hide when privacy redaction is active)
-        if (showDetails) {
+        // Direct card actions (require unlocked phone on Android 12+, single-session only, hidden when redacted)
+        if (showDetails && !snap.isMultiSession) {
             when (snap.kind) {
                 FluidCloudReducer.Kind.RUNNING -> {
                     if (snap.hostId != null && snap.sessionId != null) {
@@ -959,12 +1074,33 @@ class FluidCloudLiveUpdates(private val context: Context) {
 
     private fun buildProgressStyle(snap: FluidCloudReducer.Snapshot, isDark: Boolean, showDetails: Boolean = true): Notification.ProgressStyle {
         val style = Notification.ProgressStyle()
-            .setStyledByProgress(true)
             .setProgressStartIcon(Icon.createWithResource(context, R.drawable.ic_notification_icon))
         if (!showDetails) {
+            style.setStyledByProgress(true)
             style.setProgressIndeterminate(true)
             return style
         }
+        // Multi-agent concurrent mode: color each segment by an active session's state (Amber=waiting, Blue=running).
+        if (snap.isMultiSession && snap.concurrentSessions.size in 2..6) {
+            style.setStyledByProgress(false)
+            val slices = snap.concurrentSessions
+            val total = slices.size
+            val baseLen = 100 / total
+            var cursor = 0
+            slices.forEachIndexed { i, slice ->
+                val segLen = if (i == total - 1) 100 - cursor else baseLen
+                val color = if (slice.isWaiting) COLOR_WAITING else COLOR_RUNNING
+                style.addProgressSegment(Notification.ProgressStyle.Segment(segLen).setColor(color))
+                cursor += segLen
+                if (i < total - 1 && cursor in 1..99) {
+                    style.addProgressPoint(Notification.ProgressStyle.Point(cursor).setColor(color))
+                }
+            }
+            style.setProgress(100)
+            return style
+        }
+
+        style.setStyledByProgress(true)
         style.setProgressTrackerIcon(harnessTrackerIcon(snap.agentId, snap.agentLabel, isDark))
         val todos = snap.todoItems
         if (todos.size in 2..12) {
@@ -1027,6 +1163,12 @@ class FluidCloudLiveUpdates(private val context: Context) {
     }
 
     private fun buildSemanticTitle(snap: FluidCloudReducer.Snapshot, zh: Boolean): CharSequence {
+        if (snap.isMultiSession) {
+            val sb = SpannableStringBuilder()
+            val sem = if (snap.kind == FluidCloudReducer.Kind.WAITING) SEMANTIC_CAUTION else SEMANTIC_INFO
+            appendSemantic(sb, snap.title, sem)
+            return sb
+        }
         val sb = SpannableStringBuilder()
         when (snap.kind) {
             FluidCloudReducer.Kind.WAITING -> appendSemantic(sb, if (zh) "[待审批] " else "[Approve] ", SEMANTIC_CAUTION)

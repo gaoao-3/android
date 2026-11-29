@@ -17,8 +17,11 @@ class FluidCloudReducerTest {
 
     private fun makeSession(
         id: String = "s1",
+        agentId: String = "antigravity",
+        title: String = "流体云开发",
         status: SessionStatus = SessionStatus.RUNNING,
         permissionCount: Int = 0,
+        updatedAt: Double = 2_000.0,
         turnStartedAt: Double? = 1_000.0,
         plan: PlanProgress? = null,
         lastTurn: LastTurn? = null,
@@ -27,12 +30,12 @@ class FluidCloudReducerTest {
         hostName = "hina-SER",
         session = SessionSummary(
             id = id,
-            agentId = "antigravity",
+            agentId = agentId,
             projectPath = "/work/demo",
-            title = "流体云开发",
+            title = title,
             status = status,
             permissionCount = permissionCount,
-            updatedAt = 2_000.0,
+            updatedAt = updatedAt,
             plan = plan,
             turnStartedAt = turnStartedAt,
             lastTurn = lastTurn,
@@ -231,5 +234,52 @@ class FluidCloudReducerTest {
                 nowMs = 7_000L,
             ),
         )
+    }
+
+    @Test
+    fun aggregatesConcurrentHeterogeneousAgentsWithStickyLeadAndMixedChip() {
+        val reducer = FluidCloudReducer()
+
+        // 1. Two running sessions: s1 starts first and becomes sticky lead.
+        val s1 = makeSession(id = "s1", agentId = "antigravity", title = "整理 Android PR", status = SessionStatus.RUNNING, updatedAt = 2_000.0, turnStartedAt = 1_000.0, plan = PlanProgress(done = 2, total = 4))
+        val s2 = makeSession(id = "s2", agentId = "codex", title = "跑全量单测", status = SessionStatus.RUNNING, updatedAt = 2_500.0, turnStartedAt = 900.0)
+        val snap1 = reducer.reduce(allSessions = listOf(s1, s2), zh = true, nowMs = 3_000L)
+        assertNotNull(snap1)
+        assertEquals(FluidCloudReducer.Kind.RUNNING, snap1!!.kind)
+        assertEquals("s1", snap1.sessionId)
+        assertEquals("2运行中", snap1.shortChip)
+        assertTrue(snap1.isMultiSession)
+        assertTrue(snap1.isHeterogeneousAgents)
+        assertTrue(snap1.openOverviewOnTap)
+        assertEquals(2, snap1.concurrentSessions.size)
+        assertEquals("2 个任务运行中", snap1.title)
+
+        // 2. Session s2 streams a newer updatedAt -> sticky lead stays s1 without thrashing!
+        val s2Newer = makeSession(id = "s2", agentId = "codex", title = "跑全量单测", status = SessionStatus.RUNNING, updatedAt = 9_999.0, turnStartedAt = 900.0)
+        val snap2 = reducer.reduce(allSessions = listOf(s1, s2Newer), zh = true, nowMs = 4_000L)
+        assertEquals("s1", snap2!!.sessionId)
+
+        // 3. A 3rd Claude session requests permission -> mixed chip "1批·2跑", single waiting session opens directly!
+        val s3Wait = makeSession(id = "s3", agentId = "claude-code", title = "修复登录回调", status = SessionStatus.AWAITING_PERMISSION, permissionCount = 1, updatedAt = 10_000.0, turnStartedAt = 3_000.0)
+        val snap3 = reducer.reduce(allSessions = listOf(s1, s2Newer, s3Wait), zh = true, nowMs = 5_000L)
+        assertNotNull(snap3)
+        assertEquals(FluidCloudReducer.Kind.WAITING, snap3!!.kind)
+        assertEquals("s3", snap3.sessionId)
+        assertEquals("1批·2跑", snap3.shortChip)
+        assertTrue(snap3.isMultiSession)
+        assertTrue(snap3.isHeterogeneousAgents)
+        assertEquals(false, snap3.openOverviewOnTap, "Single unique waiting session should deep-link directly")
+        assertEquals(3, snap3.concurrentSessions.size)
+        assertEquals("1 项待审批 · 2 个运行中", snap3.title)
+        assertTrue(snap3.subtitle.contains("Claude"))
+        assertTrue(snap3.subtitle.contains("Antigravity"))
+        assertTrue(snap3.subtitle.contains("Codex"))
+
+        // 4. Two homogeneous Claude sessions running -> keeps Claude mark (isHeterogeneousAgents = false).
+        val c1 = makeSession(id = "c1", agentId = "claude-code", title = "任务一", status = SessionStatus.RUNNING, turnStartedAt = 1_000.0)
+        val c2 = makeSession(id = "c2", agentId = "claude", title = "任务二", status = SessionStatus.RUNNING, turnStartedAt = 900.0)
+        val snap4 = FluidCloudReducer().reduce(allSessions = listOf(c1, c2), zh = true, nowMs = 6_000L)
+        assertTrue(snap4!!.isMultiSession)
+        assertEquals(false, snap4.isHeterogeneousAgents)
     }
 }
