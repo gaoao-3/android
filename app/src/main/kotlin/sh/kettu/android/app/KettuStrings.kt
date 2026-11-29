@@ -26,11 +26,18 @@ object KettuStrings {
 
     /** Translates and formats a template compatible with Apple/iOS placeholders (%@, %lld, inflection). */
     fun tf(en: String, vararg args: Any?): String {
-        return formatAppleTemplate(
+        val formatted = formatAppleTemplate(
             template = t(en),
             locale = if (isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US,
             args = args,
         )
+        return if (isChinese()) {
+            formatted
+                .replace("这台 设备 ", "这台设备")
+                .replace("这台 设备", "这台设备")
+        } else {
+            formatted
+        }
     }
 
     private val INFLECT_REGEX = Regex("""\^\[([^\]]+)\]\(inflect:\s*true\)""")

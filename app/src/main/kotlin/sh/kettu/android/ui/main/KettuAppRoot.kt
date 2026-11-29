@@ -78,6 +78,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -499,6 +500,7 @@ private fun PhoneMainShell(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (hasActiveRoute) Modifier.clearAndSetSemantics {} else Modifier)
                 .graphicsLayer {
                     if (hasActiveRoute && previousRoute == null) {
                         val p = backProgressProvider().coerceIn(0f, 1f)
@@ -577,6 +579,7 @@ private fun PhoneMainShell(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .clearAndSetSemantics {}
                     .background(colors.desk)
                     .graphicsLayer {
                         val p = backProgressProvider().coerceIn(0f, 1f)
