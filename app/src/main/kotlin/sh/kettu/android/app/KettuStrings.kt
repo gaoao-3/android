@@ -6530,5 +6530,12 @@ object KettuStrings {
         m["Cache %lld%%"] = "缓存 %lld%%"
         m["Cache expired"] = "缓存过期"
         m["Cache %@"] = "缓存 %@"
+
+        // Android 16+ Promoted Live Updates
+        m["Live Updates"] = "Live Updates 实时更新"
+        m["Show live session progress, approvals, and completion in the status bar and Lock Screen"] = "在状态栏与锁屏实时展示会话进度、待审批与完成状态"
+        m["Promoted notifications permission"] = "系统实时更新权限"
+        m["Allowed for status bar pill and Lock Screen"] = "已放行（支持状态栏胶囊与锁屏实况）"
+        m["Tap to enable in system notification settings"] = "未放行，点击前往系统通知设置开启"
     }
 }
