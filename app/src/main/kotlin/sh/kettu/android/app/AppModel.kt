@@ -255,6 +255,13 @@ class AppModel(val context: Context) {
         NotificationActionReceiver.onQuickAnswer = { hostId, sessionId, requestId, optionId, allow ->
             hostModels[hostId]?.answerFromNotification(sessionId, requestId, optionId, allow)
         }
+        KettuKeepAliveService.liveUpdateProvider = {
+            if (android.os.Build.VERSION.SDK_INT >= 36) {
+                notifications.currentFluidCloudForegroundPair()
+            } else {
+                null
+            }
+        }
         NotificationActionReceiver.onCancelSession = { hostId, sessionId ->
             scope.launch {
                 runCatching { hostModels[hostId]?.client?.cancel(sessionId) }

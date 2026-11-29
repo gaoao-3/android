@@ -702,12 +702,21 @@ class FluidCloudLiveUpdates(private val context: Context) {
     @Volatile
     private var lastDiagnostic: String? = null
 
+    @Volatile
+    private var lastPostedNotification: Notification? = null
+
     private var lastRenderKey: RenderKey? = null
     private var lastStyleTag: String? = null
     private var lastAlertSignature: String? = null
 
     val isPreviewActive: Boolean get() = activePreviewKind != null
     val diagnosticSummary: String? get() = lastDiagnostic
+
+    /** Exposes `(LIVE_ISLAND_NOTIFICATION_ID, Notification)` so [KettuKeepAliveService] can share one unified island. */
+    fun currentForegroundNotificationPair(): Pair<Int, Notification>? {
+        val notif = lastPostedNotification ?: return null
+        return LIVE_ISLAND_NOTIFICATION_ID to notif
+    }
 
     fun ensureChannel() {
         if (Build.VERSION.SDK_INT < 36) return
@@ -810,6 +819,8 @@ class FluidCloudLiveUpdates(private val context: Context) {
         lastRenderKey = null
         lastStyleTag = null
         lastAlertSignature = null
+        lastPostedNotification = null
+        KettuKeepAliveService.detachIfUsing(LIVE_ISLAND_NOTIFICATION_ID)
         nm?.cancel(LIVE_ISLAND_NOTIFICATION_ID)
     }
 
@@ -914,6 +925,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
             if (promotable != null) append(if (promotable) " · ✓" else " · ⚠")
         }
 
+        lastPostedNotification = notification
         runCatching { nm?.notify(LIVE_ISLAND_NOTIFICATION_ID, notification) }
 
         if (!snapshot.isPreview && (snapshot.kind == FluidCloudReducer.Kind.WAITING || snapshot.kind == FluidCloudReducer.Kind.ERROR)) {
@@ -978,7 +990,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
         val useSummary = style == FluidCloudStyle.SUMMARY
         val useProgress = !useMetric && !useSummary && Build.VERSION.SDK_INT >= 36 && (
             snap.kind == FluidCloudReducer.Kind.RUNNING ||
-                (snap.kind == FluidCloudReducer.Kind.WAITING && ((snap.progressTotal ?: 0) > 0 || snap.todoItems.isNotEmpty()))
+                snap.kind == FluidCloudReducer.Kind.WAITING
             )
 
         val effectiveChip = when {
@@ -994,16 +1006,27 @@ class FluidCloudLiveUpdates(private val context: Context) {
             else -> snap.shortChip
         }
 
-        val styledTitle = when {
+        val redactedBody = when (snap.kind) {
+            FluidCloudReducer.Kind.WAITING -> if (zh) "有 ${maxOf(1, snap.waitingCount)} 项请求等待处理" else "${maxOf(1, snap.waitingCount)} request(s) waiting"
+            FluidCloudReducer.Kind.RUNNING -> if (zh) "${maxOf(1, snap.activeCount)} 个任务运行中" else "${maxOf(1, snap.activeCount)} session(s) running"
+            FluidCloudReducer.Kind.DONE -> if (zh) "任务已完成，打开 Kettu 查看详情" else "Turn finished, open Kettu for details"
+            FluidCloudReducer.Kind.ERROR -> if (zh) "任务异常，打开 Kettu 查看详情" else "Turn failed, open Kettu for details"
+            FluidCloudReducer.Kind.IDLE -> "Kettu"
+        }
+
+        val styledTitle: CharSequence = when {
+            !showDetails -> snap.hostName ?: "Kettu"
             useSummary -> buildSummaryCompactTitle(snap, zh)
             else -> buildSemanticTitle(snap, zh)
         }
-        val styledBody = when {
+        val styledBody: CharSequence = when {
+            !showDetails -> redactedBody
             useSummary -> buildSummaryCompactLine(snap, zh)
             useMetric -> buildMetricFallbackSubtitle(snap, zh)
             else -> buildSemanticBody(snap)
         }
         val subTextLabel = when {
+            !showDetails -> "Kettu"
             useMetric -> if (zh) "A17 仪表盘" else "A17 Metrics"
             useSummary -> if (zh) "清单摘要" else "Checklist"
             snap.isPreview -> if (zh) "流体云预览" else "Preview"
@@ -1011,24 +1034,36 @@ class FluidCloudLiveUpdates(private val context: Context) {
         }
 
         fun createBuilder(forceShortChipOnMetrics: Boolean): Pair<Notification.Builder, String> {
+            val dismissPi = PendingIntent.getBroadcast(
+                context,
+                LIVE_ISLAND_NOTIFICATION_ID + 2,
+                Intent(context, NotificationActionReceiver::class.java).apply { action = ACTION_DISMISS_ISLAND },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
             val builder = Notification.Builder(context, CHANNEL_LIVE_ISLAND)
-                .setSmallIcon(harnessSmallIcon(snap.agentId))
-                .setLargeIcon(harnessBadgeIcon(snap.agentId, snap.agentLabel, isDark))
+                .setSmallIcon(
+                    if (showDetails) harnessSmallIcon(snap.agentId)
+                    else Icon.createWithResource(context, R.drawable.ic_notification_icon),
+                )
                 .setContentTitle(styledTitle)
                 .setContentText(styledBody)
                 .setSubText(subTextLabel)
                 .setColor(accent)
+                .setColorized(false)
                 .setOngoing(true)
                 .setOnlyAlertOnce(snap.kind == FluidCloudReducer.Kind.RUNNING)
                 .setVisibility(if (showDetails) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
                 .setCategory(if (snap.kind == FluidCloudReducer.Kind.RUNNING) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_STATUS)
                 .setContentIntent(contentPi)
+                .setDeleteIntent(dismissPi)
 
-            if (!showDetails) {
+            if (showDetails) {
+                builder.setLargeIcon(harnessBadgeIcon(snap.agentId, snap.agentLabel, isDark))
+            } else {
                 builder.setPublicVersion(buildRedactedPublicVersion(snap, accent, contentPi, zh))
             }
 
-            if (!snap.lastReplyEcho.isNullOrBlank()) {
+            if (showDetails && !snap.lastReplyEcho.isNullOrBlank()) {
                 builder.setRemoteInputHistory(arrayOf(snap.lastReplyEcho))
             }
 
@@ -1063,42 +1098,35 @@ class FluidCloudLiveUpdates(private val context: Context) {
                 }
 
                 styleTag = when {
-                    useMetric && Build.VERSION.SDK_INT >= 37 -> {
+                    useMetric && showDetails && Build.VERSION.SDK_INT >= 37 -> {
                         builder.setStyle(buildMetricStyleApi37(snap, zh))
                         "MetricStyle"
                     }
                     useProgress -> {
-                        builder.setStyle(buildProgressStyle(snap, isDark))
+                        builder.setStyle(buildProgressStyle(snap, isDark, showDetails))
                         "ProgressStyle"
                     }
                     else -> {
                         builder.setStyle(
                             Notification.BigTextStyle()
                                 .setBigContentTitle(styledTitle)
-                                .setSummaryText("${snap.agentLabel} · ${if (zh) "清单摘要" else "Summary"}")
-                                .bigText(buildDetailBigText(snap, zh)),
+                                .setSummaryText(if (showDetails) "${snap.agentLabel} · ${if (zh) "清单摘要" else "Summary"}" else "Kettu")
+                                .bigText(if (showDetails) buildDetailBigText(snap, zh) else redactedBody),
                         )
                         "BigTextStyle"
                     }
                 }
             } else {
-                builder.setStyle(Notification.BigTextStyle().bigText(buildDetailBigText(snap, zh)))
+                builder.setStyle(Notification.BigTextStyle().bigText(if (showDetails) buildDetailBigText(snap, zh) else redactedBody))
                 styleTag = "BigTextStyle"
             }
 
-            val dismissPi = PendingIntent.getBroadcast(
-                context,
-                LIVE_ISLAND_NOTIFICATION_ID + 2,
-                Intent(context, NotificationActionReceiver::class.java).apply { action = ACTION_DISMISS_ISLAND },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-
-            // Direct card actions
+            // Direct card actions (require unlocked phone on Android 12+ and hide when privacy redaction is active)
             if (snap.isPreview) {
                 builder.addAction(
                     Notification.Action.Builder(null, if (zh) "结束预览" else "End preview", dismissPi).build(),
                 )
-            } else {
+            } else if (showDetails) {
                 when (snap.kind) {
                     FluidCloudReducer.Kind.RUNNING -> {
                         if (snap.hostId != null && snap.sessionId != null) {
@@ -1122,9 +1150,11 @@ class FluidCloudLiveUpdates(private val context: Context) {
                                 cancelIntent,
                                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                             )
-                            builder.addAction(
-                                Notification.Action.Builder(null, if (zh) "■ 停止" else "Stop", cancelPi).build(),
-                            )
+                            val stopAction = Notification.Action.Builder(null, if (zh) "■ 停止" else "Stop", cancelPi)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                stopAction.setAuthenticationRequired(true)
+                            }
+                            builder.addAction(stopAction.build())
                         }
                     }
 
@@ -1194,9 +1224,12 @@ class FluidCloudLiveUpdates(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
         val pi = PendingIntent.getBroadcast(context, LIVE_ISLAND_NOTIFICATION_ID + 3, intent, flags)
-        return Notification.Action.Builder(null, label, pi)
+        val actionBuilder = Notification.Action.Builder(null, label, pi)
             .addRemoteInput(remoteInput)
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            actionBuilder.setAuthenticationRequired(true)
+        }
+        return actionBuilder.build()
     }
 
     private fun buildMetricStyleApi37(snap: FluidCloudReducer.Snapshot, zh: Boolean): Notification.Style {
@@ -1297,11 +1330,15 @@ class FluidCloudLiveUpdates(private val context: Context) {
         return style
     }
 
-    private fun buildProgressStyle(snap: FluidCloudReducer.Snapshot, isDark: Boolean): Notification.ProgressStyle {
+    private fun buildProgressStyle(snap: FluidCloudReducer.Snapshot, isDark: Boolean, showDetails: Boolean = true): Notification.ProgressStyle {
         val style = Notification.ProgressStyle()
             .setStyledByProgress(true)
             .setProgressStartIcon(Icon.createWithResource(context, R.drawable.ic_notification_icon))
-            .setProgressTrackerIcon(harnessTrackerIcon(snap.agentId, snap.agentLabel, isDark))
+        if (!showDetails) {
+            style.setProgressIndeterminate(true)
+            return style
+        }
+        style.setProgressTrackerIcon(harnessTrackerIcon(snap.agentId, snap.agentLabel, isDark))
         val todos = snap.todoItems
         if (todos.size in 2..12) {
             val total = todos.size

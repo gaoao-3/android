@@ -139,6 +139,10 @@ class KettuNotificationManager(private val context: Context) {
         fluidCloud.removeHost(hostId)
     }
 
+    /** Returns `(LIVE_ISLAND_NOTIFICATION_ID, Notification)` when an active Android 16+ Live Update is posted. */
+    fun currentFluidCloudForegroundPair(): Pair<Int, Notification>? =
+        fluidCloud.currentForegroundNotificationPair()
+
     fun syncFluidCloud(allSessions: List<HostSessionRef>): FluidCloudLiveUpdates.SyncedLead? =
         fluidCloud.sync(
             enabled = enabled,
