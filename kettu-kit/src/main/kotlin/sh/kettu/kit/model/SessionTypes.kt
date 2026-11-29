@@ -344,6 +344,11 @@ data class Project(
     val pinnedAt: Double? = null,
     /** 用户手动排序后的序号；未排序或旧主机为 null。 */
     val order: Int? = null,
+    /** True when the project uses a user-defined display name instead of the folder basename. */
+    val customName: Boolean? = null,
+    /** Custom sidebar icon (built-in icon with optional preset color, or emoji); null uses the default folder mark. */
+    @Serializable(with = LenientProjectIconSerializer::class)
+    val icon: ProjectIcon? = null,
 ) {
     val id: String get() = path
 }
@@ -1023,6 +1028,10 @@ data class AgentStatus(
         val listSessions: Boolean? = null,
         val forkSession: Boolean? = null,
         val forkAtMessage: Boolean? = null,
+        /** Whether the agent can cut its conversation before a turn for Edit from here. */
+        val rewind: Boolean? = null,
+        /** Whether rewinding also reverts files changed by the agent since that turn. */
+        val rewindFiles: Boolean? = null,
     )
 
     /** `agents.setApiKey` 交给 Harness 的 API Key 元数据（不含密钥本身）。 */
@@ -2050,6 +2059,13 @@ data class ComputerUse(
     val heldByYou: Boolean get() = control == "you"
 }
 
+/** Set-aside turns held by an in-progress Edit from here until the next send or Put back. */
+@Serializable
+data class RewoundView(
+    /** Number of user turns set aside, which Put back returns to the thread. */
+    val turns: Int,
+)
+
 /** 会话完整视图（随 `sessions.open` / `sessions.snapshot` 返回并由 `session.update` 补丁增量更新）。 */
 @Serializable
 data class SessionView(
@@ -2080,6 +2096,10 @@ data class SessionView(
     val lastRequest: LastRequest? = null,
     val sideChat: SideChatView? = null,
     val heldOutside: Boolean? = null,
+    /** Set while an edit from a message holds set-aside turns until the next send or Put back. */
+    val rewound: RewoundView? = null,
+    /** True when the agent reported this conversation cannot be cut (for example legacy Codex threads). */
+    val noRewind: Boolean? = null,
 )
 
 // ============================================================================

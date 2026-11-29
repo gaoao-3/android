@@ -111,6 +111,8 @@ import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.PlanProgressRing
+import sh.kettu.android.ui.common.ProjectIconMark
+import sh.kettu.android.ui.common.ProjectIconPickerSheet
 import sh.kettu.android.ui.common.SegmentStepState
 import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
@@ -123,6 +125,8 @@ import sh.kettu.kit.model.BotStatus
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.OpenRequests
+import sh.kettu.kit.model.Project
+import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
@@ -411,6 +415,14 @@ internal data class HomeProjectGroup(
     val scratch: Boolean,
     val name: String,
     val nodes: List<HomeNode>,
+    val icon: ProjectIcon? = null,
+    val project: Project? = null,
+)
+
+private data class HomeProjectFilterItem(
+    val path: String,
+    val name: String,
+    val icon: ProjectIcon?,
 )
 
 /**
@@ -444,6 +456,8 @@ internal fun buildHomeProjectGroups(
                 scratch = false,
                 name = project.name,
                 nodes = nodesForProject,
+                icon = project.icon,
+                project = project,
             ),
         )
     }
@@ -472,7 +486,7 @@ private data class HomeNeedItem(
 /**
  * Kettu Home 会话主页（1:1 复刻 iOS HomeView + NeedsYouCard + HomeGreeting + HomeTree + HomeByProject）。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     app: AppModel,
@@ -545,6 +559,8 @@ fun HomeScreen(
     var archiveConfirmTarget by remember { mutableStateOf<Triple<HostModel, SessionSummary, Int>?>(null) }
     var deleteConfirmTarget by remember { mutableStateOf<Pair<HostModel, SessionSummary>?>(null) }
     var renameTarget by remember { mutableStateOf<Pair<HostModel, SessionSummary>?>(null) }
+    var projectActionTarget by remember { mutableStateOf<Pair<HostModel, Project>?>(null) }
+    var iconPickerTarget by remember { mutableStateOf<Pair<HostModel, Project>?>(null) }
     var openedSwipeKey by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
 
@@ -654,13 +670,13 @@ fun HomeScreen(
     val distinctProjects = remember(scopedPairs) {
         val seen = mutableSetOf<String>()
         scopedPairs.flatMap { (_, st) -> st.projects }.mapNotNull { project ->
-            if (!seen.add(project.path)) null else project.path to project.name
+            if (!seen.add(project.path)) null else HomeProjectFilterItem(project.path, project.name, project.icon)
         }
     }
     // 当桌面端删除当前正在筛选的项目时，自动清空筛选避免界面卡在已删除项目上
     LaunchedEffect(distinctProjects, projectFilter) {
         val activeFilter = projectFilter ?: return@LaunchedEffect
-        if (distinctProjects.none { it.first == activeFilter }) {
+        if (distinctProjects.none { it.path == activeFilter }) {
             projectFilter = null
         }
     }
@@ -805,22 +821,39 @@ fun HomeScreen(
                     projectGroups.forEach { group ->
                         val projPath = group.path
                         val projName = group.name
+                        val projectModel = group.project
                         item(key = "proj_${host.id}_$projPath") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable(enabled = !group.scratch && projPath.isNotEmpty()) {
-                                        onNavigate(AppRoute.Project(host.id, projPath))
-                                    }
+                                    .combinedClickable(
+                                        enabled = !group.scratch && projPath.isNotEmpty(),
+                                        onClick = { onNavigate(AppRoute.Project(host.id, projPath)) },
+                                        onLongClick = {
+                                            if (projectModel != null) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                projectActionTarget = host to projectModel
+                                            }
+                                        },
+                                    )
                                     .padding(horizontal = 16.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                KettuIconView(
-                                    icon = if (group.scratch) KettuIcon.Chat else KettuIcon.Folder,
-                                    size = 15.dp,
-                                    tint = if (group.scratch) colors.ink3 else colors.folder,
-                                )
+                                if (group.scratch) {
+                                    KettuIconView(
+                                        icon = KettuIcon.Chat,
+                                        size = 15.dp,
+                                        tint = colors.ink3,
+                                    )
+                                } else {
+                                    ProjectIconMark(
+                                        icon = group.icon,
+                                        size = 16.dp,
+                                        defaultTint = colors.folder,
+                                        iconDefaultTint = colors.iconInk,
+                                    )
+                                }
                                 Text(
                                     text = projName,
                                     style = KettuType.buttonSmall.copy(fontWeight = FontWeight.Medium),
@@ -1288,6 +1321,102 @@ fun HomeScreen(
             },
         )
     }
+
+    // Long-press quick menu for project rows in By-project view.
+    projectActionTarget?.let { (targetHost, targetProject) ->
+        val hostOnline = targetHost.state.collectAsState().value.linkVisual == HostLinkVisual.Online
+        ModalBottomSheet(
+            onDismissRequest = { projectActionTarget = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = colors.card,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ProjectIconMark(
+                        icon = targetProject.icon,
+                        size = 18.dp,
+                        defaultTint = colors.folder,
+                        iconDefaultTint = colors.iconInk,
+                    )
+                    Text(
+                        text = targetProject.name,
+                        style = KettuType.navTitle,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+                SessionMenuRow(
+                    icon = KettuIcon.Paint,
+                    label = KettuStrings.t("Customize icon"),
+                    onClick = {
+                        projectActionTarget = null
+                        if (hostOnline) {
+                            iconPickerTarget = targetHost to targetProject
+                        } else {
+                            app.showToast(KettuStrings.t("This computer is offline."))
+                        }
+                    },
+                )
+                SessionMenuRow(
+                    icon = KettuIcon.NewSession,
+                    label = KettuStrings.t("New session in this project"),
+                    onClick = {
+                        projectActionTarget = null
+                        onNavigate(
+                            AppRoute.NewSession(
+                                NewSessionTarget(hostId = targetHost.id, projectPath = targetProject.path),
+                            ),
+                        )
+                    },
+                )
+                SessionMenuRow(
+                    icon = KettuIcon.Folder,
+                    label = KettuStrings.t("Project details"),
+                    onClick = {
+                        projectActionTarget = null
+                        onNavigate(AppRoute.Project(targetHost.id, targetProject.path))
+                    },
+                )
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // Custom project icon picker sheet opened from Home By-project rows.
+    iconPickerTarget?.let { (targetHost, targetProject) ->
+        val hostSnapshot by targetHost.state.collectAsState()
+        val liveProject = hostSnapshot.projects.firstOrNull { it.path == targetProject.path } ?: targetProject
+        val hostOnline = hostSnapshot.linkVisual == HostLinkVisual.Online
+        ProjectIconPickerSheet(
+            project = liveProject,
+            online = hostOnline,
+            onDismiss = { iconPickerTarget = null },
+            onSave = { nextIcon -> targetHost.updateProjectIcon(liveProject.path, nextIcon) },
+            onSaved = { nextIcon ->
+                iconPickerTarget = null
+                app.showToast(
+                    if (nextIcon == null) {
+                        KettuStrings.t("Project icon reset")
+                    } else {
+                        KettuStrings.t("Project icon updated")
+                    },
+                )
+            },
+        )
+    }
 }
 
 // ============================================================================
@@ -1593,11 +1722,26 @@ private fun NeedsYouItemRow(
                             item.session?.scratch == true -> KettuStrings.t("No project")
                             else -> item.hostState.projectDisplayName(item.node.projectPath)
                         }
-                        KettuIconView(
-                            icon = if (item.parentTitle != null) KettuIcon.Subsession else KettuIcon.Folder,
-                            size = 12.dp,
-                            tint = colors.ink3,
-                        )
+                        if (item.parentTitle != null) {
+                            KettuIconView(
+                                icon = KettuIcon.Subsession,
+                                size = 12.dp,
+                                tint = colors.ink3,
+                            )
+                        } else if (item.session?.scratch == true) {
+                            KettuIconView(
+                                icon = KettuIcon.Chat,
+                                size = 12.dp,
+                                tint = colors.ink3,
+                            )
+                        } else {
+                            ProjectIconMark(
+                                icon = item.hostState.projectIcon(item.node.projectPath),
+                                size = 12.dp,
+                                defaultTint = colors.ink3,
+                                iconDefaultTint = colors.ink3,
+                            )
+                        }
                         Text(
                             text = projectText,
                             style = KettuType.facts,
@@ -2062,11 +2206,20 @@ private fun SessionParentRow(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.weight(1f, fill = false),
                     ) {
-                        KettuIconView(
-                            icon = if (summary.scratch) KettuIcon.Chat else KettuIcon.Folder,
-                            size = 12.dp,
-                            tint = colors.ink3,
-                        )
+                        if (summary.scratch) {
+                            KettuIconView(
+                                icon = KettuIcon.Chat,
+                                size = 12.dp,
+                                tint = colors.ink3,
+                            )
+                        } else {
+                            ProjectIconMark(
+                                icon = node.hostState.projectIcon(summary.projectPath),
+                                size = 12.dp,
+                                defaultTint = colors.ink3,
+                                iconDefaultTint = colors.ink3,
+                            )
+                        }
                         Text(
                             text = if (summary.scratch) KettuStrings.t("No project") else node.hostState.projectDisplayName(summary.projectPath),
                             style = KettuType.facts,
@@ -2220,7 +2373,12 @@ private fun TaskParentRow(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.weight(1f, fill = false),
                 ) {
-                    KettuIconView(icon = KettuIcon.Folder, size = 12.dp, tint = colors.ink3)
+                    ProjectIconMark(
+                        icon = node.hostState.projectIcon(task.projectPath),
+                        size = 12.dp,
+                        defaultTint = colors.ink3,
+                        iconDefaultTint = colors.ink3,
+                    )
                     Text(
                         text = node.hostState.projectDisplayName(task.projectPath),
                         style = KettuType.facts,
@@ -2459,7 +2617,7 @@ private fun SubagentCountPill(
 private fun HomeViewMenuButton(
     groupMode: HomeGroupMode,
     projectFilter: String?,
-    projects: List<Pair<String, String>>,
+    projects: List<HomeProjectFilterItem>,
     hosts: List<Pair<HostModel, HostUiState>>,
     showFinishedSubAgents: Boolean,
     expanded: Boolean,
@@ -2517,11 +2675,17 @@ private fun HomeViewMenuButton(
                         onExpandedChange(false)
                     },
                 )
-                projects.take(6).forEach { (path, name) ->
+                projects.take(6).forEach { projectItem ->
                     DropdownMenuItem(
-                        text = { MenuChoiceRow(KettuIcon.Folder, name, projectFilter == path) },
+                        text = {
+                            ProjectMenuChoiceRow(
+                                icon = projectItem.icon,
+                                label = projectItem.name,
+                                selected = projectFilter == projectItem.path,
+                            )
+                        },
                         onClick = {
-                            onSelectProject(path)
+                            onSelectProject(projectItem.path)
                             onExpandedChange(false)
                         },
                     )
@@ -2571,6 +2735,34 @@ private fun MenuChoiceRow(icon: KettuIcon, label: String, selected: Boolean) {
         modifier = Modifier.width(210.dp),
     ) {
         KettuIconView(icon = icon, size = 15.dp, tint = colors.ink2)
+        Text(
+            text = label,
+            style = KettuType.buttonSmall,
+            color = colors.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            KettuIconView(icon = KettuIcon.Check, size = 15.dp, tint = colors.control)
+        }
+    }
+}
+
+@Composable
+private fun ProjectMenuChoiceRow(icon: ProjectIcon?, label: String, selected: Boolean) {
+    val colors = Palette.colors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.width(210.dp),
+    ) {
+        ProjectIconMark(
+            icon = icon,
+            size = 15.dp,
+            defaultTint = colors.folder,
+            iconDefaultTint = colors.iconInk,
+        )
         Text(
             text = label,
             style = KettuType.buttonSmall,

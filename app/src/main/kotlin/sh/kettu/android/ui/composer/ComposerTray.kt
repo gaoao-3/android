@@ -92,12 +92,15 @@ import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
 import sh.kettu.android.ui.common.rememberBottomCornerMetrics
+import sh.kettu.android.ui.session.formatRewoundTurnsLabel
 import sh.kettu.kit.client.files
 import sh.kettu.kit.model.ActiveSpeed
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
+import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.ContentRef
 import sh.kettu.kit.model.LastRequest
 import sh.kettu.kit.model.OutputSpeed
@@ -388,6 +391,25 @@ fun ComposerTray(
                     summarize = sessionState.summarizeBeforeSwitch,
                     onToggleSummarize = { sessionModel.setSummarizeBeforeSwitch(it) },
                     onCancel = { sessionModel.cancelAgentSwitch() },
+                )
+            }
+        }
+
+        // 4.5. Pending Edit from here banner showing set-aside turns and Put back action.
+        val rewound = sessionState.rewound
+        AnimatedVisibility(
+            visible = rewound != null,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            if (rewound != null) {
+                RewoundBanner(
+                    turns = rewound.turns,
+                    busy = sessionState.puttingBack || !isOnline || isArchived,
+                    onPutBack = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        sessionModel.putBackRewound()
+                    },
                 )
             }
         }
@@ -797,9 +819,11 @@ fun ComposerTray(
         // Horizontal padding adapts to bottom display corner curvature so nothing clips in gestureless mode.
         val projectPath = summary?.projectPath ?: view?.projectPath ?: ""
         val isScratch = summary?.scratch == true
-        val resolvedProjectName = remember(isScratch, projectPath, hostState.projects) {
-            if (isScratch) null else hostState.projects.firstOrNull { it.path == projectPath }?.name
+        val resolvedProject = remember(isScratch, projectPath, hostState.projects) {
+            if (isScratch) null else hostState.projects.firstOrNull { it.path == projectPath }
         }
+        val resolvedProjectName = resolvedProject?.name
+        val resolvedProjectIcon = resolvedProject?.icon
         val footerModel = remember(
             hostState.name,
             projectFolder,
@@ -824,6 +848,7 @@ fun ComposerTray(
         ComposerFooterRow(
             model = footerModel,
             linkVisual = hostState.linkVisual,
+            projectIcon = resolvedProjectIcon,
             horizontalPadding = cornerMetrics.bottomRowHorizontalPadding,
             onClick = { showSessionInfo = true },
         )
@@ -1065,6 +1090,47 @@ private fun unsentLabel(message: UnsentMessage): String {
             }
         }
         .joinToString(", ")
+}
+
+@Composable
+private fun RewoundBanner(
+    turns: Int,
+    busy: Boolean,
+    onPutBack: () -> Unit,
+) {
+    val colors = Palette.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(top = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.composerCard)
+            .border(0.5.dp, colors.line, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        KettuIconView(icon = KettuIcon.Undo, size = 14.dp, tint = colors.ink2)
+        Text(
+            text = formatRewoundTurnsLabel(turns),
+            style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+            color = colors.ink2,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = KettuStrings.t("Put back"),
+            style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
+            color = if (busy) colors.ink3 else colors.control,
+            modifier = Modifier
+                .alpha(if (busy) 0.55f else 1f)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(enabled = !busy, onClick = onPutBack)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
 }
 
 @Composable
@@ -1761,6 +1827,7 @@ internal fun resolveComposerFooterLayout(
 private fun ComposerFooterRow(
     model: ComposerFooterModel,
     linkVisual: HostLinkVisual,
+    projectIcon: ProjectIcon?,
     horizontalPadding: Dp,
     onClick: () -> Unit,
 ) {
@@ -1841,6 +1908,7 @@ private fun ComposerFooterRow(
                 ComposerFooterPlaceRow(
                     linkVisual = linkVisual,
                     placeLabel = model.placeLabel,
+                    projectIcon = projectIcon,
                 )
             }.map {
                 it.measure(
@@ -1889,6 +1957,7 @@ private fun ComposerFooterRow(
 private fun ComposerFooterPlaceRow(
     linkVisual: HostLinkVisual,
     placeLabel: String,
+    projectIcon: ProjectIcon? = null,
 ) {
     val colors = Palette.colors
     Row(
@@ -1896,6 +1965,14 @@ private fun ComposerFooterPlaceRow(
         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.Start),
     ) {
         ConnectionStatusDot(state = linkVisual, size = 6.dp)
+        if (projectIcon != null) {
+            ProjectIconMark(
+                icon = projectIcon,
+                size = 12.dp,
+                defaultTint = colors.ink3,
+                iconDefaultTint = colors.ink3,
+            )
+        }
         Text(
             text = placeLabel,
             style = KettuType.tag,

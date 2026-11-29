@@ -26,6 +26,7 @@ import sh.kettu.kit.core.str
 import sh.kettu.kit.model.CommentAnchor
 import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.DirectAddress
+import sh.kettu.kit.model.FieldPatch
 import sh.kettu.kit.model.FormValue
 import sh.kettu.kit.model.HostSettingsPatch
 import sh.kettu.kit.model.MarketAgents
@@ -38,6 +39,9 @@ import sh.kettu.kit.model.MemoryScope
 import sh.kettu.kit.model.MobileDeviceInput
 import sh.kettu.kit.model.Pace
 import sh.kettu.kit.model.PluginSettingValue
+import sh.kettu.kit.model.ProjectIcon
+import sh.kettu.kit.model.ProjectIconColor
+import sh.kettu.kit.model.ProjectIconName
 import sh.kettu.kit.model.ProjectWorktreeSettings
 import sh.kettu.kit.model.QuestionAnswer
 import sh.kettu.kit.model.ReportExtra
@@ -607,6 +611,80 @@ class HostClientProtocolTest {
         val skillObj = channel.lastRequest!!.params["patch"]!!.jsonObject["marketplace"]!!.jsonObject["skills"]!!.jsonArray[0].jsonObject
         assertEquals(JsonNull, skillObj["version"])
         assertEquals(listOf(JsonPrimitive("claude-code")), skillObj["agents"]!!.jsonArray.toList())
+    }
+
+    @Test
+    fun `projects update encodes built-in icon, emoji, explicit null reset, and omitted icon cleanly`() = runTest {
+        val channel = FixtureChannel().handle("projects.update") { params ->
+            val path = params.str("path") ?: "/work/app"
+            val iconEl = params["icon"]
+            buildJsonObject {
+                put("path", path)
+                put("name", params.str("name") ?: "app")
+                if (iconEl != null && iconEl !is JsonNull) {
+                    put("icon", iconEl)
+                }
+            }
+        }
+        val client = HostClient(channel)
+
+        val setIcon = client.updateProjectIcon(
+            "/work/app",
+            ProjectIcon.Icon(ProjectIconName.Terminal, ProjectIconColor.Blue),
+        )
+        assertEquals("projects.update", channel.lastRequest?.method)
+        assertEquals("/work/app", channel.lastRequest?.params?.str("path"))
+        assertEquals(
+            ProjectIcon.Icon(ProjectIconName.Terminal, ProjectIconColor.Blue).toWireJson(),
+            channel.lastRequest?.params?.get("icon"),
+        )
+        assertEquals(ProjectIcon.Icon(ProjectIconName.Terminal, ProjectIconColor.Blue), setIcon.icon)
+
+        val setEmoji = client.updateProjectIcon("/work/app", ProjectIcon.Emoji("🦊"))
+        assertEquals(ProjectIcon.Emoji("🦊").toWireJson(), channel.lastRequest?.params?.get("icon"))
+        assertEquals(ProjectIcon.Emoji("🦊"), setEmoji.icon)
+
+        val reset = client.updateProjectIcon("/work/app", null)
+        assertTrue(channel.lastRequest?.params?.containsKey("icon") == true)
+        assertEquals(JsonNull, channel.lastRequest?.params?.get("icon"))
+        assertNull(reset.icon)
+
+        client.updateProject(path = "/work/app", name = FieldPatch.Set("Renamed"))
+        assertFalse(channel.lastRequest?.params?.containsKey("icon") == true)
+        assertEquals("Renamed", channel.lastRequest?.params?.str("name"))
+    }
+
+    @Test
+    fun `sessions rewind and putBack encode protocol parameters and round-trip through FixtureChannel demo`() = runTest {
+        val channel = FixtureChannel.demo()
+        val client = HostClient(channel)
+
+        val agents = client.agents()
+        assertEquals(true, agents.first { it.id == "claude-code" }.capabilities?.rewind)
+        assertEquals(true, agents.first { it.id == "codex" }.capabilities?.rewind)
+
+        val draft = listOf(UserContent.Text("unfinished draft"))
+        val rewoundContent = client.rewind("sess-demo-1", "e-1", draft)
+        assertEquals("sessions.rewind", channel.lastRequest?.method)
+        assertEquals("sess-demo-1", channel.lastRequest?.params?.str("sessionId"))
+        assertEquals("e-1", channel.lastRequest?.params?.str("entryId"))
+        assertEquals("unfinished draft", channel.lastRequest?.params?.get("draft")!!.jsonArray[0].jsonObject.str("text"))
+        assertTrue(rewoundContent.isNotEmpty())
+
+        val afterRewindSnap = client.snapshot("sess-demo-1")
+        val afterRewindState = sh.kettu.kit.model.ThreadState.fromSnapshot(afterRewindSnap)
+        assertTrue(afterRewindState.entries.isEmpty())
+        assertEquals(1, afterRewindState.session.rewound?.turns)
+
+        val restoredDraft = client.putBack("sess-demo-1")
+        assertEquals("sessions.putBack", channel.lastRequest?.method)
+        assertEquals("sess-demo-1", channel.lastRequest?.params?.str("sessionId"))
+        assertEquals(listOf(UserContent.Text("unfinished draft")), restoredDraft)
+
+        val afterPutBackSnap = client.snapshot("sess-demo-1")
+        val afterPutBackState = sh.kettu.kit.model.ThreadState.fromSnapshot(afterPutBackSnap)
+        assertEquals(2, afterPutBackState.entries.size)
+        assertNull(afterPutBackState.session.rewound)
     }
 
     private val UserContent.kindName: String

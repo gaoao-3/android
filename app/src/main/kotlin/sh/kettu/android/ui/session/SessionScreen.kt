@@ -167,6 +167,7 @@ import sh.kettu.kit.client.skipWorktreeSetup
 import sh.kettu.kit.client.undoMemory
 import sh.kettu.kit.client.undoSettingsChange
 import sh.kettu.kit.client.worktreeSetupLog
+import sh.kettu.kit.model.EditFromFacts
 import sh.kettu.kit.model.OutlineEntry
 import sh.kettu.kit.model.PlanEntry
 import sh.kettu.kit.model.PlanItem
@@ -181,6 +182,10 @@ import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ThreadRequest
 import sh.kettu.kit.model.ToolEntry
 import sh.kettu.kit.model.WorktreeInspection
+import sh.kettu.kit.model.computeEditFromFacts
+import sh.kettu.kit.model.editableUserEntryIds
+import sh.kettu.kit.model.knownPromptCacheExpiry
+import sh.kettu.kit.model.lastUserEntryId
 import sh.kettu.kit.model.plainText
 import sh.kettu.kit.model.sessionTitle
 import kotlin.math.roundToInt
@@ -247,6 +252,39 @@ fun SessionScreen(
     val title = sessionTitle(summary, view)?.takeIf { it.isNotBlank() } ?: KettuStrings.t("New session")
     val isArchived = summary?.archivedAt != null || hostState.isSessionArchived(sessionRef.sessionId)
     val isOnline = host.isOnline
+    val currentAgent = remember(hostState.agents, agentId) {
+        hostState.agents.firstOrNull { it.id == agentId }
+    }
+    val editableEntryIds = remember(sessionState.entries, view, currentAgent, isArchived, isOnline) {
+        if (!isOnline) emptySet()
+        else editableUserEntryIds(
+            entries = sessionState.entries,
+            session = view,
+            agent = currentAgent,
+            archived = isArchived,
+        )
+    }
+    val lastTurnUserId = remember(sessionState.entries) { lastUserEntryId(sessionState.entries) }
+    val lastTurnEndId = remember(sessionState.entries) {
+        sessionState.entries.lastOrNull { it is ThreadEntry.TurnEnd }?.id
+    }
+    var pendingEditFacts by remember(sessionRef) { mutableStateOf<EditFromFacts?>(null) }
+
+    fun requestEditFrom(entryId: String) {
+        val currentView = sessionState.sessionView ?: return
+        val facts = computeEditFromFacts(
+            entries = sessionState.entries,
+            session = currentView,
+            agent = currentAgent,
+            entryId = entryId,
+        ) ?: return
+        if (!facts.needsConfirmation) {
+            sessionModel.editFromMessage(entryId)
+        } else {
+            pendingEditFacts = facts
+        }
+    }
+
     val pendingRequests = sessionState.pendingRequests
     val activeRequestIndex = sessionState.activeRequestIndex.coerceIn(0, (pendingRequests.size - 1).coerceAtLeast(0))
 
@@ -925,6 +963,11 @@ fun SessionScreen(
                                         },
                                         onOpenImage = openImage,
                                         onCopied = { app.showToast(KettuStrings.t("Copied")) },
+                                        onEditFromHere = if (entry.id in editableEntryIds && !sessionState.rewinding) {
+                                            { requestEditFrom(entry.id) }
+                                        } else {
+                                            null
+                                        },
                                     )
 
                                     is ThreadEntry.Agent -> AgentReplyBlock(
@@ -999,36 +1042,44 @@ fun SessionScreen(
 
                                     is ThreadEntry.PluginDenial -> PluginDenialCard(entry.entry)
 
-                                    is ThreadEntry.BotDispatch -> BotDispatchCard(
-                                        entry = entry.entry,
-                                        onOpenSession = entry.entry.sessionId?.let { sid ->
-                                            {
-                                                val targetHostId = entry.entry.targetHostId?.takeIf { it.isNotBlank() } ?: host.id
-                                                onNavigate(AppRoute.Session(SessionRef(targetHostId, sid)))
-                                            }
-                                        },
-                                        onDetachSession = entry.entry.sessionId?.takeIf { isOnline }?.let { sid ->
-                                            {
-                                                val targetHost = entry.entry.targetHostId
-                                                    ?.takeIf { it.isNotBlank() }
-                                                    ?.let { app.hostById(it) }
-                                                    ?: host
-                                                targetHost.detachBotSession(sid) {
-                                                    app.showToast(KettuStrings.t("Detached to normal session"))
+                                    is ThreadEntry.BotDispatch -> {
+                                        val dispatchHost = entry.entry.targetHostId
+                                            ?.takeIf { it.isNotBlank() }
+                                            ?.let { app.hostById(it) }
+                                            ?: host
+                                        val dispatchHostState = if (dispatchHost.id == host.id) {
+                                            hostState
+                                        } else {
+                                            dispatchHost.state.collectAsState().value
+                                        }
+                                        BotDispatchCard(
+                                            entry = entry.entry,
+                                            projectIcon = dispatchHostState.projectIcon(entry.entry.projectPath),
+                                            onOpenSession = entry.entry.sessionId?.let { sid ->
+                                                {
+                                                    val targetHostId = entry.entry.targetHostId?.takeIf { it.isNotBlank() } ?: host.id
+                                                    onNavigate(AppRoute.Session(SessionRef(targetHostId, sid)))
                                                 }
-                                            }
-                                        },
-                                        onRetry = if (isOnline) {
-                                            { host.retryPendingBotRequest(entry.entry.requestId) }
-                                        } else {
-                                            null
-                                        },
-                                        onCancel = if (isOnline) {
-                                            { host.cancelBotRequest(entry.entry.requestId) }
-                                        } else {
-                                            null
-                                        },
-                                    )
+                                            },
+                                            onDetachSession = entry.entry.sessionId?.takeIf { isOnline }?.let { sid ->
+                                                {
+                                                    dispatchHost.detachBotSession(sid) {
+                                                        app.showToast(KettuStrings.t("Detached to normal session"))
+                                                    }
+                                                }
+                                            },
+                                            onRetry = if (isOnline) {
+                                                { host.retryPendingBotRequest(entry.entry.requestId) }
+                                            } else {
+                                                null
+                                            },
+                                            onCancel = if (isOnline) {
+                                                { host.cancelBotRequest(entry.entry.requestId) }
+                                            } else {
+                                                null
+                                            },
+                                        )
+                                    }
 
                                     is ThreadEntry.BotHandoff -> BotHandoffRow(
                                         entry = entry.entry,
@@ -1059,7 +1110,19 @@ fun SessionScreen(
                                         onToast = { app.showToast(it) },
                                     )
 
-                                    is ThreadEntry.TurnEnd -> TurnEndRow(entry.entry)
+                                    is ThreadEntry.TurnEnd -> TurnEndRow(
+                                        entry = entry.entry,
+                                        onEditCancelledTurn = if (
+                                            entry.id == lastTurnEndId &&
+                                            lastTurnUserId != null &&
+                                            lastTurnUserId in editableEntryIds &&
+                                            !sessionState.rewinding
+                                        ) {
+                                            { requestEditFrom(lastTurnUserId) }
+                                        } else {
+                                            null
+                                        },
+                                    )
 
                                     is ThreadEntry.Unsupported -> UnsupportedRow(entry.kind)
 
@@ -1350,6 +1413,19 @@ fun SessionScreen(
                 showRenameDialog = false
             },
             onDismiss = { showRenameDialog = false },
+        )
+    }
+
+    val editFacts = pendingEditFacts
+    if (editFacts != null) {
+        EditFromHereDialog(
+            facts = editFacts,
+            cacheExpiry = knownPromptCacheExpiry(view, currentAgent?.account),
+            onDismiss = { pendingEditFacts = null },
+            onConfirm = {
+                pendingEditFacts = null
+                sessionModel.editFromMessage(editFacts.entryId)
+            },
         )
     }
 
