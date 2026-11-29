@@ -44,6 +44,7 @@ object DaemonUpdateHelper {
     const val GITHUB_LATEST_API_URL = "https://api.github.com/repos/KettuAI/Kettu/releases/latest"
     const val GITHUB_RELEASES_BASE_URL = "https://github.com/KettuAI/Kettu/releases/tag/v"
     const val MAX_LOG_LINES = 80
+    const val OUTPUT_START_MARKER = "__KETTU_UPDATE_BEGIN__"
 
     private val LOCATION_VERSION_REGEX = Regex("""/tag/v(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)/?$""")
     private val ANSI_CSI_OSC_REGEX = Regex("""\u001B(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001B]*(?:\u0007|\u001B\\)|[@-Z\\-_])""")
@@ -95,9 +96,29 @@ object DaemonUpdateHelper {
         return if (merged.size > maxLines) merged.takeLast(maxLines) else merged
     }
 
-    /** POSIX-safe shell command that invokes `kettu update` from PATH or `~/.local/bin/kettu`. */
+    /**
+     * Extracts clean `kettu update` output lines after [OUTPUT_START_MARKER] appears on its own line,
+     * hiding login shell startup banners (`fastfetch`, MOTD, Starship/Powerline prompt glyphs) and
+     * echoed command input. Returns `(markerSeen, lines)`.
+     */
+    fun extractCleanUpdateLines(rawBuffer: String, maxLines: Int = MAX_LOG_LINES): Pair<Boolean, List<String>> {
+        val cleaned = stripAnsi(rawBuffer)
+        if (cleaned.isEmpty()) return false to emptyList()
+        val allLines = cleaned.split('\n').map { it.trimEnd() }.filter { it.isNotBlank() }
+        if (allLines.isEmpty()) return false to emptyList()
+        val markerIdx = allLines.indexOfLast { it.trim() == OUTPUT_START_MARKER }
+        return if (markerIdx >= 0) {
+            val after = allLines.subList(markerIdx + 1, allLines.size)
+            true to if (after.size > maxLines) after.takeLast(maxLines) else after
+        } else {
+            false to if (allLines.size > maxLines) allLines.takeLast(maxLines) else allLines
+        }
+    }
+
+    /** POSIX-safe shell command that emits [OUTPUT_START_MARKER] then invokes `kettu update`. */
     fun buildUpdateShellCommand(): String =
-        "if command -v kettu >/dev/null 2>&1; then kettu update; rc=\$?; " +
+        "printf '%s\\n' '$OUTPUT_START_MARKER'; " +
+            "if command -v kettu >/dev/null 2>&1; then kettu update; rc=\$?; " +
             "elif [ -x \"\$HOME/.local/bin/kettu\" ]; then \"\$HOME/.local/bin/kettu\" update; rc=\$?; " +
             "else echo \"kettu binary not found in PATH or ~/.local/bin\"; rc=127; fi; exit \$rc"
 

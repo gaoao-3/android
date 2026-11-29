@@ -1563,58 +1563,122 @@ class HostModel(
         }
 
         return runCatching {
+            // Spawn a bare shell first instead of passing `command` on create(), so login startup scripts
+            // (e.g. fastfetch / Starship / bracketed-paste init) never swallow the initial carriage return.
             val created = terminals.create(
                 projectPath = workDir,
                 cols = 100,
                 rows = 24,
-                command = TerminalCommand(
-                    text = DaemonUpdateHelper.buildUpdateShellCommand(),
-                    run = true,
-                ),
+                command = null,
             )
             _state.update {
                 it.copy(daemonUpdate = it.daemonUpdate.copy(terminalId = created.id))
             }
-            val replay = runCatching { terminals.attach(created.id) }.getOrDefault("")
-            if (replay.isNotBlank()) {
+
+            val rawBuffer = StringBuilder()
+            val createdAtMs = nowMs()
+            val lastOutputAtMs = java.util.concurrent.atomic.AtomicLong(createdAtMs)
+            val sawAnyOutput = java.util.concurrent.atomic.AtomicBoolean(false)
+            val commandSent = java.util.concurrent.atomic.AtomicBoolean(false)
+            val markerSeen = java.util.concurrent.atomic.AtomicBoolean(false)
+
+            fun publishLog(forceRawFallback: Boolean = false) {
+                val snapshot = synchronized(rawBuffer) { rawBuffer.toString() }
+                val (seen, lines) = DaemonUpdateHelper.extractCleanUpdateLines(snapshot)
+                if (seen) markerSeen.set(true)
+                val header = when {
+                    seen -> "$ kettu update"
+                    commandSent.get() -> if (KettuStrings.isChinese()) "$ kettu update（正在执行更新…）" else "$ kettu update (running…)"
+                    else -> if (KettuStrings.isChinese()) "$ kettu update（正在等待远程终端就绪…）" else "$ kettu update (waiting for shell prompt…)"
+                }
+                val displayLines = when {
+                    seen -> listOf(header) + lines
+                    forceRawFallback && lines.isNotEmpty() -> listOf(header) + lines
+                    else -> listOf(header)
+                }
                 _state.update { st ->
-                    st.copy(
-                        daemonUpdate = st.daemonUpdate.copy(
-                            logLines = DaemonUpdateHelper.appendTerminalLog(st.daemonUpdate.logLines, replay),
-                        ),
-                    )
+                    st.copy(daemonUpdate = st.daemonUpdate.copy(logLines = displayLines))
                 }
             }
+
+            fun ingestRaw(chunk: String) {
+                if (chunk.isEmpty()) return
+                sawAnyOutput.set(true)
+                lastOutputAtMs.set(nowMs())
+                synchronized(rawBuffer) {
+                    if (rawBuffer.length > 64_000) {
+                        rawBuffer.delete(0, rawBuffer.length - 32_000)
+                    }
+                    rawBuffer.append(chunk)
+                }
+                publishLog()
+            }
+
+            val replay = runCatching { terminals.attach(created.id) }.getOrDefault("")
+            if (replay.isNotBlank()) ingestRaw(replay)
 
             daemonUpdateJob?.cancel()
             daemonUpdateJob = scope.launch {
                 var finished = false
+                val dispatchJob = launch {
+                    // Wait until login shell output settles for 500ms (max 2.5s) before writing the command.
+                    val deadline = createdAtMs + 2_500L
+                    while (!finished && nowMs() < deadline) {
+                        if (sawAnyOutput.get() && nowMs() - lastOutputAtMs.get() >= 500L) break
+                        delay(100L)
+                    }
+                    if (finished) return@launch
+                    commandSent.set(true)
+                    publishLog()
+                    runCatching { terminals.input(created.id, "\u0015") }
+                    delay(60L)
+                    runCatching { terminals.input(created.id, DaemonUpdateHelper.buildUpdateShellCommand() + "\r") }
+                    // Retry a bare CR once if a slow shell init still hadn't entered readline yet.
+                    delay(2_500L)
+                    if (!finished && !markerSeen.get()) {
+                        runCatching { terminals.input(created.id, "\r") }
+                        delay(2_500L)
+                        if (!finished && !markerSeen.get()) {
+                            publishLog(forceRawFallback = true)
+                        }
+                    }
+                }
+                val timeoutJob = launch {
+                    delay(180_000L)
+                    if (!finished) {
+                        finished = true
+                        publishLog(forceRawFallback = true)
+                        _state.update { st ->
+                            st.copy(
+                                daemonUpdate = st.daemonUpdate.copy(
+                                    updating = false,
+                                    error = if (KettuStrings.isChinese()) {
+                                        "远程更新超时（超过 3 分钟未退出），请检查主机终端输出"
+                                    } else {
+                                        "Remote update timed out after 3 minutes"
+                                    },
+                                ),
+                            )
+                        }
+                        runCatching { terminals.kill(created.id) }
+                        daemonUpdateJob?.cancel()
+                    }
+                }
                 try {
                     channel.events.collect { raw ->
                         val obj = raw.payload as? JsonObject ?: return@collect
                         when (val ev = TerminalEvent.fromJson(obj)) {
                             is TerminalEvent.Data -> if (ev.id == created.id) {
-                                _state.update { st ->
-                                    st.copy(
-                                        daemonUpdate = st.daemonUpdate.copy(
-                                            logLines = DaemonUpdateHelper.appendTerminalLog(st.daemonUpdate.logLines, ev.data),
-                                        ),
-                                    )
-                                }
+                                ingestRaw(ev.data)
                                 runCatching { terminals.ack(created.id, ev.data.length) }
                             }
                             is TerminalEvent.Replay -> if (ev.id == created.id) {
-                                _state.update { st ->
-                                    st.copy(
-                                        daemonUpdate = st.daemonUpdate.copy(
-                                            logLines = DaemonUpdateHelper.appendTerminalLog(st.daemonUpdate.logLines, ev.replay),
-                                        ),
-                                    )
-                                }
+                                ingestRaw(ev.replay)
                             }
                             is TerminalEvent.Info -> if (ev.info.id == created.id && ev.info.exitCode != null) {
                                 val code = ev.info.exitCode
                                 finished = true
+                                publishLog(forceRawFallback = code != 0)
                                 val expectingRestart = code == 0 && targetVersion != null &&
                                     (startVersion == null || sh.kettu.kit.update.AppUpdateHelper.isNewer(targetVersion, startVersion))
                                 _state.update { st ->
@@ -1679,6 +1743,9 @@ class HostModel(
                             )
                         }
                     }
+                } finally {
+                    dispatchJob.cancel()
+                    timeoutJob.cancel()
                 }
             }
             Unit

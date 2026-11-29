@@ -57,4 +57,30 @@ class DaemonUpdateHelperTest {
         assertFalse(state.hasUpdateFor("0.1.37"))
         assertFalse(state.hasUpdateFor("0.1.38"))
     }
+
+    @Test
+    fun filtersLoginBannerFastfetchAndEchoedCommandBeforeStartMarker() {
+        val raw = buildString {
+            append("Icons: Yaru [GTK2/3/4]\r\n")
+            append("CPU: AMD Ryzen 7 5800H\r\n")
+            append("hina ~/数据盘 00:03 > printf '%s\\n' '__KETTU_UPDATE_BEGIN__'; kettu update\r\n")
+            append("__KETTU_UPDATE_BEGIN__\r\n")
+            append("\u001B[32mDownloading Kettu 0.1.38...\u001B[0m\r\n")
+            append("Restarting kettu service...\r\n")
+        }
+        val (seen, lines) = DaemonUpdateHelper.extractCleanUpdateLines(raw)
+        assertTrue(seen)
+        assertEquals(
+            listOf("Downloading Kettu 0.1.38...", "Restarting kettu service..."),
+            lines,
+        )
+    }
+
+    @Test
+    fun returnsMarkerNotSeenBeforeCommandExecutes() {
+        val raw = "CPU: AMD Ryzen 7 5800H\r\nhina > printf '%s\\n' '__KETTU_UPDATE_BEGIN__'; kettu update"
+        val (seen, lines) = DaemonUpdateHelper.extractCleanUpdateLines(raw)
+        assertFalse(seen)
+        assertEquals(2, lines.size)
+    }
 }
