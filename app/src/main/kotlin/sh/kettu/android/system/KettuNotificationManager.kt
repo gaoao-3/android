@@ -85,34 +85,7 @@ class KettuNotificationManager(private val context: Context) {
             if (!value) fluidCloud.cancel()
         }
 
-    var fluidCloudStyle: FluidCloudStyle
-        get() = FluidCloudStyle.fromPref(prefs.getString("fluidCloudStyle", null))
-        set(value) = prefs.edit().putString("fluidCloudStyle", value.prefValue).apply()
-
-    var fluidCloudHapticAlerts: Boolean
-        get() = prefs.getBoolean("fluidCloudHapticAlerts", true)
-        set(value) = prefs.edit().putBoolean("fluidCloudHapticAlerts", value).apply()
-
     fun canPostPromotedNotifications(): Boolean = fluidCloud.canPostPromoted()
-
-    val isFluidCloudPreviewActive: Boolean get() = fluidCloud.isPreviewActive
-
-    val fluidCloudDiagnosticSummary: String? get() = fluidCloud.diagnosticSummary
-
-    fun showFluidCloudPreview(kind: FluidPreviewKind) {
-        fluidCloud.showPreview(
-            kind = kind,
-            enabled = enabled,
-            liveUpdatesEnabled = liveUpdatesEnabled,
-            hasPermission = hasPermission(),
-            showLockScreenDetails = showLockScreenDetails,
-            style = fluidCloudStyle,
-        )
-    }
-
-    fun clearFluidCloudPreview() {
-        fluidCloud.clearPreview()
-    }
 
     fun dismissFluidCloud() {
         fluidCloud.dismissTransient()
@@ -143,15 +116,17 @@ class KettuNotificationManager(private val context: Context) {
     fun currentFluidCloudForegroundPair(): Pair<Int, Notification>? =
         fluidCloud.currentForegroundNotificationPair()
 
-    fun syncFluidCloud(allSessions: List<HostSessionRef>): FluidCloudLiveUpdates.SyncedLead? =
+    fun syncFluidCloud(
+        allSessions: List<HostSessionRef>,
+        suppressedKeys: Set<String> = emptySet(),
+    ): FluidCloudLiveUpdates.SyncedLead? =
         fluidCloud.sync(
             enabled = enabled,
             liveUpdatesEnabled = liveUpdatesEnabled,
             hasPermission = hasPermission(),
             showLockScreenDetails = showLockScreenDetails,
-            style = fluidCloudStyle,
-            hapticAlerts = fluidCloudHapticAlerts,
             allSessions = allSessions,
+            suppressedKeys = suppressedKeys,
         )
 
     /** 是否在有运行中会话或待处理请求且退入后台时按需保持加密长连接。 */

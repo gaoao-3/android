@@ -18,9 +18,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import sh.kettu.android.R
@@ -34,30 +31,8 @@ import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.push.NotificationChoices
-import java.time.Duration
-import java.time.Instant
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-
-enum class FluidCloudStyle(val prefValue: String, val zhLabel: String, val enLabel: String) {
-    PROGRESS("progress", "彩色进度条", "Progress"),
-    METRICS("metrics", "A17 仪表盘", "Metrics"),
-    SUMMARY("summary", "清单摘要", "Summary"),
-    ;
-
-    fun label(): String = if (KettuStrings.isChinese()) zhLabel else enLabel
-
-    companion object {
-        fun fromPref(raw: String?): FluidCloudStyle =
-            entries.firstOrNull { it.prefValue == raw } ?: PROGRESS
-    }
-}
-
-enum class FluidPreviewKind {
-    RUNNING,
-    WAITING,
-    DONE,
-}
 
 data class HostSessionRef(
     val hostId: String,
@@ -161,7 +136,6 @@ internal class FluidCloudReducer {
         val lastTurnMs: Long? = null,
         val lastReplyEcho: String? = null,
         val limitResetAtMs: Long? = null,
-        val isPreview: Boolean = false,
     )
 
     private data class RecentEvent(
@@ -238,6 +212,7 @@ internal class FluidCloudReducer {
         allSessions: List<HostSessionRef>,
         digestsByKey: Map<String, FluidSessionDigest> = emptyMap(),
         lastRepliesByKey: Map<String, String> = emptyMap(),
+        suppressedKeys: Set<String> = emptySet(),
         zh: Boolean = true,
         nowMs: Long = System.currentTimeMillis(),
     ): Snapshot? {
@@ -279,7 +254,7 @@ internal class FluidCloudReducer {
                 val isLimit = reason == LastTurn.Reason.LIMIT
                 val isErr = s.status == SessionStatus.FAILED || reason == LastTurn.Reason.FAILED || isLimit
                 val allowed = if (isErr) ref.choices.errors else ref.choices.turnEnded
-                if (allowed) {
+                if (allowed && sid !in suppressedKeys) {
                     recentEvent = RecentEvent(
                         ref = ref,
                         observedAtMs = nowMs,
@@ -294,16 +269,24 @@ internal class FluidCloudReducer {
         previouslyActiveIds.addAll(currentActive)
 
         recentEvent?.let { ev ->
+            val evKey = "${ev.ref.hostId}:${ev.ref.session.id}"
             val keepMs = if (ev.isError) ERROR_KEEP_MS else DONE_KEEP_MS
-            if (nowMs - ev.observedAtMs > keepMs) recentEvent = null
+            if (evKey in suppressedKeys || nowMs - ev.observedAtMs > keepMs) {
+                recentEvent = null
+            }
         }
 
         val waiting = eligible
-            .filter { it.choices.permission && (it.session.permissionCount > 0 || it.session.status == SessionStatus.AWAITING_PERMISSION) }
+            .filter {
+                "${it.hostId}:${it.session.id}" !in suppressedKeys &&
+                    it.choices.permission &&
+                    (it.session.permissionCount > 0 || it.session.status == SessionStatus.AWAITING_PERMISSION)
+            }
             .sortedByDescending { it.session.updatedAt }
         val running = eligible
             .filter {
-                (it.session.status.isRunning || it.session.turnStartedAt != null) &&
+                "${it.hostId}:${it.session.id}" !in suppressedKeys &&
+                    (it.session.status.isRunning || it.session.turnStartedAt != null) &&
                     it.session.permissionCount <= 0 &&
                     it.session.status != SessionStatus.AWAITING_PERMISSION
             }
@@ -542,93 +525,6 @@ internal class FluidCloudReducer {
         return null
     }
 
-    fun buildPreviewSnapshot(kind: FluidPreviewKind, zh: Boolean, nowMs: Long = System.currentTimeMillis()): Snapshot {
-        val sampleTodos = listOf(
-            PlanItem(content = if (zh) "拉取会话大纲与最新回复摘要" else "Fetch session outline & reply summary", status = PlanItem.Status.COMPLETED),
-            PlanItem(content = if (zh) "适配 Android 17 MetricStyle 仪表盘" else "Adapt Android 17 MetricStyle dashboard", status = PlanItem.Status.COMPLETED),
-            PlanItem(content = if (zh) "接入彩色 Todo 分段与防串轮机制" else "Wire colored Todo segments & turn isolation", status = PlanItem.Status.IN_PROGRESS),
-            PlanItem(content = if (zh) "编译并验证 fluid2 Release APK" else "Build & verify fluid2 Release APK", status = PlanItem.Status.PENDING),
-        )
-        val samplePrompt = if (zh) {
-            "把流体云的提问与回复摘要完整落地，顺便支持三种卡片预览"
-        } else {
-            "Land full Fluid Cloud prompt & reply summaries with live card preview"
-        }
-        val sampleReply = if (zh) {
-            "已接入 sessions.outline 与 sessions.outputs，流体云卡片与锁屏现在会实时展示你的提问、彩色 Todo 清单、Agent 回复摘要与本轮耗时。"
-        } else {
-            "Wired sessions.outline & sessions.outputs; Fluid Cloud now displays your prompt, colored Todo checklist, reply summary, and turn duration."
-        }
-        return when (kind) {
-            FluidPreviewKind.RUNNING -> Snapshot(
-                kind = Kind.RUNNING,
-                shortChip = if (zh) "2/4运行" else "2/4 run",
-                title = if (zh) "Antigravity · 流体云预览" else "Antigravity · Live Preview",
-                subtitle = if (zh) "Todo 2/4 · ▸ 接入彩色 Todo 分段 · 问「${samplePrompt.take(18)}」" else "Todo 2/4 · ▸ Wire colored Todo segments",
-                hostId = null,
-                hostName = if (zh) "流体云预览" else "Preview",
-                sessionId = null,
-                agentId = "antigravity",
-                agentLabel = "Antigravity",
-                startedAtMs = nowMs - 42_000L,
-                activeCount = 1,
-                waitingCount = 0,
-                progressDone = 2,
-                progressTotal = 4,
-                currentStepText = sampleTodos[2].content,
-                lastCompletedText = sampleTodos[1].content,
-                todoItems = sampleTodos,
-                userPrompt = samplePrompt,
-                replySummary = null,
-                isPreview = true,
-            )
-
-            FluidPreviewKind.WAITING -> Snapshot(
-                kind = Kind.WAITING,
-                shortChip = if (zh) "待审批" else "Approve",
-                title = if (zh) "Claude · 流体云审批预览" else "Claude · Approval Preview",
-                subtitle = if (zh) "请求执行: ./gradlew :app:assembleRelease" else "Request: ./gradlew :app:assembleRelease",
-                hostId = null,
-                hostName = if (zh) "流体云预览" else "Preview",
-                sessionId = null,
-                agentId = "claude-code",
-                agentLabel = "Claude",
-                startedAtMs = nowMs - 18_000L,
-                activeCount = 1,
-                waitingCount = 1,
-                progressDone = 2,
-                progressTotal = 4,
-                currentStepText = sampleTodos[2].content,
-                todoItems = sampleTodos,
-                userPrompt = samplePrompt,
-                isPreview = true,
-            )
-
-            FluidPreviewKind.DONE -> Snapshot(
-                kind = Kind.DONE,
-                shortChip = if (zh) "4/4完" else "4/4✓",
-                title = if (zh) "Antigravity · 流体云完成预览" else "Antigravity · Done Preview",
-                subtitle = if (zh) "答: ${sampleReply.take(72)}" else sampleReply.take(72),
-                hostId = null,
-                hostName = if (zh) "流体云预览" else "Preview",
-                sessionId = null,
-                agentId = "antigravity",
-                agentLabel = "Antigravity",
-                startedAtMs = null,
-                activeCount = 0,
-                waitingCount = 0,
-                progressDone = 4,
-                progressTotal = 4,
-                lastCompletedText = sampleTodos[3].content,
-                todoItems = sampleTodos.map { it.copy(status = PlanItem.Status.COMPLETED) },
-                userPrompt = samplePrompt,
-                replySummary = sampleReply,
-                lastTurnMs = 38_400L,
-                isPreview = true,
-            )
-        }
-    }
-
     fun displayAgent(agentId: String): String = when (agentId.lowercase(Locale.US)) {
         "antigravity" -> "Antigravity"
         "claude", "claude-code" -> "Claude"
@@ -643,16 +539,13 @@ internal class FluidCloudReducer {
 }
 
 /**
- * Native Android 16 / Android 17 Promoted Ongoing Notification (ColorOS 16/17 Fluid Cloud) engine
- * embedded directly into the official Kettu Android app:
- * - Promotes to status bar capsule, expanded Fluid Cloud card, and Lock Screen without OEM SDKs
- * - Supports ProgressStyle (colored per-Todo segments), Android 17 MetricStyle (3-column live
- *   metrics + turn duration + limit-reset timer), and Summary BigTextStyle (prompt + reply digest +
- *   ✓/▸/○ checklist + Android 17 SemanticStyle annotations)
+ * Native Android 16+ Promoted Ongoing Notification (Live Updates / Fluid Cloud / Now Bar) engine:
+ * - Promotes to status bar capsule, expanded live card, and Lock Screen without OEM SDKs
+ * - Uses ProgressStyle (colored per-Todo segments or indeterminate progress) for active sessions
+ *   and BigTextStyle (prompt + reply digest + checklist) for transient completion/error states
  * - Turn-isolated `sessions.outline` prompt + `sessions.outputs` Markdown-stripped reply summary
  * - Completed-Todo suppression on subsequent turns (celebrates completion once on DONE)
- * - Direct session deep-link + inline Quick Reply (`RemoteInput`) + one-tap Stop (`sessions.cancel`)
- * - Optional gentle haptic alert on new approval / error + interactive preview mode for testing
+ * - Direct session deep-link + authenticated Quick Reply (`RemoteInput`) + Stop (`sessions.cancel`)
  */
 class FluidCloudLiveUpdates(private val context: Context) {
 
@@ -680,7 +573,6 @@ class FluidCloudLiveUpdates(private val context: Context) {
 
     private data class RenderKey(
         val snapshot: FluidCloudReducer.Snapshot,
-        val style: FluidCloudStyle,
         val showDetails: Boolean,
         val isDark: Boolean,
     )
@@ -694,23 +586,9 @@ class FluidCloudLiveUpdates(private val context: Context) {
     private val lastRepliesByKey = ConcurrentHashMap<String, String>()
 
     @Volatile
-    private var activePreviewKind: FluidPreviewKind? = null
-
-    @Volatile
-    private var previewAnchoredMs: Long = 0L
-
-    @Volatile
-    private var lastDiagnostic: String? = null
-
-    @Volatile
     private var lastPostedNotification: Notification? = null
 
     private var lastRenderKey: RenderKey? = null
-    private var lastStyleTag: String? = null
-    private var lastAlertSignature: String? = null
-
-    val isPreviewActive: Boolean get() = activePreviewKind != null
-    val diagnosticSummary: String? get() = lastDiagnostic
 
     /** Exposes `(LIVE_ISLAND_NOTIFICATION_ID, Notification)` so [KettuKeepAliveService] can share one unified island. */
     fun currentForegroundNotificationPair(): Pair<Int, Notification>? {
@@ -723,13 +601,13 @@ class FluidCloudLiveUpdates(private val context: Context) {
         val manager = nm ?: return
         val channel = NotificationChannel(
             CHANNEL_LIVE_ISLAND,
-            if (KettuStrings.isChinese()) "流体云 / 实时更新" else "Fluid Cloud & Live Updates",
+            if (KettuStrings.isChinese()) "Live Updates 实时更新" else "Live Updates",
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
             description = if (KettuStrings.isChinese()) {
-                "在状态栏胶囊、流体云与锁屏实时展示运行进度、提问与回复摘要、待审批与完成状态"
+                "在状态栏胶囊与锁屏实时展示会话进度、待审批与完成状态"
             } else {
-                "Shows live session progress, prompt & reply summaries, approvals, and completion"
+                "Shows live session progress, approvals, and completion in status bar pill and Lock Screen"
             }
             setShowBadge(false)
             setSound(null, null)
@@ -779,37 +657,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
     }
 
     @Synchronized
-    fun showPreview(
-        kind: FluidPreviewKind,
-        enabled: Boolean,
-        liveUpdatesEnabled: Boolean,
-        hasPermission: Boolean,
-        showLockScreenDetails: Boolean,
-        style: FluidCloudStyle,
-    ) {
-        if (!enabled || !liveUpdatesEnabled || !hasPermission) {
-            activePreviewKind = null
-            cancel()
-            return
-        }
-        activePreviewKind = kind
-        previewAnchoredMs = System.currentTimeMillis()
-        val zh = KettuStrings.isChinese()
-        val snap = reducer.buildPreviewSnapshot(kind, zh, previewAnchoredMs)
-        postSnapshot(snap, style, showLockScreenDetails, hapticAlerts = false)
-    }
-
-    @Synchronized
-    fun clearPreview() {
-        if (activePreviewKind != null) {
-            activePreviewKind = null
-            cancel()
-        }
-    }
-
-    @Synchronized
     fun dismissTransient() {
-        activePreviewKind = null
         reducer.dismissTransient()
         cancel()
     }
@@ -817,8 +665,6 @@ class FluidCloudLiveUpdates(private val context: Context) {
     @Synchronized
     fun cancel() {
         lastRenderKey = null
-        lastStyleTag = null
-        lastAlertSignature = null
         lastPostedNotification = null
         KettuKeepAliveService.detachIfUsing(LIVE_ISLAND_NOTIFICATION_ID)
         nm?.cancel(LIVE_ISLAND_NOTIFICATION_ID)
@@ -837,38 +683,25 @@ class FluidCloudLiveUpdates(private val context: Context) {
         liveUpdatesEnabled: Boolean,
         hasPermission: Boolean,
         showLockScreenDetails: Boolean,
-        style: FluidCloudStyle,
-        hapticAlerts: Boolean,
         allSessions: List<HostSessionRef>,
+        suppressedKeys: Set<String> = emptySet(),
     ): SyncedLead? {
         if (!enabled || !liveUpdatesEnabled || !hasPermission) {
-            activePreviewKind = null
             cancel()
             return null
         }
         val zh = KettuStrings.isChinese()
         val nowMs = System.currentTimeMillis()
-        val liveSnapshot = reducer.reduce(
+        val snapshot = reducer.reduce(
             allSessions = allSessions,
             digestsByKey = digestsByKey,
             lastRepliesByKey = lastRepliesByKey,
+            suppressedKeys = suppressedKeys,
             zh = zh,
             nowMs = nowMs,
         )
 
-        // Real active sessions always preempt preview mode.
-        val snapshot = if (liveSnapshot != null && liveSnapshot.kind != FluidCloudReducer.Kind.IDLE) {
-            if (liveSnapshot.kind == FluidCloudReducer.Kind.RUNNING || liveSnapshot.kind == FluidCloudReducer.Kind.WAITING) {
-                activePreviewKind = null
-            }
-            if (activePreviewKind != null) {
-                reducer.buildPreviewSnapshot(activePreviewKind!!, zh, previewAnchoredMs.takeIf { it > 0L } ?: nowMs)
-            } else {
-                liveSnapshot
-            }
-        } else if (activePreviewKind != null) {
-            reducer.buildPreviewSnapshot(activePreviewKind!!, zh, previewAnchoredMs.takeIf { it > 0L } ?: nowMs)
-        } else {
+        if (snapshot == null || snapshot.kind == FluidCloudReducer.Kind.IDLE) {
             cancel()
             return null
         }
@@ -877,10 +710,10 @@ class FluidCloudLiveUpdates(private val context: Context) {
             it.hostId == snapshot.hostId && it.session.id == snapshot.sessionId
         }?.choices
         val effectiveShowDetails = showLockScreenDetails && (leadChoices?.details != false)
-        postSnapshot(snapshot, style, effectiveShowDetails, hapticAlerts)
+        postSnapshot(snapshot, effectiveShowDetails)
         val hid = snapshot.hostId
         val sid = snapshot.sessionId
-        return if (!snapshot.isPreview && hid != null && sid != null) {
+        return if (hid != null && sid != null) {
             SyncedLead(
                 hostId = hid,
                 sessionId = sid,
@@ -897,72 +730,24 @@ class FluidCloudLiveUpdates(private val context: Context) {
 
     private fun postSnapshot(
         snapshot: FluidCloudReducer.Snapshot,
-        style: FluidCloudStyle,
         showLockScreenDetails: Boolean,
-        hapticAlerts: Boolean,
     ) {
         val isDark = isSystemDarkMode()
-        val renderKey = RenderKey(snapshot, style, showLockScreenDetails, isDark)
+        val renderKey = RenderKey(snapshot, showLockScreenDetails, isDark)
         if (lastRenderKey == renderKey) return
 
         ensureChannel()
-        val (notification, styleTag) = buildNotification(snapshot, style, showLockScreenDetails, isDark)
-        if (lastStyleTag != null && lastStyleTag != styleTag) {
-            nm?.cancel(LIVE_ISLAND_NOTIFICATION_ID)
-        }
-        lastStyleTag = styleTag
+        val notification = buildNotification(snapshot, showLockScreenDetails, isDark)
         lastRenderKey = renderKey
-
-        val promotable = if (Build.VERSION.SDK_INT >= 36) {
-            runCatching { notification.hasPromotableCharacteristics() }.getOrNull()
-        } else {
-            null
-        }
-        lastDiagnostic = buildString {
-            append(style.label())
-            append(" [").append(styleTag).append("]")
-            if (snapshot.shortChip.isNotBlank()) append(" · ").append(snapshot.shortChip)
-            if (promotable != null) append(if (promotable) " · ✓" else " · ⚠")
-        }
-
         lastPostedNotification = notification
         runCatching { nm?.notify(LIVE_ISLAND_NOTIFICATION_ID, notification) }
-
-        if (!snapshot.isPreview && (snapshot.kind == FluidCloudReducer.Kind.WAITING || snapshot.kind == FluidCloudReducer.Kind.ERROR)) {
-            val sig = "${snapshot.hostId}:${snapshot.sessionId}:${snapshot.kind}:${snapshot.shortChip}"
-            if (hapticAlerts && lastAlertSignature != sig) {
-                lastAlertSignature = sig
-                triggerGentleHaptic(isUrgent = snapshot.kind == FluidCloudReducer.Kind.ERROR)
-            }
-        } else {
-            lastAlertSignature = null
-        }
-    }
-
-    private fun triggerGentleHaptic(isUrgent: Boolean) {
-        runCatching {
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            } ?: return
-            if (!vibrator.hasVibrator()) return
-            val effect = if (isUrgent) {
-                VibrationEffect.createWaveform(longArrayOf(0, 45, 70, 65), intArrayOf(0, 180, 0, 235), -1)
-            } else {
-                VibrationEffect.createOneShot(40L, 150)
-            }
-            vibrator.vibrate(effect)
-        }
     }
 
     private fun buildNotification(
         snap: FluidCloudReducer.Snapshot,
-        style: FluidCloudStyle,
         showDetails: Boolean,
         isDark: Boolean,
-    ): Pair<Notification, String> {
+    ): Notification {
         val zh = KettuStrings.isChinese()
         val accent = when (snap.kind) {
             FluidCloudReducer.Kind.RUNNING -> COLOR_RUNNING
@@ -986,25 +771,10 @@ class FluidCloudLiveUpdates(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val useMetric = style == FluidCloudStyle.METRICS && Build.VERSION.SDK_INT >= 37
-        val useSummary = style == FluidCloudStyle.SUMMARY
-        val useProgress = !useMetric && !useSummary && Build.VERSION.SDK_INT >= 36 && (
+        val useProgress = Build.VERSION.SDK_INT >= 36 && (
             snap.kind == FluidCloudReducer.Kind.RUNNING ||
                 snap.kind == FluidCloudReducer.Kind.WAITING
             )
-
-        val effectiveChip = when {
-            useSummary -> {
-                val done = snap.progressDone
-                val total = snap.progressTotal
-                if (done != null && total != null && total > 0) {
-                    if (zh) "清单$done/$total" else "List $done/$total"
-                } else {
-                    if (zh) "摘要" else "Summary"
-                }
-            }
-            else -> snap.shortChip
-        }
 
         val redactedBody = when (snap.kind) {
             FluidCloudReducer.Kind.WAITING -> if (zh) "有 ${maxOf(1, snap.waitingCount)} 项请求等待处理" else "${maxOf(1, snap.waitingCount)} request(s) waiting"
@@ -1014,192 +784,147 @@ class FluidCloudLiveUpdates(private val context: Context) {
             FluidCloudReducer.Kind.IDLE -> "Kettu"
         }
 
-        val styledTitle: CharSequence = when {
-            !showDetails -> snap.hostName ?: "Kettu"
-            useSummary -> buildSummaryCompactTitle(snap, zh)
-            else -> buildSemanticTitle(snap, zh)
-        }
-        val styledBody: CharSequence = when {
-            !showDetails -> redactedBody
-            useSummary -> buildSummaryCompactLine(snap, zh)
-            useMetric -> buildMetricFallbackSubtitle(snap, zh)
-            else -> buildSemanticBody(snap)
-        }
-        val subTextLabel = when {
-            !showDetails -> "Kettu"
-            useMetric -> if (zh) "A17 仪表盘" else "A17 Metrics"
-            useSummary -> if (zh) "清单摘要" else "Checklist"
-            snap.isPreview -> if (zh) "流体云预览" else "Preview"
-            else -> snap.hostName ?: snap.agentLabel
-        }
+        val styledTitle: CharSequence = if (!showDetails) snap.hostName ?: "Kettu" else buildSemanticTitle(snap, zh)
+        val styledBody: CharSequence = if (!showDetails) redactedBody else buildSemanticBody(snap)
+        val subTextLabel = if (!showDetails) "Kettu" else (snap.hostName ?: snap.agentLabel)
 
-        fun createBuilder(forceShortChipOnMetrics: Boolean): Pair<Notification.Builder, String> {
-            val dismissPi = PendingIntent.getBroadcast(
-                context,
-                LIVE_ISLAND_NOTIFICATION_ID + 2,
-                Intent(context, NotificationActionReceiver::class.java).apply { action = ACTION_DISMISS_ISLAND },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        val dismissPi = PendingIntent.getBroadcast(
+            context,
+            LIVE_ISLAND_NOTIFICATION_ID + 2,
+            Intent(context, NotificationActionReceiver::class.java).apply { action = ACTION_DISMISS_ISLAND },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = Notification.Builder(context, CHANNEL_LIVE_ISLAND)
+            .setSmallIcon(
+                if (showDetails) harnessSmallIcon(snap.agentId)
+                else Icon.createWithResource(context, R.drawable.ic_notification_icon),
             )
-            val builder = Notification.Builder(context, CHANNEL_LIVE_ISLAND)
-                .setSmallIcon(
-                    if (showDetails) harnessSmallIcon(snap.agentId)
-                    else Icon.createWithResource(context, R.drawable.ic_notification_icon),
-                )
-                .setContentTitle(styledTitle)
-                .setContentText(styledBody)
-                .setSubText(subTextLabel)
-                .setColor(accent)
-                .setColorized(false)
-                .setOngoing(true)
-                .setOnlyAlertOnce(snap.kind == FluidCloudReducer.Kind.RUNNING)
-                .setVisibility(if (showDetails) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
-                .setCategory(if (snap.kind == FluidCloudReducer.Kind.RUNNING) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_STATUS)
-                .setContentIntent(contentPi)
-                .setDeleteIntent(dismissPi)
+            .setContentTitle(styledTitle)
+            .setContentText(styledBody)
+            .setSubText(subTextLabel)
+            .setColor(accent)
+            .setColorized(false)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(if (showDetails) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
+            .setCategory(if (snap.kind == FluidCloudReducer.Kind.RUNNING) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_STATUS)
+            .setContentIntent(contentPi)
+            .setDeleteIntent(dismissPi)
 
-            if (showDetails) {
-                builder.setLargeIcon(harnessBadgeIcon(snap.agentId, snap.agentLabel, isDark))
+        if (showDetails) {
+            builder.setLargeIcon(harnessBadgeIcon(snap.agentId, snap.agentLabel, isDark))
+        } else {
+            builder.setPublicVersion(buildRedactedPublicVersion(snap, accent, contentPi, zh))
+        }
+
+        if (showDetails && !snap.lastReplyEcho.isNullOrBlank()) {
+            builder.setRemoteInputHistory(arrayOf(snap.lastReplyEcho))
+        }
+
+        when (snap.kind) {
+            FluidCloudReducer.Kind.DONE -> builder.setTimeoutAfter(FluidCloudReducer.DONE_KEEP_MS)
+            FluidCloudReducer.Kind.ERROR -> builder.setTimeoutAfter(FluidCloudReducer.ERROR_KEEP_MS)
+            else -> Unit
+        }
+
+        if (snap.startedAtMs != null &&
+            (snap.kind == FluidCloudReducer.Kind.RUNNING || snap.kind == FluidCloudReducer.Kind.WAITING)
+        ) {
+            builder.setWhen(snap.startedAtMs).setShowWhen(true).setUsesChronometer(true)
+        } else {
+            builder.setShowWhen(true)
+        }
+
+        if (Build.VERSION.SDK_INT >= 36) {
+            if (snap.shortChip.isNotBlank()) {
+                builder.setShortCriticalText(snap.shortChip)
+            }
+            val extras = Bundle().apply {
+                putBoolean(Notification.EXTRA_REQUEST_PROMOTED_ONGOING, true)
+                if (Build.VERSION.SDK_INT >= 37) {
+                    putBoolean(Notification.EXTRA_PREFER_SMALL_ICON, true)
+                }
+            }
+            builder.addExtras(extras)
+            if (Build.VERSION.SDK_INT >= 37) {
+                builder.setRequestPromotedOngoing(true)
+            }
+
+            if (useProgress) {
+                builder.setStyle(buildProgressStyle(snap, isDark, showDetails))
             } else {
-                builder.setPublicVersion(buildRedactedPublicVersion(snap, accent, contentPi, zh))
+                builder.setStyle(
+                    Notification.BigTextStyle()
+                        .setBigContentTitle(styledTitle)
+                        .setSummaryText(if (showDetails) (snap.hostName ?: snap.agentLabel) else "Kettu")
+                        .bigText(if (showDetails) buildDetailBigText(snap, zh) else redactedBody),
+                )
             }
+        } else {
+            builder.setStyle(Notification.BigTextStyle().bigText(if (showDetails) buildDetailBigText(snap, zh) else redactedBody))
+        }
 
-            if (showDetails && !snap.lastReplyEcho.isNullOrBlank()) {
-                builder.setRemoteInputHistory(arrayOf(snap.lastReplyEcho))
-            }
-
+        // Direct card actions (require unlocked phone on Android 12+ and hide when privacy redaction is active)
+        if (showDetails) {
             when (snap.kind) {
-                FluidCloudReducer.Kind.DONE -> if (!snap.isPreview) builder.setTimeoutAfter(FluidCloudReducer.DONE_KEEP_MS)
-                FluidCloudReducer.Kind.ERROR -> if (!snap.isPreview) builder.setTimeoutAfter(FluidCloudReducer.ERROR_KEEP_MS)
+                FluidCloudReducer.Kind.RUNNING -> {
+                    if (snap.hostId != null && snap.sessionId != null) {
+                        builder.addAction(
+                            buildQuickReplyAction(
+                                hostId = snap.hostId,
+                                sessionId = snap.sessionId,
+                                isRunning = true,
+                                label = if (zh) "追问/插话" else "Queue",
+                                zh = zh,
+                            ),
+                        )
+                        val cancelIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                            action = ACTION_CANCEL_SESSION
+                            putExtra(KettuNotificationManager.EXTRA_HOST_ID, snap.hostId)
+                            putExtra(KettuNotificationManager.EXTRA_SESSION_ID, snap.sessionId)
+                        }
+                        val cancelPi = PendingIntent.getBroadcast(
+                            context,
+                            LIVE_ISLAND_NOTIFICATION_ID + 1,
+                            cancelIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                        )
+                        val stopAction = Notification.Action.Builder(null, if (zh) "■ 停止" else "Stop", cancelPi)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            stopAction.setAuthenticationRequired(true)
+                        }
+                        builder.addAction(stopAction.build())
+                    }
+                }
+
+                FluidCloudReducer.Kind.DONE -> {
+                    if (snap.hostId != null && snap.sessionId != null) {
+                        builder.addAction(
+                            buildQuickReplyAction(
+                                hostId = snap.hostId,
+                                sessionId = snap.sessionId,
+                                isRunning = false,
+                                label = if (zh) "快捷回复" else "Reply",
+                                zh = zh,
+                            ),
+                        )
+                    }
+                    builder.addAction(
+                        Notification.Action.Builder(null, if (zh) "收起" else "Dismiss", dismissPi).build(),
+                    )
+                }
+
+                FluidCloudReducer.Kind.ERROR -> {
+                    builder.addAction(
+                        Notification.Action.Builder(null, if (zh) "收起" else "Dismiss", dismissPi).build(),
+                    )
+                }
+
                 else -> Unit
             }
-
-            if (!useMetric && snap.startedAtMs != null &&
-                (snap.kind == FluidCloudReducer.Kind.RUNNING || snap.kind == FluidCloudReducer.Kind.WAITING)
-            ) {
-                builder.setWhen(snap.startedAtMs).setShowWhen(true).setUsesChronometer(true)
-            } else {
-                builder.setShowWhen(true)
-            }
-
-            var styleTag = "Standard"
-            if (Build.VERSION.SDK_INT >= 36) {
-                if ((!useMetric || forceShortChipOnMetrics) && effectiveChip.isNotBlank()) {
-                    builder.setShortCriticalText(effectiveChip)
-                }
-                val extras = Bundle().apply {
-                    putBoolean(Notification.EXTRA_REQUEST_PROMOTED_ONGOING, true)
-                    if (Build.VERSION.SDK_INT >= 37) {
-                        putBoolean(Notification.EXTRA_PREFER_SMALL_ICON, true)
-                    }
-                }
-                builder.addExtras(extras)
-                if (Build.VERSION.SDK_INT >= 37) {
-                    builder.setRequestPromotedOngoing(true)
-                }
-
-                styleTag = when {
-                    useMetric && showDetails && Build.VERSION.SDK_INT >= 37 -> {
-                        builder.setStyle(buildMetricStyleApi37(snap, zh))
-                        "MetricStyle"
-                    }
-                    useProgress -> {
-                        builder.setStyle(buildProgressStyle(snap, isDark, showDetails))
-                        "ProgressStyle"
-                    }
-                    else -> {
-                        builder.setStyle(
-                            Notification.BigTextStyle()
-                                .setBigContentTitle(styledTitle)
-                                .setSummaryText(if (showDetails) "${snap.agentLabel} · ${if (zh) "清单摘要" else "Summary"}" else "Kettu")
-                                .bigText(if (showDetails) buildDetailBigText(snap, zh) else redactedBody),
-                        )
-                        "BigTextStyle"
-                    }
-                }
-            } else {
-                builder.setStyle(Notification.BigTextStyle().bigText(if (showDetails) buildDetailBigText(snap, zh) else redactedBody))
-                styleTag = "BigTextStyle"
-            }
-
-            // Direct card actions (require unlocked phone on Android 12+ and hide when privacy redaction is active)
-            if (snap.isPreview) {
-                builder.addAction(
-                    Notification.Action.Builder(null, if (zh) "结束预览" else "End preview", dismissPi).build(),
-                )
-            } else if (showDetails) {
-                when (snap.kind) {
-                    FluidCloudReducer.Kind.RUNNING -> {
-                        if (snap.hostId != null && snap.sessionId != null) {
-                            builder.addAction(
-                                buildQuickReplyAction(
-                                    hostId = snap.hostId,
-                                    sessionId = snap.sessionId,
-                                    isRunning = true,
-                                    label = if (zh) "追问/插话" else "Queue",
-                                    zh = zh,
-                                ),
-                            )
-                            val cancelIntent = Intent(context, NotificationActionReceiver::class.java).apply {
-                                action = ACTION_CANCEL_SESSION
-                                putExtra(KettuNotificationManager.EXTRA_HOST_ID, snap.hostId)
-                                putExtra(KettuNotificationManager.EXTRA_SESSION_ID, snap.sessionId)
-                            }
-                            val cancelPi = PendingIntent.getBroadcast(
-                                context,
-                                LIVE_ISLAND_NOTIFICATION_ID + 1,
-                                cancelIntent,
-                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                            )
-                            val stopAction = Notification.Action.Builder(null, if (zh) "■ 停止" else "Stop", cancelPi)
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                stopAction.setAuthenticationRequired(true)
-                            }
-                            builder.addAction(stopAction.build())
-                        }
-                    }
-
-                    FluidCloudReducer.Kind.DONE -> {
-                        if (snap.hostId != null && snap.sessionId != null) {
-                            builder.addAction(
-                                buildQuickReplyAction(
-                                    hostId = snap.hostId,
-                                    sessionId = snap.sessionId,
-                                    isRunning = false,
-                                    label = if (zh) "快捷回复" else "Reply",
-                                    zh = zh,
-                                ),
-                            )
-                        }
-                        builder.addAction(
-                            Notification.Action.Builder(null, if (zh) "收起" else "Dismiss", dismissPi).build(),
-                        )
-                    }
-
-                    FluidCloudReducer.Kind.ERROR -> {
-                        builder.addAction(
-                            Notification.Action.Builder(null, if (zh) "收起" else "Dismiss", dismissPi).build(),
-                        )
-                    }
-
-                    else -> Unit
-                }
-            }
-
-            return builder to styleTag
         }
 
-        val (firstBuilder, firstTag) = createBuilder(forceShortChipOnMetrics = false)
-        var built = firstBuilder.build()
-        var finalTag = firstTag
-        if (useMetric && Build.VERSION.SDK_INT >= 36) {
-            val ok = runCatching { built.hasPromotableCharacteristics() }.getOrDefault(false)
-            if (!ok) {
-                val (fb, ft) = createBuilder(forceShortChipOnMetrics = true)
-                built = fb.build()
-                finalTag = "$ft+Chip"
-            }
-        }
-        return built to finalTag
+        return builder.build()
     }
 
     private fun buildQuickReplyAction(
@@ -1230,104 +955,6 @@ class FluidCloudLiveUpdates(private val context: Context) {
             actionBuilder.setAuthenticationRequired(true)
         }
         return actionBuilder.build()
-    }
-
-    private fun buildMetricStyleApi37(snap: FluidCloudReducer.Snapshot, zh: Boolean): Notification.Style {
-        if (Build.VERSION.SDK_INT < 37) return buildProgressStyle(snap, isSystemDarkMode())
-        val style = Notification.MetricStyle()
-        val done = snap.progressDone
-        val total = snap.progressTotal
-
-        val m0 = when {
-            snap.kind == FluidCloudReducer.Kind.WAITING -> Notification.Metric(
-                Notification.Metric.FixedInt(maxOf(1, snap.waitingCount), if (zh) "待批" else "wait"),
-                if (zh) "审批队列" else "Approvals",
-                Notification.SEMANTIC_STYLE_CAUTION,
-            )
-            done != null && total != null && total > 0 -> Notification.Metric(
-                Notification.Metric.FixedText("$done/$total", "Todo"),
-                if (zh) "步骤进度" else "Progress",
-                if (done >= total) Notification.SEMANTIC_STYLE_SAFE else Notification.SEMANTIC_STYLE_INFO,
-            )
-            snap.kind == FluidCloudReducer.Kind.DONE -> Notification.Metric(
-                Notification.Metric.FixedText(if (zh) "完成" else "Done"),
-                if (zh) "任务状态" else "Status",
-                Notification.SEMANTIC_STYLE_SAFE,
-            )
-            snap.kind == FluidCloudReducer.Kind.ERROR -> Notification.Metric(
-                Notification.Metric.FixedText(if (zh) "异常" else "Error"),
-                if (zh) "任务状态" else "Status",
-                Notification.SEMANTIC_STYLE_DANGER,
-            )
-            else -> Notification.Metric(
-                Notification.Metric.FixedText(snap.shortChip.ifBlank { if (zh) "运行中" else "Live" }),
-                if (zh) "当前状态" else "State",
-                Notification.SEMANTIC_STYLE_INFO,
-            )
-        }
-        style.addMetric(m0)
-
-        val resetMs = snap.limitResetAtMs
-        val startMs = snap.startedAtMs
-        val turnMs = snap.lastTurnMs
-        if (snap.kind == FluidCloudReducer.Kind.ERROR && resetMs != null && resetMs > System.currentTimeMillis()) {
-            style.addMetric(
-                Notification.Metric(
-                    Notification.Metric.TimeDifference.forTimer(
-                        Instant.ofEpochMilli(resetMs),
-                        Notification.Metric.TimeDifference.FORMAT_CHRONOMETER,
-                    ),
-                    if (zh) "距恢复" else "Resets in",
-                    Notification.SEMANTIC_STYLE_CAUTION,
-                ),
-            )
-        } else if (startMs != null && (snap.kind == FluidCloudReducer.Kind.RUNNING || snap.kind == FluidCloudReducer.Kind.WAITING)) {
-            val td = if (snap.kind == FluidCloudReducer.Kind.WAITING) {
-                Notification.Metric.TimeDifference.forPausedStopwatch(
-                    Duration.ofMillis((System.currentTimeMillis() - startMs).coerceAtLeast(0L)),
-                    Notification.Metric.TimeDifference.FORMAT_CHRONOMETER,
-                )
-            } else {
-                Notification.Metric.TimeDifference.forStopwatch(
-                    Instant.ofEpochMilli(startMs),
-                    Notification.Metric.TimeDifference.FORMAT_CHRONOMETER,
-                )
-            }
-            style.addMetric(Notification.Metric(td, if (zh) "已耗时" else "Elapsed"))
-        } else if (snap.kind == FluidCloudReducer.Kind.DONE && turnMs != null && turnMs > 0L) {
-            style.addMetric(
-                Notification.Metric(
-                    Notification.Metric.FixedText(FluidCloudMarkdown.formatDuration(turnMs)),
-                    if (zh) "本轮耗时" else "Turn time",
-                    Notification.SEMANTIC_STYLE_SAFE,
-                ),
-            )
-        } else if (done != null && total != null && total > 0) {
-            val remain = (total - done).coerceAtLeast(0)
-            style.addMetric(
-                Notification.Metric(
-                    Notification.Metric.FixedInt(remain, if (zh) "项" else "left"),
-                    if (zh) "剩余待办" else "Remaining",
-                    if (remain == 0) Notification.SEMANTIC_STYLE_SAFE else Notification.SEMANTIC_STYLE_UNSPECIFIED,
-                ),
-            )
-        }
-
-        val m2 = if (snap.activeCount > 1) {
-            Notification.Metric(
-                Notification.Metric.FixedInt(snap.activeCount, if (zh) "会话" else "runs"),
-                if (zh) "并行任务" else "Active",
-                Notification.SEMANTIC_STYLE_INFO,
-            )
-        } else {
-            Notification.Metric(
-                Notification.Metric.FixedText(snap.agentLabel),
-                if (zh) "执行引擎" else "Agent",
-            )
-        }
-        style.addMetric(m2)
-        style.setCriticalMetric(0)
-        return style
     }
 
     private fun buildProgressStyle(snap: FluidCloudReducer.Snapshot, isDark: Boolean, showDetails: Boolean = true): Notification.ProgressStyle {
@@ -1427,85 +1054,6 @@ class FluidCloudLiveUpdates(private val context: Context) {
             else -> SEMANTIC_NONE
         }
         appendSemantic(sb, snap.subtitle, semantic)
-        return sb
-    }
-
-    private fun buildSummaryCompactTitle(snap: FluidCloudReducer.Snapshot, zh: Boolean): CharSequence {
-        val sb = SpannableStringBuilder()
-        val done = snap.progressDone
-        val total = snap.progressTotal
-        if (done != null && total != null && total > 0) {
-            appendSemantic(sb, "Todo $done/$total · ", if (done >= total) SEMANTIC_SAFE else SEMANTIC_INFO)
-        } else {
-            appendSemantic(sb, if (zh) "摘要 · " else "Summary · ", SEMANTIC_INFO)
-        }
-        val headline = snap.userPrompt?.takeIf { it.isNotBlank() }?.let {
-            if (it.length > 24) it.take(24) + "…" else it
-        } ?: snap.title
-        sb.append(headline)
-        return sb
-    }
-
-    private fun buildSummaryCompactLine(snap: FluidCloudReducer.Snapshot, zh: Boolean): CharSequence {
-        val sb = SpannableStringBuilder()
-        val summary = snap.replySummary?.takeIf { it.isNotBlank() }
-        if (snap.kind == FluidCloudReducer.Kind.DONE && summary != null) {
-            appendSemantic(sb, "✨ ", SEMANTIC_SAFE)
-            sb.append(summary.take(48))
-            return sb
-        }
-        val items = snap.todoItems
-        if (items.isNotEmpty()) {
-            val doneCount = items.count { it.status == PlanItem.Status.COMPLETED }
-            val inProg = items.firstOrNull { it.status == PlanItem.Status.IN_PROGRESS }
-            val nextPending = items.firstOrNull { it.status == PlanItem.Status.PENDING }
-            if (doneCount > 0) appendSemantic(sb, "✓$doneCount ", SEMANTIC_SAFE)
-            if (inProg != null) {
-                appendSemantic(sb, "▸${inProg.content.take(16)}", SEMANTIC_INFO)
-            } else if (doneCount >= items.size) {
-                appendSemantic(sb, if (zh) "全部 ${items.size} 项已完成" else "All ${items.size} done", SEMANTIC_SAFE)
-            }
-            if (summary != null) {
-                sb.append(" · ").append(summary.take(22))
-            } else if (nextPending != null) {
-                if (sb.isNotEmpty()) sb.append("  ")
-                sb.append("○${nextPending.content.take(12)}")
-            }
-            return sb
-        }
-        if (summary != null) {
-            appendSemantic(sb, "✨ ", SEMANTIC_INFO)
-            sb.append(summary.take(48))
-            return sb
-        }
-        return buildSemanticBody(snap)
-    }
-
-    private fun buildMetricFallbackSubtitle(snap: FluidCloudReducer.Snapshot, zh: Boolean): CharSequence {
-        val sb = SpannableStringBuilder()
-        val summary = snap.replySummary?.takeIf { it.isNotBlank() }
-        if (summary != null) {
-            appendSemantic(sb, "✨ ", if (snap.kind == FluidCloudReducer.Kind.DONE) SEMANTIC_SAFE else SEMANTIC_INFO)
-            sb.append(summary.take(48))
-            return sb
-        }
-        val done = snap.progressDone
-        val total = snap.progressTotal
-        if (done != null && total != null && total > 0) {
-            appendSemantic(
-                sb,
-                if (zh) "进度 $done/$total" else "Progress $done/$total",
-                if (done >= total) SEMANTIC_SAFE else SEMANTIC_INFO,
-            )
-        } else {
-            appendSemantic(sb, snap.shortChip.ifBlank { if (zh) "运行中" else "Live" }, SEMANTIC_INFO)
-        }
-        if (snap.activeCount > 1) {
-            sb.append(if (zh) " · 并行 ${snap.activeCount}" else " · ${snap.activeCount} active")
-        }
-        snap.userPrompt?.takeIf { it.isNotBlank() }?.let {
-            sb.append(if (zh) " · 问「${it.take(18)}」" else " · \"${it.take(18)}\"")
-        } ?: sb.append(" · ${snap.agentLabel}")
         return sb
     }
 

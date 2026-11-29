@@ -577,6 +577,7 @@ class HostModel(
     internal fun onSessionShown(sessionId: String) {
         if (shownSessionIds.add(sessionId)) {
             syncShownSessions()
+            app?.syncWidgetsAndLiveNotifications()
         }
     }
 
@@ -584,6 +585,7 @@ class HostModel(
     internal fun onSessionHidden(sessionId: String) {
         if (shownSessionIds.remove(sessionId)) {
             syncShownSessions()
+            app?.syncWidgetsAndLiveNotifications()
         }
         trimOldSessionModels()
     }

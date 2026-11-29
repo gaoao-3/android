@@ -752,6 +752,7 @@ class AppModel(val context: Context) {
     fun onActivityStarted() {
         inBackground = false
         KettuKeepAliveService.stop(context)
+        syncWidgetsAndLiveNotifications()
     }
 
     /** Activity 回到前台时调用：确保保活已停、自动续装已获权的更新包，并复位手动关闭授权浏览器后挂起的登录态。 */
@@ -945,7 +946,14 @@ class AppModel(val context: Context) {
         if (android.os.Build.VERSION.SDK_INT >= 36) {
             pruneFluidCloudSessionState(knownSessionKeys)
             notifications.updateLiveWaiting(waitingCount = 0)
-            val lead = notifications.syncFluidCloud(allSessionRefs)
+            val suppressedKeys = if (!inBackground) {
+                allSessionRefs
+                    .filter { ref -> allHosts.firstOrNull { it.id == ref.hostId }?.isShowing(ref.session.id) == true }
+                    .mapTo(HashSet()) { "${it.hostId}:${it.session.id}" }
+            } else {
+                emptySet()
+            }
+            val lead = notifications.syncFluidCloud(allSessionRefs, suppressedKeys = suppressedKeys)
             refreshLeadFluidCloudDigest(lead, allHosts)
         } else {
             notifications.updateLiveWaiting(

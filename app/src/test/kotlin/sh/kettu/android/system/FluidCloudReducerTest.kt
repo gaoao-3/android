@@ -172,4 +172,64 @@ class FluidCloudReducerTest {
             assertNotNull(AgentMarkArt.of(normalized), "Expected official AgentMarkArt for $input -> $normalized")
         }
     }
+
+    @Test
+    fun suppressesActiveAndFinishedIslandWhileViewingSessionInForeground() {
+        val reducer = FluidCloudReducer()
+        val key = "h1:s1"
+
+        // 1. Running while actively viewed in foreground -> suppressed (no island).
+        val suppressedRunning = reducer.reduce(
+            allSessions = listOf(makeSession(status = SessionStatus.RUNNING, turnStartedAt = 1_000.0)),
+            suppressedKeys = setOf(key),
+            zh = true,
+            nowMs = 2_000L,
+        )
+        assertNull(suppressedRunning)
+
+        // 2. User switches to background (no longer suppressed) -> RUNNING island appears immediately.
+        val bgRunning = reducer.reduce(
+            allSessions = listOf(makeSession(status = SessionStatus.RUNNING, turnStartedAt = 1_000.0)),
+            suppressedKeys = emptySet(),
+            zh = true,
+            nowMs = 3_000L,
+        )
+        assertEquals(FluidCloudReducer.Kind.RUNNING, bgRunning?.kind)
+
+        // 3. Finishes while user is in background -> DONE island appears.
+        val bgDone = reducer.reduce(
+            allSessions = listOf(makeSession(status = SessionStatus.READY, turnStartedAt = null)),
+            suppressedKeys = emptySet(),
+            zh = true,
+            nowMs = 4_000L,
+        )
+        assertEquals(FluidCloudReducer.Kind.DONE, bgDone?.kind)
+
+        // 4. User taps island and opens that session in foreground -> DONE island clears immediately.
+        val fgOpened = reducer.reduce(
+            allSessions = listOf(makeSession(status = SessionStatus.READY, turnStartedAt = null)),
+            suppressedKeys = setOf(key),
+            zh = true,
+            nowMs = 5_000L,
+        )
+        assertNull(fgOpened)
+
+        // 5. Next turn runs and finishes while user stays on that session -> DONE does not pop up.
+        assertNull(
+            reducer.reduce(
+                allSessions = listOf(makeSession(status = SessionStatus.RUNNING, turnStartedAt = 6_000.0)),
+                suppressedKeys = setOf(key),
+                zh = true,
+                nowMs = 6_500L,
+            ),
+        )
+        assertNull(
+            reducer.reduce(
+                allSessions = listOf(makeSession(status = SessionStatus.READY, turnStartedAt = null)),
+                suppressedKeys = setOf(key),
+                zh = true,
+                nowMs = 7_000L,
+            ),
+        )
+    }
 }
