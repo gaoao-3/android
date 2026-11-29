@@ -5,7 +5,9 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.kit.model.LastRequest
 import sh.kettu.kit.model.OutputSpeed
+import sh.kettu.kit.model.PromptCache
 import sh.kettu.kit.model.SessionUsage
 
 /**
@@ -155,5 +157,46 @@ class ComposerFooterTest {
         assertEquals(0, plan.leadingWidthPx)
         assertEquals(60, plan.trailingWidthPx)
         assertEquals(0, plan.trailingX)
+    }
+
+    @Test
+    fun `renders prompt cache hit rate and expiry in footer metrics`() {
+        val prevLocale = KettuStrings.currentLocale
+        try {
+            KettuStrings.currentLocale = "zh-CN"
+            val model = buildComposerFooterModel(
+                hostName = "hina-SER",
+                projectFolder = "/home/hina/数据盘",
+                limitRatios = emptyList(),
+                usage = SessionUsage(
+                    used = 124_000,
+                    size = 200_000,
+                    cache = PromptCache(lastRequestAt = 10_000.0, ttl = 300_000.0),
+                ),
+                outputSpeed = null,
+                lastRequest = LastRequest(at = 10_000.0, input = 10_000, cacheRead = 90_000),
+                nowMs = 60_000L,
+            )
+            assertEquals(
+                listOf(
+                    ComposerFooterMetric.Cache(label = "缓存 90%", expired = false),
+                    ComposerFooterMetric.Context(share = 0.62f, percent = 62),
+                ),
+                model.metrics,
+            )
+
+            val expiredMetric = buildFooterCacheMetric(
+                usage = SessionUsage(
+                    used = 10_000,
+                    size = 200_000,
+                    cache = PromptCache(lastRequestAt = 10_000.0, ttl = 60_000.0),
+                ),
+                lastRequest = null,
+                nowMs = 90_000L,
+            )
+            assertEquals(ComposerFooterMetric.Cache(label = "缓存过期", expired = true), expiredMetric)
+        } finally {
+            KettuStrings.currentLocale = prevLocale
+        }
     }
 }

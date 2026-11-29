@@ -6518,5 +6518,10 @@ object KettuStrings {
         m["Zoom"] = "缩放"
         m["Zoom in"] = "放大"
         m["Zoom out"] = "缩小"
+
+        // Custom footer prompt cache metrics
+        m["Cache %lld%%"] = "缓存 %lld%%"
+        m["Cache expired"] = "缓存过期"
+        m["Cache %@"] = "缓存 %@"
     }
 }

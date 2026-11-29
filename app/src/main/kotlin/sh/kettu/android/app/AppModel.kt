@@ -32,6 +32,8 @@ import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.AppUpdateController
 import sh.kettu.android.system.CrashReports
 import sh.kettu.android.system.KettuAppIcon
+import sh.kettu.android.system.FluidCloudLiveUpdates
+import sh.kettu.android.system.HostSessionRef
 import sh.kettu.android.system.KettuKeepAliveService
 import sh.kettu.android.system.KettuNotificationManager
 import sh.kettu.android.system.NotificationActionReceiver
@@ -240,6 +242,14 @@ class AppModel(val context: Context) {
     private fun wireNotificationQuickAnswer() {
         NotificationActionReceiver.onQuickAnswer = { hostId, sessionId, requestId, optionId, allow ->
             hostModels[hostId]?.answerFromNotification(sessionId, requestId, optionId, allow)
+        }
+        NotificationActionReceiver.onCancelSession = { hostId, sessionId ->
+            scope.launch {
+                runCatching { hostModels[hostId]?.client?.cancel(sessionId) }
+            }
+        }
+        NotificationActionReceiver.onDismissIsland = {
+            notifications.dismissFluidCloud()
         }
     }
 
@@ -875,16 +885,27 @@ class AppModel(val context: Context) {
                 .filter { it.status.isRunning && it.prepared == null && !hostState.isSessionArchived(it.id) }
                 .map { h to it }
         }
+        val allSessionRefs = allHosts.flatMap { h ->
+            val hostState = h.state.value
+            hostState.sessions
+                .filter { it.prepared == null && !hostState.isSessionArchived(it.id) }
+                .map { HostSessionRef(hostId = h.id, hostName = hostState.name, session = it) }
+        }
         val totalWaiting = waitingSessions.sumOf { it.second.permissionCount }
         val firstWaiting = waitingSessions.firstOrNull()
-        notifications.updateLiveWaiting(
-            waitingCount = totalWaiting,
-            latestHostId = firstWaiting?.first?.id,
-            latestHostName = firstWaiting?.first?.state?.value?.name,
-            latestSessionId = firstWaiting?.second?.id,
-            latestSessionTitle = firstWaiting?.second?.title,
-            latestSummary = firstWaiting?.second?.description,
-        )
+        if (android.os.Build.VERSION.SDK_INT >= 36) {
+            notifications.updateLiveWaiting(waitingCount = 0)
+            notifications.syncFluidCloud(allSessionRefs)
+        } else {
+            notifications.updateLiveWaiting(
+                waitingCount = totalWaiting,
+                latestHostId = firstWaiting?.first?.id,
+                latestHostName = firstWaiting?.first?.state?.value?.name,
+                latestSessionId = firstWaiting?.second?.id,
+                latestSessionTitle = firstWaiting?.second?.title,
+                latestSummary = firstWaiting?.second?.description,
+            )
+        }
         // 按需同步后台保活服务：仅在前台退出窗口内允许拉起，深后台只维持/更新通知或空闲自动停止
         KettuKeepAliveService.sync(
             context = context,

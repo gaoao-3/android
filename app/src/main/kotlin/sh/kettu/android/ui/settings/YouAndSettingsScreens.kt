@@ -93,6 +93,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.system.FluidCloudStyle
 import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.app.YouSubPage
 import sh.kettu.android.system.BiometricHelper
@@ -2851,8 +2852,10 @@ private fun NotificationsSettingsSubScreen(
     val hostPairs = ui.hosts.map { it to it.state.collectAsState().value }
 
     var systemGranted by remember { mutableStateOf(app.notifications.hasPermission()) }
+    var promotedGranted by remember { mutableStateOf(app.notifications.canPostPromotedNotifications()) }
     var masterEnabled by remember { mutableStateOf(app.notifications.enabled) }
     var liveUpdates by remember { mutableStateOf(app.notifications.liveUpdatesEnabled) }
+    var fluidStyle by remember { mutableStateOf(app.notifications.fluidCloudStyle) }
     var keepAliveInBackground by remember { mutableStateOf(app.notifications.keepAliveInBackgroundEnabled) }
     // 锁屏隐私开关：开启表示隐藏敏感会话与命令内容（对应 showLockScreenDetails == false）
     var hideLockScreenContent by remember { mutableStateOf(!app.notifications.showLockScreenDetails) }
@@ -2873,6 +2876,7 @@ private fun NotificationsSettingsSubScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 systemGranted = app.notifications.hasPermission()
+                promotedGranted = app.notifications.canPostPromotedNotifications()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -3063,11 +3067,11 @@ private fun NotificationsSettingsSubScreen(
                     header = if (KettuStrings.isChinese()) "这台设备上的展示方式" else "On this device",
                 ) {
                     SettingsToggleRow(
-                        title = if (KettuStrings.isChinese()) "Live Updates 持续等待通知" else "Live Updates",
+                        title = if (KettuStrings.isChinese()) "流体云 / Live Updates 实时更新" else "Live Updates & Fluid Cloud",
                         subtitle = if (KettuStrings.isChinese()) {
-                            "有请求等待你批准时，在状态栏与锁屏保持一条常驻实时提醒"
+                            "在 ColorOS 流体云、状态栏胶囊与锁屏实时展示任务进度、待审批与完成状态"
                         } else {
-                            "Keep an ongoing status bar and Lock Screen banner while requests wait for you"
+                            "Show live session progress, approvals, and completion in status bar pill and Lock Screen"
                         },
                         icon = KettuIcon.Activity,
                         checked = liveUpdates,
@@ -3078,6 +3082,78 @@ private fun NotificationsSettingsSubScreen(
                             app.syncWidgetsAndLiveNotifications()
                         },
                     )
+                    if (Build.VERSION.SDK_INT >= 36) {
+                        SettingsRowDivider()
+                        SettingsItemRow(
+                            title = if (KettuStrings.isChinese()) "系统流体云 / 实时更新权限" else "Promoted Live Updates permission",
+                            subtitle = if (promotedGranted) {
+                                if (KettuStrings.isChinese()) "已放行（支持胶囊与锁屏实况）" else "Allowed for status bar pill & Lock Screen"
+                            } else {
+                                if (KettuStrings.isChinese()) "未放行，点击前往系统通知设置开启" else "Tap to enable in system notification settings"
+                            },
+                            icon = KettuIcon.Bell,
+                            value = if (promotedGranted) {
+                                if (KettuStrings.isChinese()) "已开启" else "On"
+                            } else {
+                                if (KettuStrings.isChinese()) "去开启" else "Enable"
+                            },
+                            valueColor = if (promotedGranted) colors.ok else colors.warning,
+                            showChevron = true,
+                            onClick = {
+                                val promotedIntent = Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                                }
+                                val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                                }
+                                if (runCatching { activity.startActivity(promotedIntent) }.isFailure) {
+                                    runCatching { activity.startActivity(fallback) }
+                                }
+                            },
+                        )
+                        SettingsRowDivider()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = if (KettuStrings.isChinese()) "流体云卡片风格" else "Live Update card style",
+                                style = KettuType.body.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FluidCloudStyle.entries.forEach { st ->
+                                    val selected = fluidStyle == st
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (selected) colors.control else colors.subtle)
+                                            .clickable {
+                                                fluidStyle = st
+                                                app.notifications.fluidCloudStyle = st
+                                                app.syncWidgetsAndLiveNotifications()
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = st.label(),
+                                            style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                                            color = if (selected) Color.White else colors.ink2,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     SettingsRowDivider()
                     SettingsToggleRow(
                         title = if (KettuStrings.isChinese()) "后台运行会话时保持连接" else "Keep connection active in background",

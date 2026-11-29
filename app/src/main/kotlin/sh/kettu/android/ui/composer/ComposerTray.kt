@@ -99,6 +99,7 @@ import sh.kettu.kit.model.ActiveSpeed
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.ContentRef
+import sh.kettu.kit.model.LastRequest
 import sh.kettu.kit.model.OutputSpeed
 import sh.kettu.kit.model.PastedText
 import sh.kettu.kit.model.PathFilter
@@ -805,6 +806,7 @@ fun ComposerTray(
             isScratch,
             limitRatios,
             usage,
+            view?.lastRequest,
             sessionState.outputSpeed,
         ) {
             buildComposerFooterModel(
@@ -815,6 +817,7 @@ fun ComposerTray(
                 limitRatios = limitRatios,
                 usage = usage,
                 outputSpeed = sessionState.outputSpeed,
+                lastRequest = view?.lastRequest,
             )
         }
         ComposerFooterRow(
@@ -1556,6 +1559,7 @@ internal val COMPOSER_FOOTER_SLOT_ORDER: List<ComposerFooterSlot> = listOf(
 /** Ordered usage indicators displayed on the trailing side of the composer footer. */
 internal sealed interface ComposerFooterMetric {
     data class Speed(val tokensPerSecond: Int) : ComposerFooterMetric
+    data class Cache(val label: String, val expired: Boolean = false) : ComposerFooterMetric
     data class Limits(val ratios: List<Float>) : ComposerFooterMetric
     data class Context(val share: Float, val percent: Int) : ComposerFooterMetric
     data object Info : ComposerFooterMetric
@@ -1590,6 +1594,8 @@ internal fun buildComposerFooterModel(
     limitRatios: List<Float>,
     usage: SessionUsage?,
     outputSpeed: OutputSpeed?,
+    lastRequest: LastRequest? = null,
+    nowMs: Long = System.currentTimeMillis(),
 ): ComposerFooterModel {
     val trimmedHost = hostName.trim()
     val folderName = projectFolder
@@ -1615,6 +1621,7 @@ internal fun buildComposerFooterModel(
         if (rate != null && rate > 0) {
             add(ComposerFooterMetric.Speed(rate))
         }
+        buildFooterCacheMetric(usage = usage, lastRequest = lastRequest, nowMs = nowMs)?.let { add(it) }
         if (limitRatios.isNotEmpty()) {
             add(ComposerFooterMetric.Limits(limitRatios))
         }
@@ -1635,6 +1642,76 @@ internal fun buildComposerFooterModel(
         placeLabel = placeLabel,
         metrics = metrics,
     )
+}
+
+/**
+ * Formats a compact prompt-cache hit-rate or TTL badge for the composer footer bar, matching
+ * desktop's cache status indicator (`缓存 92%` / `缓存 4m` / `缓存过期`).
+ */
+internal fun buildFooterCacheMetric(
+    usage: SessionUsage?,
+    lastRequest: LastRequest?,
+    nowMs: Long = System.currentTimeMillis(),
+): ComposerFooterMetric.Cache? {
+    val cache = usage?.cache
+    val ttlMs = cache?.ttl
+    val expired = if (cache != null && ttlMs != null && ttlMs > 0.0) {
+        (cache.lastRequestAt + ttlMs) <= nowMs.toDouble()
+    } else {
+        false
+    }
+
+    // Prefer the latest turn's request breakdown for exact cache hit rate, then fall back to session totals.
+    val reqRead = lastRequest?.cacheRead
+    val reqTotal = if (lastRequest != null && (lastRequest.input != null || lastRequest.cacheRead != null || lastRequest.cacheWrite != null)) {
+        (lastRequest.input ?: 0) + (lastRequest.cacheRead ?: 0) + (lastRequest.cacheWrite ?: 0)
+    } else {
+        0
+    }
+    val hitPercent: Int? = when {
+        reqRead != null && reqTotal > 0 -> ((reqRead.toDouble() * 100.0) / reqTotal).toInt().coerceIn(0, 100)
+        usage?.tokens != null -> {
+            val t = usage.tokens!!
+            val cr = t.cacheRead
+            val totalIn = t.input + (cr ?: 0) + (t.cacheWrite ?: 0)
+            if (cr != null && cr > 0 && totalIn > 0) {
+                ((cr.toDouble() * 100.0) / totalIn).toInt().coerceIn(0, 100)
+            } else {
+                null
+            }
+        }
+        else -> null
+    }
+
+    if (expired) {
+        val label = if (hitPercent != null) {
+            KettuStrings.tf("Cache %lld%%", hitPercent)
+        } else {
+            KettuStrings.t("Cache expired")
+        }
+        return ComposerFooterMetric.Cache(label = label, expired = true)
+    }
+
+    if (hitPercent != null) {
+        return ComposerFooterMetric.Cache(
+            label = KettuStrings.tf("Cache %lld%%", hitPercent),
+            expired = false,
+        )
+    }
+
+    if (cache != null && ttlMs != null && ttlMs > 0.0) {
+        val remainMs = ((cache.lastRequestAt + ttlMs) - nowMs.toDouble()).toLong().coerceAtLeast(0L)
+        val remainText = when {
+            remainMs >= 3_600_000L -> "${(remainMs + 1_800_000L) / 3_600_000L}h"
+            remainMs >= 60_000L -> "${(remainMs + 30_000L) / 60_000L}m"
+            else -> "${(remainMs / 1000L).coerceAtLeast(1L)}s"
+        }
+        return ComposerFooterMetric.Cache(
+            label = KettuStrings.tf("Cache %@", remainText),
+            expired = false,
+        )
+    }
+    return null
 }
 
 /**
@@ -1845,6 +1922,16 @@ private fun ComposerFooterMetricsRow(
                         text = "${metric.tokensPerSecond} tok/s",
                         style = KettuType.tag,
                         color = colors.faint,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+
+                is ComposerFooterMetric.Cache -> {
+                    Text(
+                        text = metric.label,
+                        style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                        color = if (metric.expired) colors.warning else colors.ink3,
                         maxLines = 1,
                         softWrap = false,
                     )

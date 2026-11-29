@@ -58,6 +58,7 @@ class KettuNotificationManager(private val context: Context) {
 
     private val prefs = context.getSharedPreferences("kettu_notify_prefs", Context.MODE_PRIVATE)
     private val shown = ConcurrentHashMap<String, Shown>()
+    private val fluidCloud = FluidCloudLiveUpdates(context)
     private var waitingSince = 0L
 
     /** Settings > Allow notifications, which every notification of Kettu's follows. */
@@ -67,6 +68,7 @@ class KettuNotificationManager(private val context: Context) {
             prefs.edit().putBoolean("notificationsEnabled", value).apply()
             if (!value) {
                 KettuKeepAliveService.stop(context)
+                fluidCloud.cancel()
                 shown.clear()
                 NotificationManagerCompat.from(context).cancelAll()
             }
@@ -78,7 +80,31 @@ class KettuNotificationManager(private val context: Context) {
 
     var liveUpdatesEnabled: Boolean
         get() = prefs.getBoolean("liveUpdatesEnabled", true)
-        set(value) = prefs.edit().putBoolean("liveUpdatesEnabled", value).apply()
+        set(value) {
+            prefs.edit().putBoolean("liveUpdatesEnabled", value).apply()
+            if (!value) fluidCloud.cancel()
+        }
+
+    var fluidCloudStyle: FluidCloudStyle
+        get() = FluidCloudStyle.fromPref(prefs.getString("fluidCloudStyle", null))
+        set(value) = prefs.edit().putString("fluidCloudStyle", value.prefValue).apply()
+
+    fun canPostPromotedNotifications(): Boolean = fluidCloud.canPostPromoted()
+
+    fun dismissFluidCloud() {
+        fluidCloud.dismissTransient()
+    }
+
+    fun syncFluidCloud(allSessions: List<HostSessionRef>) {
+        fluidCloud.sync(
+            enabled = enabled,
+            liveUpdatesEnabled = liveUpdatesEnabled,
+            hasPermission = hasPermission(),
+            showLockScreenDetails = showLockScreenDetails,
+            style = fluidCloudStyle,
+            allSessions = allSessions,
+        )
+    }
 
     /** 是否在有运行中会话或待处理请求且退入后台时按需保持加密长连接。 */
     var keepAliveInBackgroundEnabled: Boolean
@@ -117,6 +143,7 @@ class KettuNotificationManager(private val context: Context) {
             setShowBadge(false)
         }
         nm.createNotificationChannels(listOf(attention, updates, live))
+        fluidCloud.ensureChannel()
         KettuKeepAliveService.ensureChannel(context)
     }
 
@@ -385,12 +412,29 @@ class NotificationActionReceiver : BroadcastReceiver() {
         var onQuickAnswer: (
             (hostId: String, sessionId: String, requestId: String, optionId: String?, allow: Boolean) -> Unit
         )? = null
+
+        @Volatile
+        var onCancelSession: ((hostId: String, sessionId: String) -> Unit)? = null
+
+        @Volatile
+        var onDismissIsland: (() -> Unit)? = null
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == KettuKeepAliveService.ACTION_STOP_BROADCAST) {
             KettuKeepAliveService.stop(context)
             runCatching { NotificationManagerCompat.from(context).cancel(KettuKeepAliveService.NOTIFICATION_ID) }
+            return
+        }
+        if (intent.action == FluidCloudLiveUpdates.ACTION_DISMISS_ISLAND) {
+            onDismissIsland?.invoke()
+            runCatching { NotificationManagerCompat.from(context).cancel(FluidCloudLiveUpdates.LIVE_ISLAND_NOTIFICATION_ID) }
+            return
+        }
+        if (intent.action == FluidCloudLiveUpdates.ACTION_CANCEL_SESSION) {
+            val hostId = intent.getStringExtra(KettuNotificationManager.EXTRA_HOST_ID) ?: return
+            val sessionId = intent.getStringExtra(KettuNotificationManager.EXTRA_SESSION_ID) ?: return
+            onCancelSession?.invoke(hostId, sessionId)
             return
         }
         val hostId = intent.getStringExtra(KettuNotificationManager.EXTRA_HOST_ID) ?: return

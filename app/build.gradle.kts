@@ -10,14 +10,14 @@ plugins {
 
 android {
     namespace = "sh.kettu.android"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "sh.kettu.android"
         minSdk = 26
-        targetSdk = 36
-        versionCode = 14
-        versionName = "0.0.14"
+        targetSdk = 37
+        versionCode = 16
+        versionName = "0.0.14-fluid2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -30,6 +30,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
