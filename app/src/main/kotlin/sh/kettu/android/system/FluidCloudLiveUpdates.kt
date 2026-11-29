@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -24,6 +25,8 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import sh.kettu.android.R
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.theme.normalizeHarnessMarkId
+import sh.kettu.android.theme.renderAgentMarkBitmap
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.PlanProgress
@@ -554,7 +557,7 @@ internal class FluidCloudReducer {
                 hostId = null,
                 hostName = if (zh) "流体云预览" else "Preview",
                 sessionId = null,
-                agentId = "claude",
+                agentId = "claude-code",
                 agentLabel = "Claude",
                 startedAtMs = nowMs - 18_000L,
                 activeCount = 1,
@@ -645,11 +648,14 @@ class FluidCloudLiveUpdates(private val context: Context) {
         val snapshot: FluidCloudReducer.Snapshot,
         val style: FluidCloudStyle,
         val showDetails: Boolean,
+        val isDark: Boolean,
     )
 
     private val nm: NotificationManager? = context.getSystemService(NotificationManager::class.java)
     private val reducer = FluidCloudReducer()
     private val badgeCache = ConcurrentHashMap<String, Icon>()
+    private val smallIconCache = ConcurrentHashMap<String, Icon>()
+    private val trackerIconCache = ConcurrentHashMap<String, Icon>()
     private val digestsByKey = ConcurrentHashMap<String, FluidSessionDigest>()
     private val lastRepliesByKey = ConcurrentHashMap<String, String>()
 
@@ -798,17 +804,21 @@ class FluidCloudLiveUpdates(private val context: Context) {
         postSnapshot(snapshot, style, showLockScreenDetails, hapticAlerts)
     }
 
+    private fun isSystemDarkMode(): Boolean =
+        (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
     private fun postSnapshot(
         snapshot: FluidCloudReducer.Snapshot,
         style: FluidCloudStyle,
         showLockScreenDetails: Boolean,
         hapticAlerts: Boolean,
     ) {
-        val renderKey = RenderKey(snapshot, style, showLockScreenDetails)
+        val isDark = isSystemDarkMode()
+        val renderKey = RenderKey(snapshot, style, showLockScreenDetails, isDark)
         if (lastRenderKey == renderKey) return
 
         ensureChannel()
-        val (notification, styleTag) = buildNotification(snapshot, style, showLockScreenDetails)
+        val (notification, styleTag) = buildNotification(snapshot, style, showLockScreenDetails, isDark)
         if (lastStyleTag != null && lastStyleTag != styleTag) {
             nm?.cancel(LIVE_ISLAND_NOTIFICATION_ID)
         }
@@ -862,6 +872,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
         snap: FluidCloudReducer.Snapshot,
         style: FluidCloudStyle,
         showDetails: Boolean,
+        isDark: Boolean,
     ): Pair<Notification, String> {
         val zh = KettuStrings.isChinese()
         val accent = when (snap.kind) {
@@ -924,8 +935,8 @@ class FluidCloudLiveUpdates(private val context: Context) {
 
         fun createBuilder(forceShortChipOnMetrics: Boolean): Pair<Notification.Builder, String> {
             val builder = Notification.Builder(context, CHANNEL_LIVE_ISLAND)
-                .setSmallIcon(R.drawable.ic_notification_icon)
-                .setLargeIcon(agentBadge(snap.agentLabel))
+                .setSmallIcon(harnessSmallIcon(snap.agentId))
+                .setLargeIcon(harnessBadgeIcon(snap.agentId, snap.agentLabel, isDark))
                 .setContentTitle(styledTitle)
                 .setContentText(styledBody)
                 .setSubText(subTextLabel)
@@ -980,7 +991,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
                         "MetricStyle"
                     }
                     useProgress -> {
-                        builder.setStyle(buildProgressStyle(snap))
+                        builder.setStyle(buildProgressStyle(snap, isDark))
                         "ProgressStyle"
                     }
                     else -> {
@@ -1112,7 +1123,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
     }
 
     private fun buildMetricStyleApi37(snap: FluidCloudReducer.Snapshot, zh: Boolean): Notification.Style {
-        if (Build.VERSION.SDK_INT < 37) return buildProgressStyle(snap)
+        if (Build.VERSION.SDK_INT < 37) return buildProgressStyle(snap, isSystemDarkMode())
         val style = Notification.MetricStyle()
         val done = snap.progressDone
         val total = snap.progressTotal
@@ -1209,8 +1220,11 @@ class FluidCloudLiveUpdates(private val context: Context) {
         return style
     }
 
-    private fun buildProgressStyle(snap: FluidCloudReducer.Snapshot): Notification.ProgressStyle {
-        val style = Notification.ProgressStyle().setStyledByProgress(true)
+    private fun buildProgressStyle(snap: FluidCloudReducer.Snapshot, isDark: Boolean): Notification.ProgressStyle {
+        val style = Notification.ProgressStyle()
+            .setStyledByProgress(true)
+            .setProgressStartIcon(Icon.createWithResource(context, R.drawable.ic_notification_icon))
+            .setProgressTrackerIcon(harnessTrackerIcon(snap.agentId, snap.agentLabel, isDark))
         val todos = snap.todoItems
         if (todos.size in 2..12) {
             val total = todos.size
@@ -1504,9 +1518,120 @@ class FluidCloudLiveUpdates(private val context: Context) {
         }
     }
 
-    private fun agentBadge(agentName: String): Icon {
+    /** 状态栏胶囊小图标：优先使用 Kettu 官方内置的 Harness 单色矢量图标，未收录时回退 Kettu 狐狸图标。 */
+    private fun harnessSmallIcon(agentId: String?): Icon {
+        val norm = normalizeHarnessMarkId(agentId)
+        if (norm.isEmpty()) return Icon.createWithResource(context, R.drawable.ic_notification_icon)
+        smallIconCache[norm]?.let { return it }
+
+        val markBmp = runCatching {
+            renderAgentMarkBitmap(
+                agentId = norm,
+                pxSize = 68,
+                isDark = true,
+                mono = true,
+                inkArgb = Color.WHITE,
+            )
+        }.getOrNull() ?: return Icon.createWithResource(context, R.drawable.ic_notification_icon)
+
+        val size = 96
+        val padded = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(padded)
+        val offset = (size - markBmp.width) / 2f
+        canvas.drawBitmap(markBmp, offset, offset, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        val icon = Icon.createWithBitmap(padded)
+        smallIconCache[norm] = icon
+        return icon
+    }
+
+    /** 流体云大图标：使用 Kettu 官方内置彩色 Harness 矢量图标（自适应浅/深色柔和底盘），未收录时回退字母徽章。 */
+    private fun harnessBadgeIcon(agentId: String?, agentName: String, isDark: Boolean): Icon {
+        val norm = normalizeHarnessMarkId(agentId).ifEmpty { agentName.lowercase(Locale.US) }
+        val cacheKey = "$norm|$isDark"
+        badgeCache[cacheKey]?.let { return it }
+
+        val markBmp = runCatching {
+            renderAgentMarkBitmap(
+                agentId = agentId ?: agentName,
+                pxSize = 84,
+                isDark = isDark,
+                mono = false,
+                inkArgb = if (isDark) Color.WHITE else 0xFF111827.toInt(),
+            )
+        }.getOrNull()
+
+        if (markBmp != null) {
+            val size = 128
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val r = size / 2f
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = if (isDark) 0xFF1E2430.toInt() else Color.WHITE
+            }
+            canvas.drawCircle(r, r, r - 1f, bgPaint)
+            val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 2.5f
+                color = if (isDark) 0x33FFFFFF.toInt() else 0x1A0F172A.toInt()
+            }
+            canvas.drawCircle(r, r, r - 2f, ringPaint)
+            val left = (size - markBmp.width) / 2f
+            val top = (size - markBmp.height) / 2f
+            canvas.drawBitmap(markBmp, left, top, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            val icon = Icon.createWithBitmap(bmp)
+            badgeCache[cacheKey] = icon
+            return icon
+        }
+
+        return fallbackMonogramBadge(cacheKey, agentName)
+    }
+
+    /** ProgressStyle 进度条追踪图标：将官方彩色 Harness 标志做成紧凑圆形徽章随进度滑动。 */
+    private fun harnessTrackerIcon(agentId: String?, agentName: String, isDark: Boolean): Icon {
+        val norm = normalizeHarnessMarkId(agentId).ifEmpty { agentName.lowercase(Locale.US) }
+        val cacheKey = "$norm|$isDark"
+        trackerIconCache[cacheKey]?.let { return it }
+
+        val markBmp = runCatching {
+            renderAgentMarkBitmap(
+                agentId = agentId ?: agentName,
+                pxSize = 44,
+                isDark = isDark,
+                mono = false,
+                inkArgb = if (isDark) Color.WHITE else 0xFF111827.toInt(),
+            )
+        }.getOrNull()
+
+        if (markBmp != null) {
+            val size = 64
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val r = size / 2f
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = if (isDark) 0xFF1E2430.toInt() else Color.WHITE
+            }
+            canvas.drawCircle(r, r, r - 1f, bgPaint)
+            val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+                color = if (isDark) 0x4DFFFFFF.toInt() else 0x260F172A.toInt()
+            }
+            canvas.drawCircle(r, r, r - 2f, ringPaint)
+            val left = (size - markBmp.width) / 2f
+            val top = (size - markBmp.height) / 2f
+            canvas.drawBitmap(markBmp, left, top, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            val icon = Icon.createWithBitmap(bmp)
+            trackerIconCache[cacheKey] = icon
+            return icon
+        }
+
+        return harnessBadgeIcon(agentId, agentName, isDark)
+    }
+
+    private fun fallbackMonogramBadge(cacheKey: String, agentName: String): Icon {
         val key = agentName.lowercase(Locale.US)
-        badgeCache[key]?.let { return it }
         val (mono, c1, c2) = when {
             key.contains("antigravity") || key.contains("agy") -> Triple("AG", 0xFF4F46E5.toInt(), 0xFF7C3AED.toInt())
             key.contains("claude") -> Triple("CL", 0xFFD97706.toInt(), 0xFFEA580C.toInt())
@@ -1535,7 +1660,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
         val fm = tp.fontMetrics
         canvas.drawText(mono, r, r - (fm.ascent + fm.descent) / 2f, tp)
         val icon = Icon.createWithBitmap(bmp)
-        badgeCache[key] = icon
+        badgeCache[cacheKey] = icon
         return icon
     }
 }

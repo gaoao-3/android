@@ -386,6 +386,35 @@ data class MarkArt(
 )
 
 private val agentMarkCache = ConcurrentHashMap<String, ImageBitmap>()
+private val agentMarkBitmapCache = ConcurrentHashMap<String, android.graphics.Bitmap>()
+
+/** 规范化智能体 ID 到 AgentMarkArt 的标准 harness 键名（兼容别名与 `harness~profile` 后缀）。 */
+fun normalizeHarnessMarkId(agentId: String?): String {
+    val base = agentId.orEmpty().substringBefore("~").trim().lowercase(java.util.Locale.US)
+    return when (base) {
+        "claude" -> "claude-code"
+        "gemini-cli" -> "gemini"
+        "deepseek-harness" -> "deepseek"
+        "kimi-code" -> "kimi"
+        else -> base
+    }
+}
+
+/** 离屏光栅化并返回 Android Bitmap 形式的官方 Harness 标志（供流体云通知、桌面小组件等非 Compose 场景复用）。 */
+fun renderAgentMarkBitmap(
+    agentId: String?,
+    pxSize: Int,
+    isDark: Boolean,
+    mono: Boolean = false,
+    inkArgb: Int = if (isDark) 0xFFFFFFFF.toInt() else 0xFF111827.toInt(),
+): android.graphics.Bitmap? {
+    val harness = normalizeHarnessMarkId(agentId)
+    if (harness.isEmpty()) return null
+    val art = AgentMarkArt.of(harness) ?: return null
+    if (mono && art.mono.isEmpty()) return null
+    if (!mono && art.color.isEmpty()) return null
+    return rasterizeAgentMarkRawBitmap(harness, art, pxSize, isDark, mono, inkArgb)
+}
 
 /** 将 SVG [a,b,c,d,e,f] 仿射矩阵转换为 Android Matrix。 */
 private fun svgMatrix(m: FloatArray?): Matrix {
@@ -396,17 +425,17 @@ private fun svgMatrix(m: FloatArray?): Matrix {
     return matrix
 }
 
-/** 离屏光栅化并缓存 Agent 标志，避免列表滚动时每帧执行渐变/模糊/裁切绘制。 */
-private fun rasterizeAgentMark(
+/** 离屏光栅化并缓存 Agent 标志 Bitmap。 */
+private fun rasterizeAgentMarkRawBitmap(
     harness: String,
     art: MarkArt,
     pxSize: Int,
     isDark: Boolean,
     mono: Boolean,
     inkArgb: Int,
-): ImageBitmap {
+): android.graphics.Bitmap {
     val key = "$harness|$pxSize|$isDark|$mono|${if (mono) inkArgb else 0}"
-    return agentMarkCache.getOrPut(key) {
+    return agentMarkBitmapCache.getOrPut(key) {
         val safePx = max(8, pxSize)
         val bitmap = createBitmap(safePx, safePx)
         val canvas = AndroidCanvas(bitmap)
@@ -506,7 +535,22 @@ private fun rasterizeAgentMark(
             canvas.drawPath(path, paint)
             canvas.restore()
         }
-        bitmap.asImageBitmap()
+        bitmap
+    }
+}
+
+/** 离屏光栅化并缓存 Agent 标志，避免列表滚动时每帧执行渐变/模糊/裁切绘制。 */
+private fun rasterizeAgentMark(
+    harness: String,
+    art: MarkArt,
+    pxSize: Int,
+    isDark: Boolean,
+    mono: Boolean,
+    inkArgb: Int,
+): ImageBitmap {
+    val key = "$harness|$pxSize|$isDark|$mono|${if (mono) inkArgb else 0}"
+    return agentMarkCache.getOrPut(key) {
+        rasterizeAgentMarkRawBitmap(harness, art, pxSize, isDark, mono, inkArgb).asImageBitmap()
     }
 }
 

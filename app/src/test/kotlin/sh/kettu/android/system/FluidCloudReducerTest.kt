@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import sh.kettu.android.theme.AgentMarkArt
+import sh.kettu.android.theme.normalizeHarnessMarkId
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.PlanProgress
@@ -149,5 +151,25 @@ class FluidCloudReducerTest {
         assertNull(snap3?.progressDone)
         assertNull(snap3?.progressTotal)
         assertTrue(snap3?.todoItems.isNullOrEmpty())
+    }
+
+    @Test
+    fun resolvesOfficialBundledHarnessMarksForCommonAgentIds() {
+        val pairs = listOf(
+            "antigravity" to "antigravity",
+            "claude" to "claude-code",
+            "claude-code~work" to "claude-code",
+            "codex" to "codex",
+            "gemini-cli" to "gemini",
+            "opencode" to "opencode",
+            "deepseek-harness" to "deepseek",
+            "kimi-code" to "kimi",
+            "pi" to "pi",
+        )
+        for ((input, expectedKey) in pairs) {
+            val normalized = normalizeHarnessMarkId(input)
+            assertEquals(expectedKey, normalized)
+            assertNotNull(AgentMarkArt.of(normalized), "Expected official AgentMarkArt for $input -> $normalized")
+        }
     }
 }
