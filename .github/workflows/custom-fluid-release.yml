@@ -52,24 +52,58 @@ jobs:
           "$SDKMANAGER" --install "platforms;android-37.0" || "$SDKMANAGER" --install "platforms;android-37"
 
       - name: Restore optional custom debug keystore
+        id: keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
         run: |
+          set -euo pipefail
           if [ -n "$KEYSTORE_B64" ]; then
+            KS_PATH="$RUNNER_TEMP/custom-debug.keystore"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KS_PATH"
             mkdir -p "$HOME/.android"
-            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$HOME/.android/debug.keystore"
-            echo "Restored custom debug keystore."
+            cp -f "$KS_PATH" "$HOME/.android/debug.keystore"
+            EXPECTED_SHA256=$(keytool -list -v -keystore "$KS_PATH" -storepass android -alias androiddebugkey \
+              | sed -n 's/.*SHA256: *\([0-9A-Fa-f:]*\).*/\1/p' | head -n 1 | tr -d ':' | tr 'A-F' 'a-f')
+            echo "path=${KS_PATH}" >> "$GITHUB_OUTPUT"
+            echo "expected_sha256=${EXPECTED_SHA256}" >> "$GITHUB_OUTPUT"
+            echo "Restored custom debug keystore (cert SHA-256: ${EXPECTED_SHA256})."
           else
+            echo "path=" >> "$GITHUB_OUTPUT"
+            echo "expected_sha256=" >> "$GITHUB_OUTPUT"
             echo "No ANDROID_DEBUG_KEYSTORE_BASE64 secret set; using runner default debug keystore."
           fi
 
       - name: Run unit tests and assemble Release APK
         run: |
+          set -euo pipefail
+          SIGN_ARGS=()
+          if [ -n "${{ steps.keystore.outputs.path }}" ]; then
+            SIGN_ARGS+=(
+              "-Pandroid.injected.signing.store.file=${{ steps.keystore.outputs.path }}"
+              "-Pandroid.injected.signing.store.password=android"
+              "-Pandroid.injected.signing.key.alias=androiddebugkey"
+              "-Pandroid.injected.signing.key.password=android"
+            )
+          fi
           ./gradlew :kettu-kit:test :app:testReleaseUnitTest :app:assembleRelease \
             --no-daemon --stacktrace \
             -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" \
             -Dkotlin.daemon.jvmargs=-Xmx3072m \
-            -Pkotlin.daemon.jvmargs=-Xmx3072m
+            -Pkotlin.daemon.jvmargs=-Xmx3072m \
+            "${SIGN_ARGS[@]}"
+
+      - name: Verify APK signing certificate
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          ACTUAL_SHA256=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk \
+            | sed -n 's/.*certificate SHA-256 digest: *\([0-9A-Fa-f]*\).*/\1/p' | head -n 1 | tr 'A-F' 'a-f')
+          echo "Built APK cert SHA-256: ${ACTUAL_SHA256}"
+          EXPECTED="${{ steps.keystore.outputs.expected_sha256 }}"
+          if [ -n "$EXPECTED" ] && [ "$ACTUAL_SHA256" != "$EXPECTED" ]; then
+            echo "ERROR: APK signing cert ($ACTUAL_SHA256) does not match restored keystore ($EXPECTED)!"
+            exit 1
+          fi
 
       - name: Prepare release assets
         id: meta
