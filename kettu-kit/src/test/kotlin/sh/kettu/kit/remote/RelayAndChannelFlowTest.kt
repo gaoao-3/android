@@ -329,7 +329,7 @@ class RelayAndChannelFlowTest {
                 devEnd
             }
 
-            val firstEventDeferred = async {
+            val firstEventDeferred = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                 withTimeout(3_000L) { channel.events.first() }
             }
 
@@ -353,13 +353,16 @@ class RelayAndChannelFlowTest {
             assertEquals("你好 Kettu", echoed.str("msg"))
 
             // 4. 模拟服务端断线，验证自动重连并通过 v2 resume 恢复会话
-            val resumedSignal = async {
+            val resumedSignal = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                 withTimeout(5_000L) {
                     channel.messages.first { it is ChannelMessage.Resumed }
                 }
             }
             currentHostTransport?.close()
             resumedSignal.await()
+            withTimeout(3_000L) {
+                channel.connectionState.first { it is ConnectionState.Online }
+            }
             assertEquals(ConnectionState.Online, channel.connectionState.value)
             assertEquals(2, receivedHellos.size)
             assertNull(receivedHellos[1]["device"])
