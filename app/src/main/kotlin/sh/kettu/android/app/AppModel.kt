@@ -38,6 +38,7 @@ import sh.kettu.android.system.FluidCloudMarkdown
 import sh.kettu.android.system.HostSessionRef
 import sh.kettu.android.system.KettuKeepAliveService
 import sh.kettu.android.system.KettuNotificationManager
+import sh.kettu.android.system.KettuShortcuts
 import sh.kettu.android.system.NotificationActionReceiver
 import sh.kettu.kit.client.outline
 import sh.kettu.kit.client.sessionOutputs
@@ -704,10 +705,11 @@ class AppModel(val context: Context) {
         _state.update { it.copy(appearance = mode) }
     }
 
-    /** Switches the active Kettu color palette theme (Default, Paper, Catppuccin, Gruvbox, Nord, Rosé Pine, Solarized, Tokyo Night). */
+    /** Switches the active Kettu color palette theme (Dynamic, Default, Paper, Catppuccin, Gruvbox, Nord, Rosé Pine, Solarized, Tokyo Night). */
     fun setColorTheme(theme: KettuColorTheme) {
         prefs.edit().putString("colorTheme", theme.key).apply()
         _state.update { it.copy(colorTheme = theme) }
+        scope.launch { WidgetSnapshotStore.refreshWidgets(context) }
     }
 
     fun setTextSizeStep(step: TextSizeStep?) {
@@ -1083,7 +1085,19 @@ class AppModel(val context: Context) {
                     resetText = tightest?.resetsAt?.let { formatResetCountdown(it) }.orEmpty(),
                 )
             }
+        val shortcutCandidates = allSessionRefs.map { ref ->
+            KettuShortcuts.SessionCandidate(
+                hostId = ref.hostId,
+                hostName = ref.hostName,
+                sessionId = ref.session.id,
+                title = ref.session.title.orEmpty(),
+                waitingCount = ref.session.permissionCount,
+                isRunning = ref.session.status.isRunning,
+                updatedAt = ref.session.updatedAt,
+            )
+        }
         scope.launch(Dispatchers.IO) {
+            KettuShortcuts.syncDynamicSessionShortcuts(context, shortcutCandidates)
             WidgetSnapshotStore.saveSessions(
                 context,
                 WidgetSessionsSnapshot(

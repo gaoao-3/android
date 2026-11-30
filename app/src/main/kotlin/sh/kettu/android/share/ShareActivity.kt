@@ -62,6 +62,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MainActivity
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.system.KettuShortcuts
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -92,6 +93,7 @@ class ShareActivity : AppCompatActivity() {
         val app = (application as KettuApplication).appModel
         val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         val sharedUris = extractSharedUris(intent)
+        val directShareSession = KettuShortcuts.extractDirectShareSession(intent)
         copies.start(sharedUris)
 
         setContent {
@@ -109,6 +111,7 @@ class ShareActivity : AppCompatActivity() {
                     ShareSheetScreen(
                         app = app,
                         initialText = sharedText,
+                        initialSession = directShareSession,
                         sharesFiles = sharedUris.isNotEmpty(),
                         copies = shared,
                         onCancel = { finish() },
@@ -231,6 +234,7 @@ internal fun canSubmitShare(
 private fun ShareSheetScreen(
     app: AppModel,
     initialText: String,
+    initialSession: SessionRef? = null,
     sharesFiles: Boolean,
     copies: SharedCopies?,
     onCancel: () -> Unit,
@@ -244,8 +248,8 @@ private fun ShareSheetScreen(
         key(host.id) { host to host.state.collectAsState().value }
     }
     var targetMode by remember { mutableIntStateOf(0) } // 0: recent session, 1: new session
-    var selectedSession by remember { mutableStateOf<SessionRef?>(null) }
-    var selectedHostId by remember { mutableStateOf(onlineHosts.firstOrNull()?.id) }
+    var selectedSession by remember { mutableStateOf(initialSession) }
+    var selectedHostId by remember { mutableStateOf(initialSession?.hostId ?: onlineHosts.firstOrNull()?.id) }
     var note by remember { mutableStateOf(initialText) }
 
     Column(
@@ -327,6 +331,8 @@ private fun ShareSheetScreen(
                 KettuCard(padding = PaddingValues(0.dp)) {
                     val recent = onlineHostStates.flatMap { (host, hostState) ->
                         hostState.visibleSessions.sortedByDescending { it.updatedAt }.take(6).map { Triple(host, hostState, it) }
+                    }.sortedByDescending { (host, _, session) ->
+                        initialSession != null && host.id == initialSession.hostId && session.id == initialSession.sessionId
                     }
                     recent.forEachIndexed { idx, (host, hostState, session) ->
                         if (idx > 0) HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
@@ -402,6 +408,7 @@ private fun ShareSheetScreen(
                 val files = copies?.files.orEmpty()
                 if (targetMode == 0 && selectedSession != null) {
                     val ref = selectedSession!!
+                    KettuShortcuts.reportSessionUsed(appContext, ref)
                     val host = app.hostById(ref.hostId)
                     val sm = host?.sessionModel(ref.sessionId)
                     if (note.isNotBlank()) sm?.appendToDraft(note)

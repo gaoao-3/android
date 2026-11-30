@@ -11,19 +11,33 @@
 
 package sh.kettu.android.theme
 
+import android.content.Context
+import android.os.Build
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import sh.kettu.android.app.KettuStrings
 
 /**
- * User-selectable color palette theme for Kettu Android, each providing paired light and dark
- * [KettuColors] palettes derived from the official `KettuAI/themes` catalog.
+ * User-selectable color palette theme for Kettu Android:
+ * - [Dynamic]: Android 12+ Material You wallpaper & Android 14+ contrast-aware tonal palette
+ *   (`dynamicLightColorScheme` / `dynamicDarkColorScheme` with full M3 `surfaceContainer*` roles).
+ * - Built-in [Default] plus 7 official paired light/dark themes ported from `KettuAI/themes`.
  */
 enum class KettuColorTheme(
     val key: String,
     val displayNameEn: String,
     val displayNameZh: String,
 ) {
+    Dynamic("dynamic", "Dynamic color", "动态取色"),
     Default("default", "Default", "默认"),
     Paper("paper", "Paper", "素纸"),
     Catppuccin("catppuccin", "Catppuccin", "Catppuccin"),
@@ -37,9 +51,17 @@ enum class KettuColorTheme(
     fun localizedName(isZh: Boolean = KettuStrings.isChinese()): String =
         if (isZh) displayNameZh else displayNameEn
 
-    /** Resolves the full [KettuColors] semantic palette for the requested polarity. */
+    /** True when the current device API level supports this theme natively. */
+    fun isSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+        this != Dynamic || sdkInt >= Build.VERSION_CODES.S
+
+    /**
+     * Resolves the static [KettuColors] semantic palette for the requested polarity.
+     * For [Dynamic], call [resolveColors] or [rememberResolvedColors] with an Android [Context]
+     * so live wallpaper and system contrast tokens are sampled; this fallback returns [Default].
+     */
     fun colors(isDark: Boolean): KettuColors = when (this) {
-        Default -> if (isDark) DarkKettuColors else LightKettuColors
+        Dynamic, Default -> if (isDark) DarkKettuColors else LightKettuColors
         Paper -> if (isDark) PaperDarkColors else PaperLightColors
         Catppuccin -> if (isDark) CatppuccinDarkColors else CatppuccinLightColors
         Gruvbox -> if (isDark) GruvboxDarkColors else GruvboxLightColors
@@ -49,10 +71,323 @@ enum class KettuColorTheme(
         TokyoNight -> if (isDark) TokyoNightDarkColors else TokyoNightLightColors
     }
 
+    /**
+     * Resolves the Material 3 [ColorScheme] for this theme.
+     * For [Dynamic] on Android 12+, reads the system's live wallpaper and (on Android 14+)
+     * contrast-aware tonal palette via Material 3's `dynamicLightColorScheme` / `dynamicDarkColorScheme`.
+     */
+    fun resolveMaterialScheme(context: Context, isDark: Boolean): ColorScheme =
+        if (this == Dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        } else {
+            toMaterialScheme(isDark)
+        }
+
+    /** Builds a full Material 3 [ColorScheme] (including tonal surface containers) from a static theme. */
+    fun toMaterialScheme(isDark: Boolean): ColorScheme {
+        val c = colors(isDark)
+        return if (isDark) {
+            darkColorScheme(
+                primary = c.control,
+                onPrimary = c.onFill,
+                primaryContainer = c.primaryBg,
+                onPrimaryContainer = c.primaryInk,
+                secondary = c.fox,
+                onSecondary = c.onFill,
+                secondaryContainer = c.selected,
+                onSecondaryContainer = c.ink,
+                tertiary = c.merged,
+                onTertiary = c.onFill,
+                tertiaryContainer = c.mergedTint,
+                onTertiaryContainer = c.ink,
+                background = c.app,
+                onBackground = c.ink,
+                surface = c.app,
+                onSurface = c.ink,
+                surfaceVariant = c.subtle,
+                onSurfaceVariant = c.ink2,
+                surfaceContainerLowest = c.desk,
+                surfaceContainerLow = c.codeBlock,
+                surfaceContainer = c.card,
+                surfaceContainerHigh = c.subtle,
+                surfaceContainerHighest = c.raised,
+                outline = c.line,
+                outlineVariant = c.lineSubtle,
+                inverseSurface = c.toast,
+                inverseOnSurface = c.toastInk,
+                error = c.dangerStrong,
+                onError = c.onFill,
+                errorContainer = c.dangerTint,
+                onErrorContainer = c.danger,
+            )
+        } else {
+            lightColorScheme(
+                primary = c.control,
+                onPrimary = c.onFill,
+                primaryContainer = c.primaryBg,
+                onPrimaryContainer = c.primaryInk,
+                secondary = c.fox,
+                onSecondary = c.onFill,
+                secondaryContainer = c.selected,
+                onSecondaryContainer = c.ink,
+                tertiary = c.merged,
+                onTertiary = c.onFill,
+                tertiaryContainer = c.mergedTint,
+                onTertiaryContainer = c.ink,
+                background = c.app,
+                onBackground = c.ink,
+                surface = c.app,
+                onSurface = c.ink,
+                surfaceVariant = c.subtle,
+                onSurfaceVariant = c.ink2,
+                surfaceContainerLowest = c.card,
+                surfaceContainerLow = c.desk,
+                surfaceContainer = c.subtle,
+                surfaceContainerHigh = c.selected,
+                surfaceContainerHighest = c.raised,
+                outline = c.line,
+                outlineVariant = c.lineSubtle,
+                inverseSurface = c.toast,
+                inverseOnSurface = c.toastInk,
+                error = c.dangerStrong,
+                onError = c.onFill,
+                errorContainer = c.dangerTint,
+                onErrorContainer = c.danger,
+            )
+        }
+    }
+
+    /** Resolves the active [KettuColors] using [context] for live Material You dynamic palettes. */
+    fun resolveColors(context: Context, isDark: Boolean): KettuColors =
+        if (this == Dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            fromMaterialColorScheme(
+                scheme = if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context),
+                isDark = isDark,
+            )
+        } else {
+            colors(isDark)
+        }
+
+    /**
+     * Composable helper that tracks [LocalConfiguration] so wallpaper or system contrast changes
+     * recompose live without restarting the activity.
+     */
+    @Composable
+    fun rememberResolvedColors(isDark: Boolean): KettuColors {
+        val context = LocalContext.current
+        val configuration = LocalConfiguration.current
+        return remember(this, isDark, configuration) {
+            resolveColors(context = context, isDark = isDark)
+        }
+    }
+
     companion object {
+        /** The 8 curated fixed palettes displayed in the 2x4 grid below the Material You banner. */
+        val staticThemes: List<KettuColorTheme> = entries.filter { it != Dynamic }
+
         fun fromKey(key: String?): KettuColorTheme =
             entries.firstOrNull { it.key == key } ?: Default
     }
+}
+
+/**
+ * Projects a Material 3 [ColorScheme] (including M3 Expressive tonal surface containers
+ * `surfaceContainerLowest`..`surfaceContainerHighest` and Android 14+ contrast-aware roles)
+ * into Kettu's full semantic [KettuColors] palette.
+ *
+ * Surface hierarchy:
+ * - Light: `desk = surfaceContainerLow`, `app = surface`, `card = surfaceContainerLowest`,
+ *   `subtle = surfaceContainer`, `raised = surfaceContainerLowest`.
+ * - Dark: `desk = surfaceContainerLowest`, `app = surface`, `card = surfaceContainer`,
+ *   `subtle = surfaceContainerHigh`, `raised = surfaceContainerHighest`.
+ *
+ * Semantic status hues (fox orange, success green, warning amber) are lightly harmonized with
+ * the wallpaper's primary/tertiary accents so they remain unmistakably legible without clashing.
+ */
+fun fromMaterialColorScheme(
+    scheme: ColorScheme,
+    isDark: Boolean,
+): KettuColors {
+    val base = if (isDark) DarkKettuColors else LightKettuColors
+
+    val desk = if (isDark) scheme.surfaceContainerLowest else scheme.surfaceContainerLow
+    val app = scheme.surface
+    val card = if (isDark) scheme.surfaceContainer else scheme.surfaceContainerLowest
+    val subtle = if (isDark) scheme.surfaceContainerHigh else scheme.surfaceContainer
+    val raised = if (isDark) scheme.surfaceContainerHighest else scheme.surfaceContainerLowest
+    val codeBlock = if (isDark) scheme.surfaceContainerLow else scheme.surfaceContainer
+    val codeInlineBg = if (isDark) scheme.surfaceContainerHigh else scheme.surfaceContainerHigh
+    val planPaper = scheme.surfaceContainerLow
+
+    // Lightly harmonize fixed status accents toward the wallpaper primary for visual cohesion
+    // while keeping green/amber/orange unmistakably readable.
+    val foxDot = lerp(base.attDot, scheme.tertiary, 0.14f)
+    val foxInk = lerp(base.att, scheme.tertiary, 0.14f)
+    val successInk = lerp(base.success, scheme.primary, 0.10f)
+    val okGreen = lerp(base.ok, scheme.primary, 0.10f)
+    val warningInk = lerp(base.warning, scheme.tertiary, 0.12f)
+
+    val ink = scheme.onSurface
+    val ink2 = scheme.onSurfaceVariant
+    val ink3 = lerp(scheme.onSurfaceVariant, scheme.outline, 0.35f)
+    val faint = scheme.outline
+    val disabled = scheme.onSurface.copy(alpha = 0.38f)
+
+    val line = scheme.outlineVariant
+    val lineSubtle = scheme.outlineVariant.copy(alpha = 0.62f)
+    val lineStrong = scheme.outline.copy(alpha = if (isDark) 0.48f else 0.42f)
+
+    val dangerInk = scheme.error
+    val dangerStrong = scheme.error
+    val dangerTint = scheme.errorContainer.copy(alpha = if (isDark) 0.48f else 0.52f)
+    val dangerBorder = scheme.error.copy(alpha = if (isDark) 0.40f else 0.30f)
+
+    val successTint = lerp(app, successInk, if (isDark) 0.16f else 0.10f)
+    val warningTint = lerp(app, warningInk, if (isDark) 0.16f else 0.11f)
+    val attTint = lerp(app, foxDot, if (isDark) 0.15f else 0.10f)
+    val mergedTint = scheme.tertiaryContainer.copy(alpha = if (isDark) 0.50f else 0.55f)
+    val infoTint = scheme.secondaryContainer.copy(alpha = if (isDark) 0.55f else 0.65f)
+    val track = lerp(card, ink, if (isDark) 0.24f else 0.18f)
+
+    val context1 = scheme.primary
+    val context2 = scheme.tertiary
+    val context3 = scheme.secondary
+    val context4 = warningInk
+    val context5 = okGreen
+    val context6 = foxDot
+    val context7 = scheme.outline
+
+    return KettuColors(
+        isDark = isDark,
+        app = app,
+        desk = desk,
+        card = card,
+        subtle = subtle,
+        raised = raised,
+        hover = ink.copy(alpha = if (isDark) 0.06f else 0.04f),
+        selected = scheme.secondaryContainer.copy(alpha = if (isDark) 0.65f else 0.72f),
+        codeBlock = codeBlock,
+        codeBlockRing = if (isDark) lineSubtle else Color.Transparent,
+        svgPaper = if (isDark) lerp(ink, Color.White, 0.55f) else Color.Transparent,
+        svgPaperMuted = if (isDark) lerp(app, ink, 0.35f) else ink.copy(alpha = 0.52f),
+        planPaper = planPaper,
+        tray = if (isDark) scheme.surfaceContainerLow else scheme.surfaceContainer,
+        composerCard = card,
+        scrim = scheme.scrim.copy(alpha = if (isDark) 0.54f else 0.32f),
+        ink = ink,
+        ink2 = ink2,
+        ink3 = ink3,
+        faint = faint,
+        disabled = disabled,
+        iconInk = ink2,
+        prose = ink.copy(alpha = if (isDark) 0.90f else 0.88f),
+        threadInk = ink,
+        threadText = ink2,
+        threadMuted = ink3,
+        threadFaint = faint,
+        threadRail = lerp(app, scheme.primary, if (isDark) 0.48f else 0.42f),
+        line = line,
+        lineSubtle = lineSubtle,
+        lineStrong = lineStrong,
+        folder = scheme.primary,
+        selection = scheme.primary.copy(alpha = if (isDark) 0.30f else 0.20f),
+        searchMark = warningInk.copy(alpha = if (isDark) 0.32f else 0.28f),
+        inkFill = scheme.primary,
+        onFill = scheme.onPrimary,
+        toast = scheme.inverseSurface,
+        toastInk = scheme.inverseOnSurface,
+        control = scheme.primary,
+        controlTint = scheme.primary.copy(alpha = if (isDark) 0.16f else 0.10f),
+        primaryBg = scheme.primaryContainer,
+        primaryInk = scheme.onPrimaryContainer,
+        switchOn = scheme.primary,
+        track = track,
+        fox = foxDot,
+        att = foxInk,
+        attDot = foxDot,
+        attTint = attTint,
+        attRing = foxDot.copy(alpha = if (isDark) 0.34f else 0.28f),
+        success = successInk,
+        ok = okGreen,
+        successTint = successTint,
+        successEdge = successInk.copy(alpha = if (isDark) 0.26f else 0.22f),
+        online = okGreen,
+        warning = warningInk,
+        warningTint = warningTint,
+        danger = dangerInk,
+        dangerStrong = dangerStrong,
+        dangerTint = dangerTint,
+        dangerBorder = dangerBorder,
+        violet = scheme.tertiary,
+        violetTint = mergedTint,
+        merged = scheme.tertiary,
+        mergedTint = mergedTint,
+        info = scheme.secondary,
+        infoTint = infoTint,
+        ultra = scheme.tertiary,
+        codeInlineBg = codeInlineBg,
+        codeInline = scheme.primary,
+        added = successInk,
+        removed = dangerStrong,
+        diffAdd = successInk.copy(alpha = if (isDark) 0.15f else 0.10f),
+        diffDel = dangerStrong.copy(alpha = if (isDark) 0.14f else 0.09f),
+        diffAddWord = successInk.copy(alpha = if (isDark) 0.30f else 0.22f),
+        diffDelWord = dangerStrong.copy(alpha = if (isDark) 0.28f else 0.20f),
+        ghOpen = successInk,
+        ghMerged = scheme.tertiary,
+        ghClosed = dangerStrong,
+        ghDraft = ink3,
+        paneAgent = foxDot,
+        paneAgentInk = foxInk,
+        paneAsks = scheme.tertiary,
+        paneAsksInk = scheme.tertiary,
+        paneYou = scheme.primary,
+        paneYouInk = scheme.primary,
+        limitOk = scheme.primary,
+        limitWarn = warningInk,
+        limitBad = dangerStrong,
+        ringTrack = line,
+        chart = scheme.primary,
+        todBar = lerp(card, foxDot, if (isDark) 0.48f else 0.45f),
+        todPeak = foxDot,
+        activity = listOf(
+            ink.copy(alpha = if (isDark) 0.08f else 0.06f),
+            lerp(app, scheme.primary, 0.28f),
+            lerp(app, scheme.primary, 0.52f),
+            lerp(app, scheme.primary, 0.76f),
+            scheme.primary,
+        ),
+        chartSeries = listOf(context1, context6, context2, context4, context3, context7),
+        series = listOf(context1, context2, context5, context4, context3, context7),
+        share = listOf(
+            foxInk,
+            foxDot,
+            lerp(foxDot, app, 0.32f),
+            lerp(foxDot, app, 0.54f),
+            lerp(foxDot, app, 0.72f),
+        ),
+        rest = disabled,
+        tokenParts = listOf(
+            lerp(subtle, ink, 0.26f),
+            lerp(subtle, ink, 0.14f),
+            lerp(subtle, ink, 0.76f),
+            lerp(subtle, ink, 0.56f),
+            lerp(subtle, ink, 0.40f),
+        ),
+        contextSources = listOf(context1, context2, context3, context4, context5, context6, context7),
+        usageGreen = successInk,
+        usageBlue = scheme.primary,
+        usageOrange = foxDot,
+        usageRed = dangerStrong,
+        projectIconRed = dangerStrong,
+        projectIconOrange = foxDot,
+        projectIconYellow = warningInk,
+        projectIconGreen = okGreen,
+        projectIconBlue = scheme.primary,
+        projectIconPurple = scheme.tertiary,
+        projectIconPink = lerp(base.projectIconPink, scheme.tertiary, 0.18f),
+        projectIconSlate = scheme.secondary,
+    )
 }
 
 private fun hex(rgb: Long, alpha: Float = 1f): Color = Color(rgb or 0xFF000000L).copy(alpha = alpha)

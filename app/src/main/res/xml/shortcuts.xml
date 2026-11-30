@@ -1,1 +1,46 @@
-<shortcuts xmlns:android='http://schemas.android.com/apk/res/android' />
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="kettu_new_session"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_new_session"
+        android:shortcutShortLabel="@string/shortcut_new_session_short"
+        android:shortcutLongLabel="@string/shortcut_new_session_long">
+        <intent
+            android:action="sh.kettu.android.action.SHORTCUT_NEW_SESSION"
+            android:targetPackage="sh.kettu.android"
+            android:targetClass="sh.kettu.android.app.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="kettu_search"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_search"
+        android:shortcutShortLabel="@string/shortcut_search_short"
+        android:shortcutLongLabel="@string/shortcut_search_long">
+        <intent
+            android:action="sh.kettu.android.action.SHORTCUT_SEARCH"
+            android:targetPackage="sh.kettu.android"
+            android:targetClass="sh.kettu.android.app.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="kettu_overview"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_overview"
+        android:shortcutShortLabel="@string/shortcut_overview_short"
+        android:shortcutLongLabel="@string/shortcut_overview_long">
+        <intent
+            android:action="sh.kettu.android.action.SHORTCUT_OVERVIEW"
+            android:targetPackage="sh.kettu.android"
+            android:targetClass="sh.kettu.android.app.MainActivity" />
+    </shortcut>
+
+    <share-target android:targetClass="sh.kettu.android.share.ShareActivity">
+        <data android:mimeType="text/*" />
+        <data android:mimeType="image/*" />
+        <data android:mimeType="application/*" />
+        <data android:mimeType="*/*" />
+        <category android:name="sh.kettu.android.category.SHARE_SESSION" />
+    </share-target>
+</shortcuts>

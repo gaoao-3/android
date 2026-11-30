@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="kettu_bg_app">#FFFFFF</color>
+    <color name="ic_launcher_ink_bg">#1C1B18</color>
+    <color name="ic_launcher_paper_bg">#F4F3EE</color>
+    <color name="ic_launcher_orange_flat_bg">#FA5615</color>
 </resources>

@@ -52,6 +52,7 @@ import sh.kettu.android.BuildConfig
 import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.DisplayFrameRateController
 import sh.kettu.android.system.KettuNotificationManager
+import sh.kettu.android.system.KettuShortcuts
 import sh.kettu.android.system.Traces
 import sh.kettu.android.theme.KettuBrandIcon
 import sh.kettu.android.theme.KettuIcon
@@ -229,6 +230,33 @@ class MainActivity : AppCompatActivity() {
             appModel.playMultiAgentDemo()
         }
         intent.data?.let { appModel.handleIncomingUri(it) }
+        when (intent.action) {
+            KettuShortcuts.ACTION_OPEN_NEW_SESSION -> {
+                KettuShortcuts.reportShortcutUsed(this, KettuShortcuts.SHORTCUT_ID_NEW_SESSION)
+                appModel.navigateTo(AppRoute.NewSession(NewSessionTarget(hostId = appModel.state.value.hostFilter)))
+                return
+            }
+            KettuShortcuts.ACTION_OPEN_SEARCH -> {
+                KettuShortcuts.reportShortcutUsed(this, KettuShortcuts.SHORTCUT_ID_SEARCH)
+                appModel.navigateTo(AppRoute.Search)
+                return
+            }
+            KettuShortcuts.ACTION_OPEN_OVERVIEW -> {
+                KettuShortcuts.reportShortcutUsed(this, KettuShortcuts.SHORTCUT_ID_OVERVIEW)
+                appModel.navigateTo(AppRoute.Overview)
+                return
+            }
+            KettuShortcuts.ACTION_OPEN_SESSION -> {
+                val shortcutHostId = intent.getStringExtra(KettuShortcuts.EXTRA_HOST_ID)
+                val shortcutSessionId = intent.getStringExtra(KettuShortcuts.EXTRA_SESSION_ID)
+                if (!shortcutHostId.isNullOrBlank() && !shortcutSessionId.isNullOrBlank()) {
+                    val ref = SessionRef(shortcutHostId, shortcutSessionId)
+                    KettuShortcuts.reportSessionUsed(this, ref)
+                    appModel.navigateTo(AppRoute.Session(ref))
+                    return
+                }
+            }
+        }
         if (intent.getBooleanExtra(KettuNotificationManager.EXTRA_OPEN_OVERVIEW, false)) {
             appModel.navigateTo(AppRoute.Overview)
             return

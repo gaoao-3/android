@@ -3274,10 +3274,11 @@ private fun AppearanceSettingsSubScreen(
                 }
             }
 
-            // 1.25. 主题配色（默认 + KettuAI/themes 7 套官方双极性主题）
+            // 1.25. 主题配色（Android 12+ Material You 动态取色 + 默认 + KettuAI/themes 7 套官方双极性主题）
             item(key = "app_color_theme") {
                 val isZh = KettuStrings.isChinese()
                 val previewDark = colors.isDark
+                val dynamicSupported = KettuColorTheme.Dynamic.isSupported()
                 SettingsGroupSection(
                     header = if (isZh) "主题配色" else "Color theme",
                     headerTrailing = {
@@ -3287,15 +3288,31 @@ private fun AppearanceSettingsSubScreen(
                             color = colors.ink3,
                         )
                     },
-                    footer = if (isZh) {
-                        "每套配色均包含成对的浅色与深色方案，会随上方颜色模式自动切换。"
+                    footer = if (dynamicSupported) {
+                        if (isZh) {
+                            "动态取色基于 Material 3 实时提取系统壁纸与对比度色板（同步适配桌面小组件）；每套静态配色均含成对浅/深色方案。"
+                        } else {
+                            "Dynamic color uses Material 3 wallpaper and contrast-aware tonal palettes (including home widgets); every curated theme pairs light and dark modes."
+                        }
                     } else {
-                        "Every theme ships paired light and dark palettes that follow your color mode above."
+                        if (isZh) {
+                            "每套配色均包含成对的浅色与深色方案，会随上方颜色模式自动切换。"
+                        } else {
+                            "Every theme ships paired light and dark palettes that follow your color mode above."
+                        }
                     },
                     contentPadding = PaddingValues(12.dp),
                 ) {
-                    val rows = remember { KettuColorTheme.entries.chunked(2) }
+                    val rows = remember { KettuColorTheme.staticThemes.chunked(2) }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (dynamicSupported) {
+                            DynamicColorThemeCard(
+                                previewDark = previewDark,
+                                selected = ui.colorTheme == KettuColorTheme.Dynamic,
+                                isZh = isZh,
+                                onClick = { app.setColorTheme(KettuColorTheme.Dynamic) },
+                            )
+                        }
                         rows.forEach { pair ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -3574,6 +3591,104 @@ private fun AppearanceSettingsSubScreen(
     }
 }
 
+/** Android 12+ Material You 壁纸动态取色横幅卡片：实时展示当前壁纸提取的 Primary/Secondary/Tertiary 色板。 */
+@Composable
+private fun DynamicColorThemeCard(
+    previewDark: Boolean,
+    selected: Boolean,
+    isZh: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeColors = Palette.colors
+    val preview = KettuColorTheme.Dynamic.rememberResolvedColors(isDark = previewDark)
+    val outerShape = RoundedCornerShape(13.dp)
+    val swatchShape = RoundedCornerShape(10.dp)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(outerShape)
+            .background(if (selected) activeColors.controlTint else activeColors.subtle.copy(alpha = 0.55f))
+            .border(
+                width = if (selected) 1.5.dp else 0.5.dp,
+                color = if (selected) activeColors.control else activeColors.line,
+                shape = outerShape,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // 2x2 Material You tonal palette badge sampled live from system wallpaper
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(swatchShape)
+                .background(preview.desk)
+                .border(0.5.dp, preview.lineStrong, swatchShape)
+                .padding(5.dp),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(4.dp)).background(preview.control))
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(4.dp)).background(preview.primaryBg))
+                }
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(4.dp)).background(preview.info))
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(4.dp)).background(preview.merged))
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = KettuColorTheme.Dynamic.localizedName(isZh),
+                style = KettuType.rowTitle.copy(
+                    fontSize = 15.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = if (selected) activeColors.ink else activeColors.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = if (isZh) "Material You · 跟随壁纸与系统对比度" else "Material You · Follows wallpaper & contrast",
+                style = KettuType.facts.copy(fontSize = 12.sp),
+                color = activeColors.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        if (selected) {
+            KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = activeColors.control)
+        } else {
+            Text(
+                text = "M3",
+                style = KettuType.tag,
+                color = activeColors.ink3,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(activeColors.subtle)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
 /** 主题配色预览卡片：以当前明暗极性实时预览每套 KettuAI/themes 色板的底色、卡片与语义强调色。 */
 @Composable
 private fun ColorThemePreviewCard(
@@ -3690,8 +3805,8 @@ private fun AppearancePreviewCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val lightPreview = remember(colorTheme) { colorTheme.colors(isDark = false) }
-    val darkPreview = remember(colorTheme) { colorTheme.colors(isDark = true) }
+    val lightPreview = colorTheme.rememberResolvedColors(isDark = false)
+    val darkPreview = colorTheme.rememberResolvedColors(isDark = true)
     val cardShape = RoundedCornerShape(14.dp)
     val diagonalBottomRight = remember {
         GenericShape { size, _ ->

@@ -6,12 +6,13 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -102,37 +103,17 @@ fun KettuTheme(
         AppearanceMode.Light -> false
         AppearanceMode.Dark -> true
     }
-    val colors = colorTheme.colors(isDark)
-    val m3Scheme = if (isDark) {
-        darkColorScheme(
-            primary = colors.control,
-            onPrimary = colors.onFill,
-            secondary = colors.fox,
-            background = colors.app,
-            onBackground = colors.ink,
-            surface = colors.card,
-            onSurface = colors.ink,
-            surfaceVariant = colors.subtle,
-            onSurfaceVariant = colors.ink2,
-            outline = colors.line,
-            outlineVariant = colors.lineSubtle,
-            error = colors.dangerStrong,
-        )
-    } else {
-        lightColorScheme(
-            primary = colors.control,
-            onPrimary = colors.onFill,
-            secondary = colors.fox,
-            background = colors.app,
-            onBackground = colors.ink,
-            surface = colors.card,
-            onSurface = colors.ink,
-            surfaceVariant = colors.subtle,
-            onSurfaceVariant = colors.ink2,
-            outline = colors.line,
-            outlineVariant = colors.lineSubtle,
-            error = colors.dangerStrong,
-        )
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val m3Scheme = remember(colorTheme, isDark, configuration) {
+        colorTheme.resolveMaterialScheme(context = context, isDark = isDark)
+    }
+    val colors = remember(colorTheme, isDark, m3Scheme) {
+        if (colorTheme == KettuColorTheme.Dynamic && colorTheme.isSupported()) {
+            fromMaterialColorScheme(scheme = m3Scheme, isDark = isDark)
+        } else {
+            colorTheme.colors(isDark)
+        }
     }
 
     val currentDensity = LocalDensity.current
