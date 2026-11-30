@@ -666,7 +666,7 @@ private fun GenUiWaitingPulseDot(modifier: Modifier = Modifier) {
         }.getOrDefault(true)
     }
 
-    val pulse = if (animEnabled) {
+    val pulseState = if (animEnabled) {
         val transition = rememberInfiniteTransition(label = "genui_wait_pulse")
         transition.animateFloat(
             initialValue = 1f,
@@ -676,12 +676,13 @@ private fun GenUiWaitingPulseDot(modifier: Modifier = Modifier) {
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "genui_wait_alpha",
-        ).value
+        )
     } else {
-        1f
+        null
     }
 
     Canvas(modifier = modifier.size(13.dp)) {
+        val pulse = pulseState?.value ?: 1f
         val center = Offset(size.width / 2f, size.height / 2f)
         val dotRadius = 3.5.dp.toPx() // 7dp diameter
         val ringRadius = dotRadius + 2.5.dp.toPx()

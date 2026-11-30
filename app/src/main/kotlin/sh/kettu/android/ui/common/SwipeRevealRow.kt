@@ -20,12 +20,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,6 +37,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import sh.kettu.android.theme.KettuIcon
@@ -120,18 +125,35 @@ fun SwipeRevealRow(
         }
     }
 
-    val isRevealed = openedKey == itemKey || kotlin.math.abs(offsetX.value) > 1f
+    // Threshold booleans via derivedStateOf avoid recomposing the row on every dragged pixel.
+    val showLeading by remember(itemKey, leadingActions.size) {
+        derivedStateOf { leadingActions.isNotEmpty() && offsetX.value > 0.5f }
+    }
+    val showTrailing by remember(itemKey, trailingActions.size) {
+        derivedStateOf { trailingActions.isNotEmpty() && offsetX.value < -0.5f }
+    }
+    val isRevealed by remember(itemKey, openedKey) {
+        derivedStateOf { openedKey == itemKey || abs(offsetX.value) > 1f }
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clipToBounds(),
     ) {
-        // 左侧露出的按钮组（右滑显示）
-        if (leadingActions.isNotEmpty() && offsetX.value > 0.5f) {
+        // 左侧露出的按钮组（右滑显示，Draw 阶段跟手显现）
+        if (showLeading) {
             Row(
                 modifier = Modifier
-                    .matchParentSize(),
+                    .matchParentSize()
+                    .graphicsLayer {
+                        val progress = if (leadingWidthPx > 0f) {
+                            (offsetX.value / leadingWidthPx).coerceIn(0f, 1f)
+                        } else {
+                            1f
+                        }
+                        alpha = 0.55f + 0.45f * progress
+                    },
                 horizontalArrangement = Arrangement.Start,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -148,11 +170,19 @@ fun SwipeRevealRow(
             }
         }
 
-        // 右侧露出的按钮组（左滑显示）
-        if (trailingActions.isNotEmpty() && offsetX.value < -0.5f) {
+        // 右侧露出的按钮组（左滑显示，Draw 阶段跟手显现）
+        if (showTrailing) {
             Row(
                 modifier = Modifier
-                    .matchParentSize(),
+                    .matchParentSize()
+                    .graphicsLayer {
+                        val progress = if (trailingWidthPx > 0f) {
+                            (-offsetX.value / trailingWidthPx).coerceIn(0f, 1f)
+                        } else {
+                            1f
+                        }
+                        alpha = 0.55f + 0.45f * progress
+                    },
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -169,13 +199,14 @@ fun SwipeRevealRow(
             }
         }
 
-        // 前景内容层：静止时使用 idleBackground（可透出树线），滑动时使用不透明 contentBackground 遮盖底层按钮
-        val activeBg = if (kotlin.math.abs(offsetX.value) > 0.5f) contentBackground else idleBackground
+        // 前景内容层：静止时使用 idleBackground（可透出树线），滑动时在 Draw 阶段切换为不透明 contentBackground（零重组）
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .background(activeBg)
+                .drawBehind {
+                    drawRect(if (abs(offsetX.value) > 0.5f) contentBackground else idleBackground)
+                }
                 .draggable(
                     orientation = Orientation.Horizontal,
                     state = dragState,

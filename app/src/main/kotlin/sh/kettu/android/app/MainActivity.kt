@@ -3,6 +3,7 @@ package sh.kettu.android.app
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
@@ -40,6 +41,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import sh.kettu.android.BuildConfig
 import sh.kettu.android.system.AppLockController
+import sh.kettu.android.system.DisplayFrameRateController
 import sh.kettu.android.system.KettuNotificationManager
 import sh.kettu.android.system.Traces
 import sh.kettu.android.theme.KettuBrandIcon
@@ -51,6 +53,7 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.SystemBarsFollowTheme
 import sh.kettu.android.ui.common.AppOrientationLock
 import sh.kettu.android.ui.common.LocalAppLocked
+import sh.kettu.android.ui.common.LocalMotionBoost
 import sh.kettu.android.ui.settings.createSecureScreenObserver
 
 /**
@@ -68,6 +71,7 @@ class MainActivity : AppCompatActivity() {
         get() = (application as KettuApplication).appModel
 
     private val secureScreen by lazy { createSecureScreenObserver(this) }
+    private val frameRateController by lazy { DisplayFrameRateController(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Traces.section(Traces.START_ACTIVITY) {
@@ -93,6 +97,10 @@ class MainActivity : AppCompatActivity() {
         setContent {
             val ui by appModel.state.collectAsState()
 
+            LaunchedEffect(ui.frameRateMode) {
+                frameRateController.setMode(ui.frameRateMode)
+            }
+
             KettuTheme(
                 appearance = ui.appearance,
                 textSizeStep = ui.textSizeStep,
@@ -100,21 +108,32 @@ class MainActivity : AppCompatActivity() {
                 appIcon = ui.appIcon,
             ) {
                 SystemBarsFollowTheme(this@MainActivity)
-                // The benches find views by their test tags.
-                AppLockGate(
-                    lock = appModel.lock,
-                    activity = this@MainActivity,
-                    modifier = Modifier.semantics { testTagsAsResourceId = true },
+                CompositionLocalProvider(
+                    LocalMotionBoost provides frameRateController::notifyMotionActive,
                 ) {
-                    KettuRootEntry(app = appModel, activity = this@MainActivity)
+                    // The benches find views by their test tags.
+                    AppLockGate(
+                        lock = appModel.lock,
+                        activity = this@MainActivity,
+                        modifier = Modifier.semantics { testTagsAsResourceId = true },
+                    ) {
+                        KettuRootEntry(app = appModel, activity = this@MainActivity)
+                    }
                 }
             }
         }
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        frameRateController.notifyMotionActive()
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onStart() {
         super.onStart()
         secureScreen.start()
+        frameRateController.setMode(appModel.state.value.frameRateMode)
+        frameRateController.start()
         appModel.lock.attach(this)
         appModel.onActivityStarted()
     }
@@ -122,6 +141,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         secureScreen.sync()
+        frameRateController.apply()
         appModel.onActivityResumed()
     }
 
@@ -132,6 +152,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         secureScreen.stop()
+        frameRateController.stop()
         appModel.lock.detach(this)
         if (!isChangingConfigurations) {
             appModel.onActivityLeavingForeground()

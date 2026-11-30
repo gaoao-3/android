@@ -58,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -1349,7 +1350,7 @@ private fun RoutinesEmptyState(
 private fun RoutineSkeletonList() {
     val colors = Palette.colors
     val transition = rememberInfiniteTransition(label = "routineSkeleton")
-    val alpha by transition.animateFloat(
+    val alphaState = transition.animateFloat(
         initialValue = 0.35f,
         targetValue = 0.78f,
         animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
@@ -1358,7 +1359,8 @@ private fun RoutineSkeletonList() {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
+            .padding(16.dp)
+            .graphicsLayer { alpha = alphaState.value },
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         repeat(4) {
@@ -1371,7 +1373,7 @@ private fun RoutineSkeletonList() {
                         modifier = Modifier
                             .size(28.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(colors.subtle.copy(alpha = alpha)),
+                            .background(colors.subtle),
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Box(
@@ -1379,21 +1381,21 @@ private fun RoutineSkeletonList() {
                                 .fillMaxWidth(0.55f)
                                 .height(14.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(colors.subtle.copy(alpha = alpha)),
+                                .background(colors.subtle),
                         )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(0.85f)
                                 .height(11.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(colors.subtle.copy(alpha = alpha)),
+                                .background(colors.subtle),
                         )
                     }
                     Box(
                         modifier = Modifier
                             .size(40.dp, 22.dp)
                             .clip(RoundedCornerShape(7.dp))
-                            .background(colors.subtle.copy(alpha = alpha)),
+                            .background(colors.subtle),
                     )
                 }
             }

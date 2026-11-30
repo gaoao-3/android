@@ -53,10 +53,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -93,6 +93,7 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.DotMatrix
+import sh.kettu.android.ui.common.KettuMotion
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
@@ -529,9 +530,9 @@ internal fun WorkGroupRow(
     val langVersion = LocalLanguageVersion.current
     // 使用 rememberSaveable 按工作组 ID 记住展开/折叠偏好，不因流式刷新或滚动复用而重置
     var expanded by rememberSaveable(group.id) { mutableStateOf(false) }
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = KettuMotion.microSpringFloat(),
         label = "work_chevron",
     )
 
@@ -615,7 +616,7 @@ internal fun WorkGroupRow(
                     icon = KettuIcon.ChevronRight,
                     size = 13.dp,
                     tint = if (expanded) colors.threadMuted else colors.threadFaint,
-                    modifier = Modifier.rotate(chevronRotation),
+                    modifier = Modifier.graphicsLayer { rotationZ = chevronRotationState.value },
                 )
             }
 
@@ -875,9 +876,9 @@ private fun ThoughtStepItem(
     val hasBody = thought.markdown.isNotBlank()
     val duration = thought.durationMs?.takeIf { it >= 1000.0 }?.let { formatShortDuration(it) }
     val firstLine = remember(thought.markdown) { extractThoughtHeading(thought.markdown) }
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (showFull) 90f else 0f,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = KettuMotion.microSpringFloat(),
         label = "thought_chevron",
     )
     val cardShape = RoundedCornerShape(14.dp)
@@ -913,7 +914,7 @@ private fun ThoughtStepItem(
                             icon = KettuIcon.ChevronRight,
                             size = 13.dp,
                             tint = colors.threadFaint,
-                            modifier = Modifier.rotate(chevronRotation),
+                            modifier = Modifier.graphicsLayer { rotationZ = chevronRotationState.value },
                         )
                     }
                 }
@@ -1050,9 +1051,9 @@ internal fun ToolCallCard(
     var expanded by rememberSaveable(tool.id) {
         mutableStateOf(tool.status == ToolEntry.Status.FAILED && hasExpandableDetails)
     }
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = KettuMotion.microSpringFloat(),
         label = "tool_chevron",
     )
 
@@ -1108,7 +1109,7 @@ internal fun ToolCallCard(
                             icon = KettuIcon.ChevronRight,
                             size = 13.dp,
                             tint = colors.threadFaint,
-                            modifier = Modifier.rotate(chevronRotation),
+                            modifier = Modifier.graphicsLayer { rotationZ = chevronRotationState.value },
                         )
                     }
                 }

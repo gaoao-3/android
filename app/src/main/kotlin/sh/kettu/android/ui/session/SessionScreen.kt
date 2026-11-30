@@ -78,6 +78,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -2028,7 +2029,7 @@ private fun MessageOutlineScrubber(
         }
     }
     val visible = shown || pinned || dragging
-    val trackAlpha by animateFloatAsState(
+    val trackAlphaState = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(durationMillis = if (visible) 120 else 360),
         label = "outline_scrubber_alpha",
@@ -2140,7 +2141,7 @@ private fun MessageOutlineScrubber(
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
                 .width(24.dp)
-                .alpha(trackAlpha)
+                .graphicsLayer { alpha = trackAlphaState.value }
                 .onSizeChanged { trackHeightPx = it.height.coerceAtLeast(1) }
                 .then(interactiveModifier)
                 .padding(end = 5.dp, top = 12.dp, bottom = 12.dp),

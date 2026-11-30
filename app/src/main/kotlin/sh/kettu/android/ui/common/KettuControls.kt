@@ -14,9 +14,11 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -60,6 +62,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -68,6 +71,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -87,6 +91,7 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -114,20 +119,19 @@ fun KettuSwitch(
     var dragOffsetPx by remember { mutableFloatStateOf(if (checked) maxOffsetPx else 0f) }
 
     val visualChecked = if (dragging) dragOffsetPx >= maxOffsetPx / 2f else checked
-    val trackColor by animateColorAsState(
+    val trackColorState = animateColorAsState(
         targetValue = if (visualChecked) colors.switchOn else colors.track,
-        animationSpec = tween(160),
+        animationSpec = KettuMotion.effectFast(),
         label = "switchTrack",
     )
-    val animatedOffset by animateDpAsState(
-        targetValue = if (checked) (trackW - thumbW - pad * 2) else 0.dp,
-        animationSpec = spring(stiffness = 500f, dampingRatio = 0.78f),
+    val animatedOffsetPxState = animateFloatAsState(
+        targetValue = if (checked) maxOffsetPx else 0f,
+        animationSpec = KettuMotion.snappySpringFloat(),
         label = "switchThumb",
     )
-    val offsetDp = if (dragging) with(density) { dragOffsetPx.coerceIn(0f, maxOffsetPx).toDp() } else animatedOffset
-    val thumbScalePad by animateDpAsState(
-        targetValue = if (dragging) 1.dp else 0.dp,
-        animationSpec = tween(100),
+    val thumbPressProgressState = animateFloatAsState(
+        targetValue = if (dragging) 1f else 0f,
+        animationSpec = KettuMotion.microSpringFloat(),
         label = "switchPress",
     )
 
@@ -135,7 +139,10 @@ fun KettuSwitch(
         modifier = modifier
             .size(trackW, trackH)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (enabled) trackColor else trackColor.copy(alpha = 0.45f))
+            .drawBehind {
+                val c = trackColorState.value
+                drawRect(if (enabled) c else c.copy(alpha = 0.45f))
+            }
             .then(
                 if (enabled) {
                     Modifier
@@ -174,8 +181,20 @@ fun KettuSwitch(
     ) {
         Box(
             modifier = Modifier
-                .offset(x = offsetDp)
-                .size(width = thumbW + thumbScalePad * 2, height = thumbH + thumbScalePad)
+                .offset {
+                    val xPx = if (dragging) {
+                        dragOffsetPx.coerceIn(0f, maxOffsetPx)
+                    } else {
+                        animatedOffsetPxState.value
+                    }
+                    IntOffset(xPx.roundToInt(), 0)
+                }
+                .graphicsLayer {
+                    val p = thumbPressProgressState.value
+                    scaleX = 1f + p * 0.10f
+                    scaleY = 1f + p * 0.05f
+                }
+                .size(width = thumbW, height = thumbH)
                 .clip(RoundedCornerShape(6.dp))
                 .background(Color.White),
         )
@@ -495,7 +514,7 @@ fun ConnectionStatusDot(
     }
 }
 
-/** Plan 进度环（蓝环 + 3/5）。 */
+/** Plan 进度环（蓝环 + 3/5，Canvas Draw 阶段平滑插值）。 */
 @Composable
 fun PlanProgressRing(
     completed: Int,
@@ -507,12 +526,18 @@ fun PlanProgressRing(
     if (total <= 0) return
     val colors = Palette.colors
     val ratio = (completed.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    val animatedRatioState = animateFloatAsState(
+        targetValue = ratio,
+        animationSpec = KettuMotion.spatialSpringFloat(),
+        label = "plan_ring_ratio",
+    )
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Canvas(modifier = Modifier.size(size)) {
+            val sweepRatio = animatedRatioState.value.coerceIn(0f, 1f)
             val stroke = 2.dp.toPx()
             val inset = stroke / 2f
             val arcSize = Size(this.size.width - stroke, this.size.height - stroke)
@@ -528,7 +553,7 @@ fun PlanProgressRing(
             drawArc(
                 color = if (completed >= total) colors.ok else colors.control,
                 startAngle = -90f,
-                sweepAngle = 360f * ratio,
+                sweepAngle = 360f * sweepRatio,
                 useCenter = false,
                 topLeft = Offset(inset, inset),
                 size = arcSize,
@@ -586,7 +611,7 @@ fun WorkflowSegmentedRing(
     }
 }
 
-/** 套餐限额单环或同心多环（外圈到内圈依次对应各窗口：<70% 蓝，70% 起琥珀，90% 起红）。 */
+/** 套餐限额单环或同心多环（外圈到内圈依次对应各窗口：<70% 蓝，70% 起琥珀，90% 起红，Canvas Draw 阶段平滑插值）。 */
 @Composable
 fun ConcentricLimitRings(
     ratios: List<Float>,
@@ -596,11 +621,18 @@ fun ConcentricLimitRings(
 ) {
     val colors = Palette.colors
     val safeRatios = if (ratios.isEmpty()) listOf(0f) else ratios.take(4)
+    val animatedStates = List(safeRatios.size) { idx ->
+        animateFloatAsState(
+            targetValue = safeRatios[idx].coerceIn(0f, 1f),
+            animationSpec = KettuMotion.spatialSpringFloat(),
+            label = "limit_ring_$idx",
+        )
+    }
     Canvas(modifier = modifier.size(size)) {
         val sw = strokeWidth.toPx()
         val gap = 2.5.dp.toPx()
-        safeRatios.forEachIndexed { idx, raw ->
-            val r = raw.coerceIn(0f, 1f)
+        animatedStates.forEachIndexed { idx, state ->
+            val r = state.value.coerceIn(0f, 1f)
             val inset = sw / 2f + idx * (sw + gap)
             val diameter = this.size.minDimension - inset * 2f
             if (diameter <= 4f) return@forEachIndexed
@@ -633,7 +665,7 @@ fun ConcentricLimitRings(
     }
 }
 
-/** 上下文占用四档色饼图（<50% 绿，<80% 蓝，<95% 橙，≥95% 红）。 */
+/** 上下文占用四档色饼图（<50% 绿，<80% 蓝，<95% 橙，≥95% 红，Canvas Draw 阶段平滑插值）。 */
 @Composable
 fun ContextPie(
     fraction: Float,
@@ -642,19 +674,25 @@ fun ContextPie(
 ) {
     val colors = Palette.colors
     val clamped = fraction.coerceIn(0f, 1f)
-    val fill = when {
-        clamped >= 0.95f -> colors.usageRed
-        clamped >= 0.80f -> colors.usageOrange
-        clamped >= 0.50f -> colors.usageBlue
-        else -> colors.usageGreen
-    }
+    val animatedFractionState = animateFloatAsState(
+        targetValue = clamped,
+        animationSpec = KettuMotion.spatialSpringFloat(),
+        label = "context_pie_fraction",
+    )
     Canvas(modifier = modifier.size(size)) {
+        val cur = animatedFractionState.value.coerceIn(0f, 1f)
+        val fill = when {
+            cur >= 0.95f -> colors.usageRed
+            cur >= 0.80f -> colors.usageOrange
+            cur >= 0.50f -> colors.usageBlue
+            else -> colors.usageGreen
+        }
         drawCircle(color = fill.copy(alpha = 0.20f))
-        if (clamped > 0f) {
+        if (cur > 0f) {
             drawArc(
                 color = fill,
                 startAngle = -90f,
-                sweepAngle = 360f * clamped,
+                sweepAngle = 360f * cur,
                 useCenter = true,
             )
         }
@@ -697,12 +735,23 @@ fun KettuButton(
     val shape = RoundedCornerShape(if (compact) 8.dp else 12.dp)
     val interactive = enabled && !loading
     val effectiveAlpha = if (enabled) 1f else 0.45f
+    val interactionSource = remember { MutableInteractionSource() }
 
     Surface(
         modifier = modifier
+            .kettuPressScale(
+                interactionSource = interactionSource,
+                enabled = interactive,
+                pressedScale = 0.965f,
+            )
             .heightIn(min = if (compact) 32.dp else 44.dp)
             .clip(shape)
-            .clickable(enabled = interactive, onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                enabled = interactive,
+                onClick = onClick,
+            ),
         shape = shape,
         color = bg.copy(alpha = bg.alpha * effectiveAlpha),
         border = border,
@@ -754,7 +803,7 @@ fun <T> KettuSegmentedControl(
     val selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
     val animatedIndex = animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = 560f),
+        animationSpec = KettuMotion.snappySpringFloat(),
         label = "segmented_pill",
     )
     val raisedColor = colors.raised
@@ -770,12 +819,16 @@ fun <T> KettuSegmentedControl(
                 val totalGap = gapPx * (count - 1).coerceAtLeast(0)
                 val segWidth = ((size.width - totalGap) / count).coerceAtLeast(0f)
                 val idx = animatedIndex.value.coerceIn(0f, (count - 1).toFloat())
-                val left = idx * (segWidth + gapPx)
+                val travel = abs(idx - selectedIndex.toFloat()).coerceIn(0f, 1f)
+                val stretch = segWidth * 0.06f * sin(travel * PI).toFloat()
+                val pillWidth = (segWidth + stretch).coerceAtMost(size.width)
+                val left = (idx * (segWidth + gapPx) - stretch * 0.5f)
+                    .coerceIn(0f, (size.width - pillWidth).coerceAtLeast(0f))
                 val cornerPx = 8.dp.toPx()
                 drawRoundRect(
                     color = raisedColor,
                     topLeft = Offset(left, 0f),
-                    size = Size(segWidth, size.height),
+                    size = Size(pillWidth, size.height),
                     cornerRadius = CornerRadius(cornerPx, cornerPx),
                 )
             },
@@ -788,6 +841,11 @@ fun <T> KettuSegmentedControl(
         }
         options.forEach { (value, label) ->
             val isSelected = value == selected
+            val labelColor by animateColorAsState(
+                targetValue = if (isSelected) colors.ink else colors.ink2,
+                animationSpec = KettuMotion.effectFast(),
+                label = "segmented_label_color",
+            )
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -807,7 +865,7 @@ fun <T> KettuSegmentedControl(
                     style = KettuType.buttonSmall.copy(
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                     ),
-                    color = if (isSelected) colors.ink else colors.ink2,
+                    color = labelColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

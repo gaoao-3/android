@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -858,7 +859,7 @@ fun ModelRatingBars(
     val colors = Palette.colors
     val activeDefault = if (colors.isDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.22f)
     val inactiveTrack = if (colors.isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.07f)
-    val litColor by animateColorAsState(
+    val litColorState = animateColorAsState(
         targetValue = if (lit) colors.control.copy(alpha = 0.85f) else activeDefault,
         animationSpec = tween(180),
         label = "ratingBarLit",
@@ -880,7 +881,9 @@ fun ModelRatingBars(
                             .weight(1f)
                             .height(5.dp)
                             .clip(RoundedCornerShape(1.5.dp))
-                            .background(if (step < level) litColor else inactiveTrack),
+                            .drawBehind {
+                                drawRect(if (step < level) litColorState.value else inactiveTrack)
+                            },
                     )
                 }
             }

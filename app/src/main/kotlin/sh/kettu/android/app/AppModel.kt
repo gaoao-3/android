@@ -31,6 +31,7 @@ import sh.kettu.android.system.AppIconSwitcher
 import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.AppUpdateController
 import sh.kettu.android.system.CrashReports
+import sh.kettu.android.system.FrameRateMode
 import sh.kettu.android.system.KettuAppIcon
 import sh.kettu.android.system.FluidCloudLiveUpdates
 import sh.kettu.android.system.FluidCloudMarkdown
@@ -104,6 +105,7 @@ data class AppUiState(
     val appearance: AppearanceMode = AppearanceMode.System,
     val textSizeStep: TextSizeStep? = null,
     val showTabBarLabels: Boolean = true,
+    val frameRateMode: FrameRateMode = FrameRateMode.Auto,
     val language: String = "system",
     val languageVersion: Int = 0,
     val appIcon: KettuAppIcon = KettuAppIcon.Default,
@@ -244,6 +246,7 @@ class AppModel(val context: Context) {
             appearance = AppearanceMode.fromKey(prefs.getString("appearance", "system")),
             textSizeStep = if (prefs.contains("textSizeStep")) TextSizeStep.fromIndex(prefs.getInt("textSizeStep", 3)) else null,
             showTabBarLabels = prefs.getBoolean("showTabBarLabels", true),
+            frameRateMode = FrameRateMode.fromKey(prefs.getString("frameRateMode", FrameRateMode.Auto.key)),
             language = prefs.getString("language", "system") ?: "system",
             appIcon = AppIconSwitcher.current(context),
             chosenDeviceName = prefs.getString("chosenDeviceName", null),
@@ -706,6 +709,12 @@ class AppModel(val context: Context) {
     fun setShowTabBarLabels(show: Boolean) {
         prefs.edit().putBoolean("showTabBarLabels", show).apply()
         _state.update { it.copy(showTabBarLabels = show) }
+    }
+
+    /** 切换应用刷新率策略：自动（交互时自适应高刷、静置回落）或跟随系统。 */
+    fun setFrameRateMode(mode: FrameRateMode) {
+        prefs.edit().putString("frameRateMode", mode.key).apply()
+        _state.update { it.copy(frameRateMode = mode) }
     }
 
     /** 切换语言（跟随系统 / English / 简体中文），当场触发全量 Compose 重组无需重启。 */

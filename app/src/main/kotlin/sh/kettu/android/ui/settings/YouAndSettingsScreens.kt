@@ -96,6 +96,8 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.app.YouSubPage
 import sh.kettu.android.system.BiometricHelper
+import sh.kettu.android.system.DisplayFrameRateController
+import sh.kettu.android.system.FrameRateMode
 import sh.kettu.android.system.KettuAppIcon
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.KettuBrandIcon
@@ -115,6 +117,7 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
@@ -3359,7 +3362,47 @@ private fun AppearanceSettingsSubScreen(
                 }
             }
 
-            // 3. 底部导航栏标签开关（默认纯图标，对齐 iOS）
+            // 3. 刷新率策略（自动自适应高刷 / 跟随系统）
+            item(key = "display_frame_rate") {
+                val context = LocalContext.current
+                val isZh = KettuStrings.isChinese()
+                val peakHzBadge = remember(context) { DisplayFrameRateController.formatPeakHzBadge(context) }
+                SettingsGroupSection(
+                    header = if (isZh) "刷新率" else "Refresh rate",
+                    headerTrailing = {
+                        Text(
+                            text = if (isZh) "屏幕最高 $peakHzBadge" else "Up to $peakHzBadge",
+                            style = KettuType.facts,
+                            color = colors.ink3,
+                        )
+                    },
+                    footer = when (ui.frameRateMode) {
+                        FrameRateMode.Auto -> if (isZh) {
+                            "自动模式会在滑动、手势和页面切换时请求屏幕高刷新率，静置或开启省电模式时自动回落，不强锁帧率。"
+                        } else {
+                            "Auto boosts refresh rate during scrolling, gestures and transitions, then relaxes when idle or in Battery Saver."
+                        }
+                        FrameRateMode.System -> if (isZh) {
+                            "跟随系统模式完全交由系统与手机刷新率设置调度，应用不进行额外帧率请求。"
+                        } else {
+                            "Follow system defers all refresh-rate scheduling to Android and your device display settings."
+                        }
+                    },
+                    contentPadding = PaddingValues(12.dp),
+                ) {
+                    KettuSegmentedControl(
+                        options = listOf(
+                            FrameRateMode.Auto to if (isZh) "自动" else "Auto",
+                            FrameRateMode.System to if (isZh) "跟随系统" else "Follow system",
+                        ),
+                        selected = ui.frameRateMode,
+                        onSelect = { app.setFrameRateMode(it) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            // 4. 底部导航栏标签开关（默认纯图标，对齐 iOS）
             item(key = "tab_bar_labels") {
                 SettingsGroupSection(
                     header = if (KettuStrings.isChinese()) "导航栏" else "Navigation",

@@ -1,0 +1,224 @@
+package sh.kettu.android.ui.common
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.TweenSpec
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import sh.kettu.android.app.AppRoute
+
+/**
+ * Signal propagated from [sh.kettu.android.app.MainActivity] so programmatic transitions and
+ * gestures can hint [sh.kettu.android.system.DisplayFrameRateController] in Auto frame-rate mode.
+ */
+val LocalMotionBoost = staticCompositionLocalOf<() -> Unit> { {} }
+
+/**
+ * Centralized physics & easing tokens for Kettu Android.
+ *
+ * All springs are velocity-continuous and refresh-rate independent, so they automatically adapt
+ * cleanly across 60 Hz, 90 Hz, 120 Hz, and 144 Hz LTPO displays without frame-rate hardcoding.
+ */
+object KettuMotion {
+    /** Emphatic decelerate curve matching Material 3 / fluid sheet settle. */
+    val StandardEasing = FastOutSlowInEasing
+    val DecelerateEasing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+
+    /** Pre-allocated shapes reused inside Draw-phase predictive back layers (zero per-frame alloc). */
+    val PredictiveBackCardShape = RoundedCornerShape(28.dp)
+    val PredictiveTabBackShape = RoundedCornerShape(20.dp)
+
+    const val EFFECT_FAST_MS: Int = 140
+    const val EFFECT_STANDARD_MS: Int = 180
+    const val EFFECT_EXIT_MS: Int = 150
+
+    fun spatialSpringFloat(): SpringSpec<Float> =
+        spring(dampingRatio = 0.90f, stiffness = 460f)
+
+    fun spatialSpringIntOffset(): SpringSpec<IntOffset> =
+        spring(dampingRatio = 0.90f, stiffness = 460f)
+
+    fun snappySpringFloat(): SpringSpec<Float> =
+        spring(dampingRatio = 0.85f, stiffness = 560f)
+
+    fun microSpringFloat(): SpringSpec<Float> =
+        spring(dampingRatio = 0.76f, stiffness = 620f)
+
+    /** Smooth spring-back when the user cancels a predictive-back swipe. */
+    fun predictiveCancelSpring(): SpringSpec<Float> =
+        spring(dampingRatio = 0.88f, stiffness = 520f)
+
+    /** Smooth exit continuation when the user commits a predictive-back swipe. */
+    fun predictiveCommitSpring(): SpringSpec<Float> =
+        spring(dampingRatio = 0.95f, stiffness = 480f)
+
+    fun <T> effectFast(): TweenSpec<T> =
+        tween(durationMillis = EFFECT_FAST_MS, easing = StandardEasing)
+
+    fun <T> effectStandard(): TweenSpec<T> =
+        tween(durationMillis = EFFECT_STANDARD_MS, easing = StandardEasing)
+
+    fun <T> effectExit(): TweenSpec<T> =
+        tween(durationMillis = EFFECT_EXIT_MS, easing = StandardEasing)
+
+    /** Decelerated predictive-back response curve (matches Android 15/16 system motion). */
+    fun predictiveBackEase(progress: Float): Float {
+        val p = progress.coerceIn(0f, 1f)
+        return 1f - (1f - p) * (1f - p)
+    }
+
+    /** Routes that behave like modal overlays (lift vertically with subtle scale). */
+    fun isModalRoute(route: AppRoute?): Boolean = when (route) {
+        is AppRoute.NewSession,
+        is AppRoute.NewSubSession,
+        is AppRoute.NewRoutine,
+        is AppRoute.Search,
+        is AppRoute.AddComputer,
+        is AppRoute.Pairing,
+        is AppRoute.PhoneReport -> true
+        else -> false
+    }
+}
+
+/**
+ * Tactile spring press-scale feedback built with [Modifier.Node] + [LayoutModifierNode].
+ *
+ * Keeps a persistent [Animatable] on the node and applies scaling in `placeWithLayer` (Draw phase),
+ * achieving zero recomposition and zero subcomposition overhead on every touch/release.
+ */
+fun Modifier.kettuPressScale(
+    interactionSource: InteractionSource,
+    enabled: Boolean = true,
+    pressedScale: Float = 0.96f,
+): Modifier = this then PressScaleElement(
+    interactionSource = interactionSource,
+    enabled = enabled,
+    pressedScale = pressedScale,
+)
+
+private data class PressScaleElement(
+    val interactionSource: InteractionSource,
+    val enabled: Boolean,
+    val pressedScale: Float,
+) : ModifierNodeElement<PressScaleNode>() {
+    override fun create(): PressScaleNode = PressScaleNode(
+        interactionSource = interactionSource,
+        enabled = enabled,
+        pressedScale = pressedScale,
+    )
+
+    override fun update(node: PressScaleNode) {
+        node.update(interactionSource, enabled, pressedScale)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "kettuPressScale"
+        properties["enabled"] = enabled
+        properties["pressedScale"] = pressedScale
+    }
+}
+
+private class PressScaleNode(
+    private var interactionSource: InteractionSource,
+    private var enabled: Boolean,
+    private var pressedScale: Float,
+) : Modifier.Node(), LayoutModifierNode {
+    private val scaleAnim = Animatable(1f)
+    private var collectJob: Job? = null
+    private var animJob: Job? = null
+
+    override fun onAttach() {
+        restartCollection()
+    }
+
+    override fun onDetach() {
+        collectJob?.cancel()
+        collectJob = null
+        animJob?.cancel()
+        animJob = null
+    }
+
+    fun update(
+        interactionSource: InteractionSource,
+        enabled: Boolean,
+        pressedScale: Float,
+    ) {
+        val sourceChanged = this.interactionSource != interactionSource
+        val enabledChanged = this.enabled != enabled
+        this.interactionSource = interactionSource
+        this.enabled = enabled
+        this.pressedScale = pressedScale
+        if (sourceChanged || enabledChanged) {
+            restartCollection()
+        }
+    }
+
+    private fun restartCollection() {
+        collectJob?.cancel()
+        collectJob = null
+        if (!isAttached) return
+        if (!enabled) {
+            animateScaleTo(1f)
+            return
+        }
+        val source = interactionSource
+        collectJob = coroutineScope.launch {
+            var pressCount = 0
+            source.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        pressCount += 1
+                        animateScaleTo(pressedScale)
+                    }
+                    is PressInteraction.Release,
+                    is PressInteraction.Cancel -> {
+                        pressCount = (pressCount - 1).coerceAtLeast(0)
+                        if (pressCount == 0) {
+                            animateScaleTo(1f)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun animateScaleTo(target: Float) {
+        if (!isAttached) return
+        animJob?.cancel()
+        animJob = coroutineScope.launch {
+            scaleAnim.animateTo(target, KettuMotion.microSpringFloat())
+        }
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            placeable.placeWithLayer(0, 0) {
+                val s = scaleAnim.value
+                scaleX = s
+                scaleY = s
+            }
+        }
+    }
+}

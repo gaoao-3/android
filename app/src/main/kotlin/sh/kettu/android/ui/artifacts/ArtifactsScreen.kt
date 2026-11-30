@@ -1797,16 +1797,16 @@ internal fun ArtifactCardPreviewPanel(
     val lineColor = if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.09f)
     val strongColor = if (colors.isDark) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.17f)
 
-    val shimmerPhase = if (shimmering) {
+    val shimmerPhaseState = if (shimmering) {
         val transition = rememberInfiniteTransition(label = "artifactShimmer")
         transition.animateFloat(
             initialValue = -0.5f,
             targetValue = 1.5f,
             animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart),
             label = "artifactShimmerX",
-        ).value
+        )
     } else {
-        -1f
+        null
     }
 
     Box(
@@ -1980,10 +1980,10 @@ internal fun ArtifactCardPreviewPanel(
             }
         }
 
-        // 加载态同步斜向扫光带
-        if (shimmering) {
+        // 加载态同步斜向扫光带（Draw 阶段读取相位，零重组）
+        if (shimmering && shimmerPhaseState != null) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val cx = size.width * shimmerPhase
+                val cx = size.width * shimmerPhaseState.value
                 val band = size.width * 0.45f
                 val light = Color.White.copy(alpha = if (colors.isDark) 0.12f else 0.72f)
                 drawRect(

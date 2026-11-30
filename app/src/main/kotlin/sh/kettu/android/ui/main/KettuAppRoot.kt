@@ -7,6 +7,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -28,6 +31,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -65,7 +69,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -89,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import sh.kettu.android.app.AppModel
@@ -115,8 +122,14 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuMotion
 import sh.kettu.android.ui.common.KettuToastBar
+import sh.kettu.android.ui.common.LocalMotionBoost
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
+import sh.kettu.android.ui.common.kettuPressScale
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
 import sh.kettu.android.ui.home.HomeScreen
 import sh.kettu.kit.remote.RelayRegionService
 import sh.kettu.android.ui.newsession.NewSessionScreen
@@ -221,48 +234,96 @@ fun KettuAppRoot(
         }
     }
 
-    // Android 14+ Predictive Back state (read strictly in Draw phase via lambdas for 120fps zero-recomp swipes).
-    var backProgress by remember { mutableFloatStateOf(0f) }
+    // Android 14+ Predictive Back state (Animatable, read strictly in Draw phase for zero-recomp swipes).
+    // Uses continuous Animatable handoff so cancelling springs back smoothly and committing continues
+    // seamlessly from the exact release scale/offset without snapping back to 100%.
+    val motionScope = rememberCoroutineScope()
+    val motionBoost = LocalMotionBoost.current
+    val backProgress = remember { Animatable(0f) }
+    val backTouchYDelta = remember { Animatable(0f) }
     var backSwipeEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
     var backTouchYStart by remember { mutableFloatStateOf(-1f) }
-    var backTouchYDelta by remember { mutableFloatStateOf(0f) }
-    var menuBackProgress by remember { mutableFloatStateOf(0f) }
-    var rootTabBackProgress by remember { mutableFloatStateOf(0f) }
+    val predictiveExitAnim = remember { Animatable(0f) }
+    var predictiveExitActive by remember { mutableStateOf(false) }
+    var predictiveExitStartProgress by remember { mutableFloatStateOf(0f) }
+    var predictiveExitEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    var predictiveExitYDelta by remember { mutableFloatStateOf(0f) }
+    val menuBackProgress = remember { Animatable(0f) }
+    val rootTabBackProgress = remember { Animatable(0f) }
+
+    LaunchedEffect(ui.section, currentStack.size, ui.computerMenuOpen) {
+        motionBoost()
+    }
+
+    LaunchedEffect(ui.computerMenuOpen) {
+        if (ui.computerMenuOpen) {
+            menuBackProgress.snapTo(0f)
+        }
+    }
 
     PredictiveBackHandler(
         enabled = ui.phase == AppPhase.Main && !ui.computerMenuOpen && currentStack.isNotEmpty(),
     ) { progressFlow ->
         backTouchYStart = -1f
-        backTouchYDelta = 0f
+        backTouchYDelta.snapTo(0f)
         try {
             progressFlow.collect { event ->
                 if (backTouchYStart < 0f) backTouchYStart = event.touchY
-                backProgress = event.progress.coerceIn(0f, 1f)
+                backProgress.snapTo(event.progress.coerceIn(0f, 1f))
                 backSwipeEdge = event.swipeEdge
-                backTouchYDelta = event.touchY - backTouchYStart
+                backTouchYDelta.snapTo(event.touchY - backTouchYStart)
+                motionBoost()
             }
-            backProgress = 0f
-            backTouchYDelta = 0f
-            popRoute()
+            val releaseProgress = backProgress.value
+            val releaseEdge = backSwipeEdge
+            val releaseYDelta = backTouchYDelta.value
+            motionBoost()
+            if (releaseProgress > 0.01f) {
+                predictiveExitStartProgress = releaseProgress
+                predictiveExitEdge = releaseEdge
+                predictiveExitYDelta = releaseYDelta
+                predictiveExitActive = true
+                predictiveExitAnim.snapTo(releaseProgress)
+                backProgress.snapTo(0f)
+                backTouchYDelta.snapTo(0f)
+                popRoute()
+                motionScope.launch {
+                    try {
+                        predictiveExitAnim.animateTo(1f, KettuMotion.predictiveCommitSpring())
+                    } finally {
+                        predictiveExitActive = false
+                    }
+                }
+            } else {
+                predictiveExitActive = false
+                backProgress.snapTo(0f)
+                backTouchYDelta.snapTo(0f)
+                popRoute()
+            }
         } catch (e: CancellationException) {
-            backProgress = 0f
-            backTouchYDelta = 0f
+            motionScope.launch {
+                launch { backProgress.animateTo(0f, KettuMotion.predictiveCancelSpring()) }
+                launch { backTouchYDelta.animateTo(0f, KettuMotion.predictiveCancelSpring()) }
+            }
             throw e
         }
     }
 
-    // Predictive Back for Computer Menu Overlay (smooth finger-following shrink & fade).
+    // Predictive Back for Computer Menu Overlay (smooth finger-following shrink & spring-back on cancel).
     PredictiveBackHandler(
         enabled = ui.phase == AppPhase.Main && ui.computerMenuOpen,
     ) { progressFlow ->
         try {
             progressFlow.collect { event ->
-                menuBackProgress = event.progress.coerceIn(0f, 1f)
+                menuBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+                motionBoost()
             }
-            menuBackProgress = 0f
+            motionBoost()
             app.setComputerMenuOpen(false)
         } catch (e: CancellationException) {
-            menuBackProgress = 0f
+            motionScope.launch {
+                menuBackProgress.animateTo(0f, KettuMotion.predictiveCancelSpring())
+            }
             throw e
         }
     }
@@ -273,12 +334,16 @@ fun KettuAppRoot(
     ) { progressFlow ->
         try {
             progressFlow.collect { event ->
-                rootTabBackProgress = event.progress.coerceIn(0f, 1f)
+                rootTabBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+                motionBoost()
             }
-            rootTabBackProgress = 0f
+            motionBoost()
+            rootTabBackProgress.snapTo(0f)
             app.setSection(AppSection.Sessions)
         } catch (e: CancellationException) {
-            rootTabBackProgress = 0f
+            motionScope.launch {
+                rootTabBackProgress.animateTo(0f, KettuMotion.predictiveCancelSpring())
+            }
             throw e
         }
     }
@@ -338,10 +403,15 @@ fun KettuAppRoot(
                         totalBotWaiting = totalBotWaiting,
                         overviewAttention = overviewAttention,
                         routeStack = currentStack,
-                        backProgressProvider = { backProgress },
+                        backProgressProvider = { backProgress.value },
                         backSwipeEdgeProvider = { backSwipeEdge },
-                        backTouchYDeltaProvider = { backTouchYDelta },
-                        rootTabBackProgressProvider = { rootTabBackProgress },
+                        backTouchYDeltaProvider = { backTouchYDelta.value },
+                        predictiveExitActive = predictiveExitActive,
+                        predictiveExitProgressProvider = { predictiveExitAnim.value },
+                        predictiveExitStartProgressProvider = { predictiveExitStartProgress },
+                        predictiveExitEdgeProvider = { predictiveExitEdge },
+                        predictiveExitYDeltaProvider = { predictiveExitYDelta },
+                        rootTabBackProgressProvider = { rootTabBackProgress.value },
                         onSelectSection = ::selectSection,
                         onOpenComputerMenu = { app.setComputerMenuOpen(true) },
                         onNavigate = ::pushRoute,
@@ -354,15 +424,15 @@ fun KettuAppRoot(
         // 电脑切换弹窗遮罩（实色 ComputerMenuCard + 弹簧缩放与预测性返回跟手收起）
         AnimatedVisibility(
             visible = ui.phase == AppPhase.Main && ui.computerMenuOpen,
-            enter = fadeIn(tween(170)),
-            exit = fadeOut(tween(150)),
+            enter = fadeIn(KettuMotion.effectStandard()),
+            exit = fadeOut(KettuMotion.effectExit()),
         ) {
             ComputerMenuOverlay(
                 hostPairs = hostPairs,
                 selectedHostId = ui.hostFilter,
                 regionSnapshot = regionSnapshot,
                 relayMain = app.regions.main,
-                backProgressProvider = { menuBackProgress },
+                backProgressProvider = { menuBackProgress.value },
                 onSelectHost = { app.setHostFilter(it) },
                 onManageComputers = {
                     app.setComputerMenuOpen(false)
@@ -387,8 +457,12 @@ fun KettuAppRoot(
         ) {
             AnimatedVisibility(
                 visible = ui.toast != null,
-                enter = slideInVertically { -it } + fadeIn(),
-                exit = slideOutVertically { -it } + fadeOut(),
+                enter = slideInVertically(KettuMotion.spatialSpringIntOffset()) { -it } +
+                    scaleIn(KettuMotion.snappySpringFloat(), initialScale = 0.94f) +
+                    fadeIn(KettuMotion.effectFast()),
+                exit = slideOutVertically(tween(180, easing = KettuMotion.StandardEasing)) { -it } +
+                    scaleOut(tween(160, easing = KettuMotion.StandardEasing), targetScale = 0.95f) +
+                    fadeOut(KettuMotion.effectExit()),
             ) {
                 ui.toast?.let { toast ->
                     KettuToastBar(
@@ -411,8 +485,11 @@ fun KettuAppRoot(
         ) {
             AnimatedVisibility(
                 visible = ui.phase == AppPhase.Main && activeRoute == null && crashNotice,
-                enter = slideInVertically { it } + fadeIn(),
-                exit = slideOutVertically { it } + fadeOut(),
+                enter = slideInVertically(KettuMotion.spatialSpringIntOffset()) { it } +
+                    scaleIn(KettuMotion.snappySpringFloat(), initialScale = 0.96f) +
+                    fadeIn(KettuMotion.effectFast()),
+                exit = slideOutVertically(tween(180, easing = KettuMotion.StandardEasing)) { it } +
+                    fadeOut(KettuMotion.effectExit()),
             ) {
                 CrashReportBanner(
                     onSend = { pushRoute(AppRoute.PhoneReport(includeCrash = true)) },
@@ -477,6 +554,11 @@ private fun PhoneMainShell(
     backProgressProvider: () -> Float,
     backSwipeEdgeProvider: () -> Int,
     backTouchYDeltaProvider: () -> Float,
+    predictiveExitActive: Boolean,
+    predictiveExitProgressProvider: () -> Float,
+    predictiveExitStartProgressProvider: () -> Float,
+    predictiveExitEdgeProvider: () -> Int,
+    predictiveExitYDeltaProvider: () -> Float,
     rootTabBackProgressProvider: () -> Float,
     onSelectSection: (AppSection) -> Unit,
     onOpenComputerMenu: () -> Unit,
@@ -502,9 +584,20 @@ private fun PhoneMainShell(
                 .fillMaxSize()
                 .then(if (hasActiveRoute) Modifier.clearAndSetSemantics {} else Modifier)
                 .graphicsLayer {
-                    if (hasActiveRoute && previousRoute == null) {
+                    if (hasActiveRoute && previousRoute != null) {
+                        // Fully occluded by opaque Layer 1 (previousRoute): skip drawing root tabs.
+                        alpha = 0f
+                    } else if (hasActiveRoute && previousRoute == null) {
                         val p = backProgressProvider().coerceIn(0f, 1f)
-                        val eased = 1f - (1f - p) * (1f - p)
+                        val eased = KettuMotion.predictiveBackEase(p)
+                        val underScale = 0.96f + 0.04f * eased
+                        scaleX = underScale
+                        scaleY = underScale
+                        translationX = -20.dp.toPx() * (1f - eased)
+                        alpha = 0.86f + 0.14f * eased
+                    } else if (!hasActiveRoute && predictiveExitActive) {
+                        val p = predictiveExitProgressProvider().coerceIn(0f, 1f)
+                        val eased = KettuMotion.predictiveBackEase(p)
                         val underScale = 0.96f + 0.04f * eased
                         scaleX = underScale
                         scaleY = underScale
@@ -513,11 +606,12 @@ private fun PhoneMainShell(
                     } else if (!hasActiveRoute) {
                         val tabP = rootTabBackProgressProvider().coerceIn(0f, 1f)
                         if (tabP > 0.001f) {
-                            val s = 1f - tabP * 0.045f
+                            val eased = KettuMotion.predictiveBackEase(tabP)
+                            val s = 1f - eased * 0.045f
                             scaleX = s
                             scaleY = s
-                            translationX = tabP * 18.dp.toPx()
-                            shape = RoundedCornerShape((tabP * 20f).dp)
+                            translationX = eased * 18.dp.toPx()
+                            shape = KettuMotion.PredictiveTabBackShape
                             clip = true
                         }
                     }
@@ -541,11 +635,12 @@ private fun PhoneMainShell(
                         transitionSpec = {
                             val forward = targetState.ordinal >= initialState.ordinal
                             val drift = if (forward) 1 else -1
-                            (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
-                                slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { drift * (it / 16) })
+                            (fadeIn(KettuMotion.effectStandard()) +
+                                scaleIn(KettuMotion.spatialSpringFloat(), initialScale = 0.985f) +
+                                slideInHorizontally(KettuMotion.spatialSpringIntOffset()) { drift * (it / 18) })
                                 .togetherWith(
-                                    fadeOut(tween(130, easing = FastOutSlowInEasing)) +
-                                        slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { -drift * (it / 20) },
+                                    fadeOut(KettuMotion.effectFast()) +
+                                        slideOutHorizontally(tween(180, easing = KettuMotion.StandardEasing)) { -drift * (it / 22) },
                                 )
                         },
                         label = "primary_tab_switch",
@@ -583,7 +678,7 @@ private fun PhoneMainShell(
                     .background(colors.desk)
                     .graphicsLayer {
                         val p = backProgressProvider().coerceIn(0f, 1f)
-                        val eased = 1f - (1f - p) * (1f - p)
+                        val eased = KettuMotion.predictiveBackEase(p)
                         val underScale = 0.96f + 0.04f * eased
                         scaleX = underScale
                         scaleY = underScale
@@ -603,19 +698,29 @@ private fun PhoneMainShell(
 
         // Scrim between background layer and foreground route card during transitions & predictive back.
         // Consumes pointer events without adding an unlabeled CLICKABLE node to the accessibility tree.
-        if (hasActiveRoute) {
+        if (hasActiveRoute || predictiveExitActive) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                awaitPointerEvent().changes.forEach { it.consume() }
+                    .then(
+                        if (hasActiveRoute) {
+                            Modifier.pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        awaitPointerEvent().changes.forEach { it.consume() }
+                                    }
+                                }
                             }
-                        }
-                    }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .drawBehind {
-                        val p = backProgressProvider().coerceIn(0f, 1f)
+                        val p = if (hasActiveRoute) {
+                            backProgressProvider().coerceIn(0f, 1f)
+                        } else {
+                            predictiveExitProgressProvider().coerceIn(0f, 1f)
+                        }
                         val scrimAlpha = (0.20f * (1f - p)).coerceIn(0f, 0.25f)
                         if (scrimAlpha > 0.001f) {
                             drawRect(Color.Black.copy(alpha = scrimAlpha))
@@ -624,56 +729,107 @@ private fun PhoneMainShell(
             )
         }
 
-        // Layer 2: Active pushed route with crisp spring Push / Pop transitions and Draw-phase Predictive Back.
+        // Layer 2: Active pushed route with modal vs hierarchical spring transitions and
+        // seamless Draw-phase Predictive Back (zero snap-back on release).
         AnimatedContent(
             targetState = routeStack,
             contentKey = { stack -> stack.size to stack.lastOrNull() },
             transitionSpec = {
                 val pushing = targetState.size > initialState.size
-                if (pushing) {
-                    (slideInHorizontally(
-                        animationSpec = spring(dampingRatio = 0.92f, stiffness = 500f),
-                        initialOffsetX = { fullWidth -> (fullWidth * 0.28f).toInt() },
-                    ) + fadeIn(tween(180, easing = FastOutSlowInEasing)))
-                        .togetherWith(
-                            slideOutHorizontally(
-                                animationSpec = tween(220, easing = FastOutSlowInEasing),
-                                targetOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt() },
-                            ) + fadeOut(tween(150)),
+                val targetRoute = targetState.lastOrNull()
+                val initialRoute = initialState.lastOrNull()
+                val transform = when {
+                    !pushing && predictiveExitActive -> {
+                        EnterTransition.None.togetherWith(
+                            fadeOut(tween(185, easing = KettuMotion.StandardEasing)),
                         )
-                } else {
-                    (slideInHorizontally(
-                        animationSpec = tween(220, easing = FastOutSlowInEasing),
-                        initialOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt() },
-                    ) + fadeIn(tween(160)))
-                        .togetherWith(
-                            slideOutHorizontally(
-                                animationSpec = tween(210, easing = FastOutSlowInEasing),
-                                targetOffsetX = { fullWidth -> (fullWidth * 0.26f).toInt() },
-                            ) + fadeOut(tween(160)),
-                        )
+                    }
+                    pushing && KettuMotion.isModalRoute(targetRoute) -> {
+                        (slideInVertically(
+                            animationSpec = KettuMotion.spatialSpringIntOffset(),
+                            initialOffsetY = { fullHeight -> (fullHeight * 0.14f).toInt() },
+                        ) + scaleIn(
+                            animationSpec = KettuMotion.spatialSpringFloat(),
+                            initialScale = 0.96f,
+                        ) + fadeIn(KettuMotion.effectStandard()))
+                            .togetherWith(fadeOut(KettuMotion.effectExit()))
+                    }
+                    pushing -> {
+                        (slideInHorizontally(
+                            animationSpec = KettuMotion.spatialSpringIntOffset(),
+                            initialOffsetX = { fullWidth -> (fullWidth * 0.26f).toInt() },
+                        ) + fadeIn(KettuMotion.effectStandard()))
+                            .togetherWith(
+                                slideOutHorizontally(
+                                    animationSpec = tween(210, easing = KettuMotion.StandardEasing),
+                                    targetOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt() },
+                                ) + fadeOut(KettuMotion.effectFast()),
+                            )
+                    }
+                    KettuMotion.isModalRoute(initialRoute) -> {
+                        fadeIn(KettuMotion.effectFast())
+                            .togetherWith(
+                                slideOutVertically(
+                                    animationSpec = tween(200, easing = KettuMotion.StandardEasing),
+                                    targetOffsetY = { fullHeight -> (fullHeight * 0.14f).toInt() },
+                                ) + scaleOut(
+                                    animationSpec = tween(190, easing = KettuMotion.StandardEasing),
+                                    targetScale = 0.96f,
+                                ) + fadeOut(KettuMotion.effectExit()),
+                            )
+                    }
+                    else -> {
+                        (slideInHorizontally(
+                            animationSpec = tween(210, easing = KettuMotion.StandardEasing),
+                            initialOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt() },
+                        ) + fadeIn(KettuMotion.effectFast()))
+                            .togetherWith(
+                                slideOutHorizontally(
+                                    animationSpec = tween(210, easing = KettuMotion.StandardEasing),
+                                    targetOffsetX = { fullWidth -> (fullWidth * 0.26f).toInt() },
+                                ) + fadeOut(KettuMotion.effectExit()),
+                            )
+                    }
+                }
+                transform.apply {
+                    // Keep higher stack depth above lower stack depth during both Push and Pop.
+                    targetContentZIndex = targetState.size.toFloat()
                 }
             },
             label = "route_stack_transition",
         ) { targetStack ->
             val targetRoute = targetStack.lastOrNull()
             if (targetRoute != null) {
+                val isCurrentTop = targetStack == routeStack
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            val p = backProgressProvider().coerceIn(0f, 1f)
-                            if (p > 0.001f) {
-                                // Decelerated predictive-back curve matching Android 15/16 Material motion.
-                                val eased = 1f - (1f - p) * (1f - p)
-                                val scale = 1f - eased * 0.11f
-                                val edgeSign = if (backSwipeEdgeProvider() == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                            if (isCurrentTop) {
+                                val p = backProgressProvider().coerceIn(0f, 1f)
+                                if (p > 0.001f) {
+                                    val eased = KettuMotion.predictiveBackEase(p)
+                                    val scale = 1f - eased * 0.11f
+                                    val edgeSign = if (backSwipeEdgeProvider() == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationX = edgeSign * eased * 34.dp.toPx()
+                                    translationY = (backTouchYDeltaProvider() * 0.06f).coerceIn(-28.dp.toPx(), 28.dp.toPx())
+                                    shape = KettuMotion.PredictiveBackCardShape
+                                    clip = true
+                                }
+                            } else if (predictiveExitActive) {
+                                val startP = predictiveExitStartProgressProvider().coerceIn(0f, 1f)
+                                val curP = predictiveExitProgressProvider().coerceIn(startP, 1f)
+                                val startEased = KettuMotion.predictiveBackEase(startP)
+                                val extra = ((curP - startP) / (1f - startP).coerceAtLeast(0.05f)).coerceIn(0f, 1f)
+                                val scale = (1f - startEased * 0.11f) - extra * 0.055f
+                                val edgeSign = if (predictiveExitEdgeProvider() == BackEventCompat.EDGE_RIGHT) -1f else 1f
                                 scaleX = scale
                                 scaleY = scale
-                                translationX = edgeSign * eased * 34.dp.toPx()
-                                translationY = (backTouchYDeltaProvider() * 0.06f).coerceIn(-28.dp.toPx(), 28.dp.toPx())
-                                shadowElevation = eased * 18.dp.toPx()
-                                shape = RoundedCornerShape((eased * 28f).dp)
+                                translationX = edgeSign * (startEased * 34.dp.toPx() + extra * 42.dp.toPx())
+                                translationY = (predictiveExitYDeltaProvider() * 0.06f).coerceIn(-28.dp.toPx(), 28.dp.toPx())
+                                shape = KettuMotion.PredictiveBackCardShape
                                 clip = true
                             }
                         }
@@ -723,14 +879,20 @@ private fun PhoneUnifiedTopBar(
         UserAvatarButton(profile = profile, onClick = onOpenYou)
 
         // 紧邻头像的电脑范围选择胶囊（1:1 复刻 iOS TabTopBar.ComputerScope：默认始终显示「所有电脑」）
+        val scopePillInteraction = remember { MutableInteractionSource() }
         Row(
             modifier = Modifier
+                .kettuPressScale(scopePillInteraction, pressedScale = 0.96f)
                 .height(38.dp)
                 .shadow(elevation = 3.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.08f))
                 .clip(CircleShape)
                 .background(colors.card.copy(alpha = 0.94f))
                 .border(0.5.dp, colors.line, CircleShape)
-                .clickable(onClick = onOpenComputerMenu)
+                .clickable(
+                    interactionSource = scopePillInteraction,
+                    indication = LocalIndication.current,
+                    onClick = onOpenComputerMenu,
+                )
                 .padding(start = 10.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -761,10 +923,18 @@ private fun PhoneUnifiedTopBar(
                     modifier = Modifier.widthIn(max = 140.dp),
                 )
             }
+            val chevronRotation = animateFloatAsState(
+                targetValue = if (computerMenuOpen) 180f else 0f,
+                animationSpec = KettuMotion.microSpringFloat(),
+                label = "computer_menu_chevron",
+            )
             KettuIconView(
-                icon = if (computerMenuOpen) KettuIcon.ChevronUp else KettuIcon.ChevronDown,
+                icon = KettuIcon.ChevronDown,
                 size = 13.dp,
                 tint = colors.ink3,
+                modifier = Modifier.graphicsLayer {
+                    rotationZ = chevronRotation.value
+                },
             )
         }
 
@@ -776,15 +946,21 @@ private fun PhoneUnifiedTopBar(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             val overviewLabel = KettuStrings.t("Overview")
+            val overviewInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(48.dp)
+                    .kettuPressScale(overviewInteraction, pressedScale = 0.92f)
                     .semantics {
                         contentDescription = overviewLabel
                         role = Role.Button
                     }
                     .clip(CircleShape)
-                    .clickable(onClick = onOpenOverview),
+                    .clickable(
+                        interactionSource = overviewInteraction,
+                        indication = LocalIndication.current,
+                        onClick = onOpenOverview,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -810,15 +986,21 @@ private fun PhoneUnifiedTopBar(
                 }
             }
             val searchLabel = KettuStrings.t("Search")
+            val searchInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(48.dp)
+                    .kettuPressScale(searchInteraction, pressedScale = 0.92f)
                     .semantics {
                         contentDescription = searchLabel
                         role = Role.Button
                     }
                     .clip(CircleShape)
-                    .clickable(onClick = onOpenSearch),
+                    .clickable(
+                        interactionSource = searchInteraction,
+                        indication = LocalIndication.current,
+                        onClick = onOpenSearch,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -844,15 +1026,21 @@ private fun UserAvatarButton(
 ) {
     val colors = Palette.colors
     val accountLabel = KettuStrings.t("Account")
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .size(48.dp)
+            .kettuPressScale(interaction, pressedScale = 0.92f)
             .semantics {
                 contentDescription = accountLabel
                 role = Role.Button
             }
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -934,12 +1122,16 @@ private fun PhoneFloatingBottomBar(
                     .padding(horizontal = 6.dp, vertical = 5.dp)
                     .drawBehind {
                         val slotW = size.width / tabs.size.toFloat()
-                        val left = animatedTabIndex.value.coerceIn(0f, (tabs.size - 1).toFloat()) * slotW
+                        val idx = animatedTabIndex.value.coerceIn(0f, (tabs.size - 1).toFloat())
+                        val travel = abs(idx - selectedTabIndex.toFloat()).coerceIn(0f, 1f)
+                        val stretch = slotW * 0.08f * sin(travel * PI).toFloat()
+                        val pillW = (slotW + stretch).coerceAtMost(size.width)
+                        val left = (idx * slotW - stretch * 0.5f).coerceIn(0f, (size.width - pillW).coerceAtLeast(0f))
                         val radius = size.height / 2f
                         drawRoundRect(
                             color = pillColor,
                             topLeft = Offset(left, 0f),
-                            size = Size(slotW, size.height),
+                            size = Size(pillW, size.height),
                             cornerRadius = CornerRadius(radius, radius),
                         )
                     },
@@ -948,22 +1140,32 @@ private fun PhoneFloatingBottomBar(
             ) {
                 tabs.forEach { (tabSection, label, icon) ->
                     val selected = section == tabSection
+                    val tabInteraction = remember(tabSection) { MutableInteractionSource() }
                     val iconScale = animateFloatAsState(
                         targetValue = if (selected) 1.07f else 1f,
-                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 620f),
+                        animationSpec = KettuMotion.microSpringFloat(),
                         label = "tab_icon_scale",
+                    )
+                    val contentColor by animateColorAsState(
+                        targetValue = if (selected) colors.ink else colors.ink3,
+                        animationSpec = KettuMotion.effectFast(),
+                        label = "tab_content_color",
                     )
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .kettuPressScale(tabInteraction, pressedScale = 0.94f)
                             .semantics {
                                 contentDescription = label
                                 role = Role.Tab
                                 this.selected = selected
                             }
                             .clip(CircleShape)
-                            .clickable {
+                            .clickable(
+                                interactionSource = tabInteraction,
+                                indication = LocalIndication.current,
+                            ) {
                                 if (!selected) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
@@ -984,7 +1186,7 @@ private fun PhoneFloatingBottomBar(
                                 KettuIconView(
                                     icon = icon,
                                     size = if (showLabels) 19.dp else 21.dp,
-                                    tint = if (selected) colors.ink else colors.ink3,
+                                    tint = contentColor,
                                 )
                                 val showBadgeDot = when (tabSection) {
                                     AppSection.Sessions -> waitingBadge > 0
@@ -1007,7 +1209,7 @@ private fun PhoneFloatingBottomBar(
                                     style = KettuType.tag.copy(
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                     ),
-                                    color = if (selected) colors.ink else colors.ink3,
+                                    color = contentColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1020,9 +1222,11 @@ private fun PhoneFloatingBottomBar(
 
         // 右侧独立圆形新建会话 `+` 按钮：与左侧 Tab 胶囊保持完全一致的浅/深色半透玻璃材质
         val newSessionLabel = KettuStrings.t("New session")
+        val newSessionInteraction = remember { MutableInteractionSource() }
         Surface(
             modifier = Modifier
                 .size(dockHeight)
+                .kettuPressScale(newSessionInteraction, pressedScale = 0.91f)
                 .semantics {
                     contentDescription = newSessionLabel
                     role = Role.Button
@@ -1030,7 +1234,11 @@ private fun PhoneFloatingBottomBar(
                 .shadow(elevation = 10.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.12f))
                 .border(0.5.dp, colors.line, CircleShape)
                 .clip(CircleShape)
-                .clickable(onClick = onNewSession),
+                .clickable(
+                    interactionSource = newSessionInteraction,
+                    indication = LocalIndication.current,
+                    onClick = onNewSession,
+                ),
             shape = CircleShape,
             color = colors.card.copy(alpha = 0.94f),
         ) {
