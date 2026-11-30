@@ -1,7 +1,9 @@
 package sh.kettu.android.ui.glass
 
 import android.os.Build
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.unit.dp
 
 /**
  * User-selectable surface material style for floating Kettu chrome (dock, pills, popovers, toasts).
@@ -83,3 +85,10 @@ val LocalSurfaceMaterial = staticCompositionLocalOf { SurfaceMaterial.defaultFor
 
 /** Effective surface material after applying Android API level & Battery Saver fallbacks. */
 val LocalEffectiveSurfaceMaterial = staticCompositionLocalOf { SurfaceMaterial.defaultFor() }
+
+/**
+ * Height of the floating [PhoneUnifiedTopBar] overlaid above full-bleed primary tabs in glass modes.
+ * Primary tab screens add this to their top scroll inset (or blurred header offset) so content
+ * starts cleanly below the floating pills and scrolls smoothly underneath them.
+ */
+val LocalMainTopBarHeight = compositionLocalOf { 0.dp }

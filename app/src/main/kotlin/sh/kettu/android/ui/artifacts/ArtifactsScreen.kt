@@ -42,6 +42,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,10 +59,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
@@ -94,6 +103,7 @@ import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
+import sh.kettu.android.ui.glass.LocalMainTopBarHeight
 import sh.kettu.kit.client.artifactComments
 import sh.kettu.kit.client.artifacts
 import sh.kettu.kit.client.deleteArtifact
@@ -109,9 +119,11 @@ import sh.kettu.kit.model.ArtifactSummary
 import sh.kettu.kit.model.Artifacts
 import sh.kettu.kit.model.ShareAccess
 import sh.kettu.kit.model.SharingStatus
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 // ============================================================================
@@ -198,52 +210,47 @@ internal fun artifactHostAgentName(host: HostModel, agentId: String?): String {
         ?: agentId.substringBefore("~").replaceFirstChar { it.uppercase() }
 }
 
+private val FMT_HH_MM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+private val FMT_ZH_MD: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日", Locale.SIMPLIFIED_CHINESE)
+private val FMT_EN_MD: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+private val FMT_ZH_YMD: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy/M/d", Locale.SIMPLIFIED_CHINESE)
+private val FMT_EN_YMD: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+private val FMT_ZH_M: DateTimeFormatter = DateTimeFormatter.ofPattern("M月", Locale.SIMPLIFIED_CHINESE)
+private val FMT_EN_M: DateTimeFormatter = DateTimeFormatter.ofPattern("MMMM", Locale.US)
+private val FMT_ZH_YM: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy年M月", Locale.SIMPLIFIED_CHINESE)
+private val FMT_EN_YM: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM yyyy", Locale.US)
+
 /** 紧凑格式化 Artifact 更新时间（当天显示 HH:mm，昨天显示 Yesterday，今年显示月日，跨年含年份）。 */
 internal fun formatArtifactShortTime(epochMs: Double): String {
     if (epochMs <= 0.0) return ""
-    val now = Calendar.getInstance()
-    val target = Calendar.getInstance().apply { timeInMillis = epochMs.toLong() }
-    val locale = if (KettuStrings.isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US
-    val sameYear = now.get(Calendar.YEAR) == target.get(Calendar.YEAR)
-    val sameDay = sameYear && now.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR)
-    if (sameDay) {
-        return SimpleDateFormat("HH:mm", locale).format(Date(epochMs.toLong()))
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+    val zoned = Instant.ofEpochMilli(epochMs.toLong()).atZone(zone)
+    val date = zoned.toLocalDate()
+    val isZh = KettuStrings.isChinese()
+    return when {
+        date == today -> FMT_HH_MM.format(zoned)
+        date == today.minusDays(1) -> KettuStrings.t("Yesterday")
+        date.year == today.year -> (if (isZh) FMT_ZH_MD else FMT_EN_MD).format(date)
+        else -> (if (isZh) FMT_ZH_YMD else FMT_EN_YMD).format(date)
     }
-    val yesterday = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
-    if (yesterday.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
-        yesterday.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR)
-    ) {
-        return KettuStrings.t("Yesterday")
-    }
-    val pattern = if (sameYear) {
-        if (KettuStrings.isChinese()) "M月d日" else "MMM d"
-    } else {
-        if (KettuStrings.isChinese()) "yyyy/M/d" else "MMM d, yyyy"
-    }
-    return SimpleDateFormat(pattern, locale).format(Date(epochMs.toLong()))
 }
 
 /** 按日期分组时的自然日标题。 */
 private fun formatArtifactDateGroup(epochMs: Double): String {
     if (epochMs <= 0.0) return KettuStrings.t("Earlier")
-    val now = Calendar.getInstance()
-    val target = Calendar.getInstance().apply { timeInMillis = epochMs.toLong() }
-    val sameYear = now.get(Calendar.YEAR) == target.get(Calendar.YEAR)
-    val dayDiff = now.get(Calendar.DAY_OF_YEAR) - target.get(Calendar.DAY_OF_YEAR)
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+    val date = Instant.ofEpochMilli(epochMs.toLong()).atZone(zone).toLocalDate()
+    val dayDiff = ChronoUnit.DAYS.between(date, today)
+    val isZh = KettuStrings.isChinese()
     return when {
-        sameYear && dayDiff == 0 -> KettuStrings.t("Today")
-        sameYear && dayDiff == 1 -> KettuStrings.t("Yesterday")
-        sameYear && dayDiff in 2..6 -> KettuStrings.t("This week")
-        sameYear && now.get(Calendar.MONTH) == target.get(Calendar.MONTH) -> KettuStrings.t("This month")
-        else -> {
-            val locale = if (KettuStrings.isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US
-            val pattern = if (sameYear) {
-                if (KettuStrings.isChinese()) "M月" else "MMMM"
-            } else {
-                if (KettuStrings.isChinese()) "yyyy年M月" else "MMM yyyy"
-            }
-            SimpleDateFormat(pattern, locale).format(Date(epochMs.toLong()))
-        }
+        dayDiff == 0L -> KettuStrings.t("Today")
+        dayDiff == 1L -> KettuStrings.t("Yesterday")
+        dayDiff in 2L..6L -> KettuStrings.t("This week")
+        date.year == today.year && date.month == today.month -> KettuStrings.t("This month")
+        date.year == today.year -> (if (isZh) FMT_ZH_M else FMT_EN_M).format(date)
+        else -> (if (isZh) FMT_ZH_YM else FMT_EN_YM).format(date)
     }
 }
 
@@ -291,6 +298,12 @@ private data class HostArtifactsBucket(
     val error: String? = null,
 )
 
+/**
+ * In-memory gallery cache retained across bottom-dock tab switches so returning to the Artifacts
+ * tab renders cached cards immediately on frame 0 without flashing a skeleton grid mid-transition.
+ */
+private val ArtifactsTabBucketCache = mutableStateMapOf<String, HostArtifactsBucket>()
+
 // ============================================================================
 // 1. ArtifactsTabScreen：全主机 Artifacts 画廊主 Tab
 // ============================================================================
@@ -323,7 +336,8 @@ fun ArtifactsTabScreen(
     val offlineHosts = hostStates.filter { it.second.linkVisual != sh.kettu.android.ui.common.HostLinkVisual.Online }.map { it.first }
     val onlineKey = onlineHosts.joinToString(",") { it.id }
 
-    val buckets = remember { mutableStateMapOf<String, HostArtifactsBucket>() }
+    val buckets = ArtifactsTabBucketCache
+    val haptic = LocalHapticFeedback.current
     var refreshing by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
 
@@ -354,8 +368,9 @@ fun ArtifactsTabScreen(
                 }
                 Triple(liveDeferred.await(), deletedDeferred.await(), sharingDeferred.await())
             }
-            val prevCounts = buckets[host.id]?.commentCounts.orEmpty()
-            buckets[host.id] = HostArtifactsBucket(
+            val prev = buckets[host.id]
+            val prevCounts = prev?.commentCounts.orEmpty()
+            val nextBucket = HostArtifactsBucket(
                 live = liveList,
                 deleted = deletedList,
                 sharing = sharing,
@@ -363,25 +378,36 @@ fun ArtifactsTabScreen(
                 loaded = true,
                 error = null,
             )
-            // 后台并发轻量补充前 24 条活跃 Artifact 的未解决评论数角标，不阻塞画廊首屏呈现
-            scope.launch {
-                val counts = LinkedHashMap<String, Int>(prevCounts)
-                coroutineScope {
-                    liveList.take(24).map { summary ->
-                        async {
-                            val threads = runCatching { host.client.artifactComments(summary.id) }.getOrNull()
-                            if (threads != null) {
-                                summary.id to threads.count { !it.isResolved }
-                            } else {
-                                null
+            if (prev != nextBucket) {
+                buckets[host.id] = nextBucket
+            }
+            // Defer and throttle comment-count enrichment (4 concurrent RPCs at a time) so it never
+            // competes with the tab transition animation or floods the host channel with 24 RPCs at once.
+            if (liveList.isNotEmpty()) {
+                scope.launch {
+                    delay(260)
+                    val counts = LinkedHashMap<String, Int>(prevCounts)
+                    liveList.take(24).chunked(4).forEach { batch ->
+                        coroutineScope {
+                            batch.map { summary ->
+                                async {
+                                    val threads = runCatching { host.client.artifactComments(summary.id) }.getOrNull()
+                                    if (threads != null) {
+                                        summary.id to threads.count { !it.isResolved }
+                                    } else {
+                                        null
+                                    }
+                                }
+                            }.awaitAll().filterNotNull().forEach { (id, count) ->
+                                counts[id] = count
                             }
                         }
-                    }.awaitAll().filterNotNull().forEach { (id, count) ->
-                        counts[id] = count
                     }
-                }
-                buckets[host.id]?.let { cur ->
-                    buckets[host.id] = cur.copy(commentCounts = counts)
+                    buckets[host.id]?.let { cur ->
+                        if (cur.commentCounts != counts) {
+                            buckets[host.id] = cur.copy(commentCounts = counts)
+                        }
+                    }
                 }
             }
         } catch (e: Throwable) {
@@ -390,11 +416,15 @@ fun ArtifactsTabScreen(
         }
     }
 
-    // 并发加载所有在线主机列表，并订阅实时变更事件
+    // 并发加载所有在线主机列表，并订阅实时变更事件；非手动刷新时等切页过渡动画落定再触发网络与大面积重组
     LaunchedEffect(onlineKey, refreshTick) {
         if (onlineHosts.isEmpty()) {
             refreshing = false
             return@LaunchedEffect
+        }
+        if (!refreshing) {
+            // Let the 190ms bottom-dock tab glide finish at locked 120 Hz before mutating list content.
+            delay(220)
         }
         coroutineScope {
             onlineHosts.map { host -> async { loadHost(host) } }.awaitAll()
@@ -412,7 +442,9 @@ fun ArtifactsTabScreen(
                                 runCatching { KettuJson.decodeFromJsonElement(SharingStatus.serializer(), it) }.getOrNull()
                             }
                             if (parsed != null) {
-                                buckets[host.id]?.let { cur -> buckets[host.id] = cur.copy(sharing = parsed) }
+                                buckets[host.id]?.let { cur ->
+                                    if (cur.sharing != parsed) buckets[host.id] = cur.copy(sharing = parsed)
+                                }
                             }
                         } else {
                             when (val ev = ArtifactEvent.fromJson(raw.payload)) {
@@ -421,9 +453,12 @@ fun ArtifactsTabScreen(
                                     val threads = runCatching { host.client.artifactComments(ev.id) }.getOrNull()
                                     if (threads != null) {
                                         buckets[host.id]?.let { cur ->
-                                            val updated = cur.commentCounts.toMutableMap()
-                                            updated[ev.id] = threads.count { !it.isResolved }
-                                            buckets[host.id] = cur.copy(commentCounts = updated)
+                                            val nextCount = threads.count { !it.isResolved }
+                                            if (cur.commentCounts[ev.id] != nextCount) {
+                                                val updated = cur.commentCounts.toMutableMap()
+                                                updated[ev.id] = nextCount
+                                                buckets[host.id] = cur.copy(commentCounts = updated)
+                                            }
                                         }
                                     }
                                 }
@@ -437,22 +472,27 @@ fun ArtifactsTabScreen(
     }
 
     val isLoadingInitial = onlineHosts.isNotEmpty() && onlineHosts.any { buckets[it.id]?.loaded != true }
+    val scopedBuckets = scopedHosts.map { host -> host to buckets[host.id] }
 
-    val allLiveItems = scopedHosts.flatMap { host ->
-        val bucket = buckets[host.id] ?: return@flatMap emptyList()
-        bucket.live.map { art ->
-            GalleryArtifactItem(
-                host = host,
-                artifact = art,
-                access = bucket.sharing?.page(art.id)?.access,
-                openComments = bucket.commentCounts[art.id] ?: 0,
-            )
+    val allLiveItems = remember(scopedBuckets) {
+        scopedBuckets.flatMap { (host, bucket) ->
+            if (bucket == null) return@flatMap emptyList()
+            bucket.live.map { art ->
+                GalleryArtifactItem(
+                    host = host,
+                    artifact = art,
+                    access = bucket.sharing?.page(art.id)?.access,
+                    openComments = bucket.commentCounts[art.id] ?: 0,
+                )
+            }
         }
     }
-    val allTrashItems = scopedHosts.flatMap { host ->
-        val bucket = buckets[host.id] ?: return@flatMap emptyList()
-        bucket.deleted.map { art ->
-            GalleryArtifactItem(host = host, artifact = art, access = null, openComments = 0)
+    val allTrashItems = remember(scopedBuckets) {
+        scopedBuckets.flatMap { (host, bucket) ->
+            if (bucket == null) return@flatMap emptyList()
+            bucket.deleted.map { art ->
+                GalleryArtifactItem(host = host, artifact = art, access = null, openComments = 0)
+            }
         }
     }
 
@@ -489,15 +529,39 @@ fun ArtifactsTabScreen(
         }
     }
 
-    val writingItems = allLiveItems.filter { it.artifact.editing.isNotEmpty() }
+    val writingItems = remember(allLiveItems) { allLiveItems.filter { it.artifact.editing.isNotEmpty() } }
+    val filteredPairs = remember(filteredItems) { filteredItems.chunked(2) }
+    val projectGroups = remember(filteredItems, groupMode) {
+        if (groupMode != ArtifactGroupMode.PROJECT) emptyList()
+        else filteredItems.groupBy { item ->
+            "${item.host.id}|${if (item.artifact.scratch) "" else item.artifact.project}"
+        }.values.map { list -> list to list.chunked(2) }
+    }
+    val dateGroups = remember(filteredItems, groupMode, langVersion) {
+        if (groupMode != ArtifactGroupMode.DATE) emptyList()
+        else filteredItems.groupBy { formatArtifactDateGroup(it.artifact.updatedAt) }
+            .entries.map { (label, list) -> Triple(label, list.size, list.chunked(2)) }
+    }
     val hasActiveSubFilters = selectedAgents.isNotEmpty() || selectedProjects.isNotEmpty() || searchQuery.isNotBlank()
     val nothingAnywhere = !isLoadingInitial && allLiveItems.isEmpty() && allTrashItems.isEmpty() && onlineHosts.isNotEmpty()
 
+    val mainTopBarHeight = LocalMainTopBarHeight.current
+    val pullRefreshState = rememberPullToRefreshState()
     PullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = {
             refreshing = true
             refreshTick++
+        },
+        state = pullRefreshState,
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pullRefreshState,
+                isRefreshing = refreshing,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = mainTopBarHeight),
+            )
         },
         modifier = Modifier
             .fillMaxSize()
@@ -505,7 +569,7 @@ fun ArtifactsTabScreen(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 108.dp),
+            contentPadding = PaddingValues(top = mainTopBarHeight + 8.dp, bottom = 108.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             // 空库状态：引导用户通过新建会话向 Agent 请求产物
@@ -776,7 +840,7 @@ fun ArtifactsTabScreen(
                     }
                 } else if (activeFilter == ArtifactTabFilter.TRASH) {
                     // 废纸篓提示脚注 + 两列废纸篓网格
-                    item(key = "trash_note") {
+                    item(key = "trash_note", contentType = "note") {
                         Text(
                             text = KettuStrings.t("Items stay in Recently deleted for 30 days, then are permanently deleted with all versions."),
                             style = KettuType.facts,
@@ -784,13 +848,17 @@ fun ArtifactsTabScreen(
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                         )
                     }
-                    val pairs = filteredItems.chunked(2)
-                    items(pairs, key = { row -> "trash_" + row.joinToString("_") { it.key } }) { pair ->
+                    items(
+                        items = filteredPairs,
+                        key = { row -> "trash_" + row.joinToString("_") { it.key } },
+                        contentType = { "artifact_row" },
+                    ) { pair ->
                         ArtifactTwoColumnRow(
                             pair = pair,
                             showHostName = scopedHosts.size > 1,
                             inTrash = true,
                             sessionTagId = null,
+                            haptic = haptic,
                             onClick = { item ->
                                 onNavigate(AppRoute.Artifact(item.host.id, item.artifact.id))
                             },
@@ -801,13 +869,17 @@ fun ArtifactsTabScreen(
                     // 按分组模式（Flat / By project / By date）渲染 2 列网格
                     when (groupMode) {
                         ArtifactGroupMode.FLAT -> {
-                            val pairs = filteredItems.chunked(2)
-                            items(pairs, key = { row -> "flat_" + row.joinToString("_") { it.key } }) { pair ->
+                            items(
+                                items = filteredPairs,
+                                key = { row -> "flat_" + row.joinToString("_") { it.key } },
+                                contentType = { "artifact_row" },
+                            ) { pair ->
                                 ArtifactTwoColumnRow(
                                     pair = pair,
                                     showHostName = scopedHosts.size > 1,
                                     inTrash = false,
                                     sessionTagId = null,
+                                    haptic = haptic,
                                     onClick = { item ->
                                         onNavigate(AppRoute.Artifact(item.host.id, item.artifact.id))
                                     },
@@ -816,10 +888,7 @@ fun ArtifactsTabScreen(
                             }
                         }
                         ArtifactGroupMode.PROJECT -> {
-                            val groups = filteredItems.groupBy { item ->
-                                "${item.host.id}|${if (item.artifact.scratch) "" else item.artifact.project}"
-                            }.values.toList()
-                            groups.forEach { groupItems ->
+                            projectGroups.forEach { (groupItems, pairs) ->
                                 val first = groupItems.first()
                                 val projTitle = artifactHostProjectName(
                                     first.host,
@@ -831,7 +900,10 @@ fun ArtifactsTabScreen(
                                 } else {
                                     hostStateById[first.host.id]?.projectIcon(first.artifact.project)
                                 }
-                                item(key = "proj_hdr_${first.host.id}_${first.artifact.project}_${first.artifact.scratch}") {
+                                item(
+                                    key = "proj_hdr_${first.host.id}_${first.artifact.project}_${first.artifact.scratch}",
+                                    contentType = "project_header",
+                                ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -880,13 +952,17 @@ fun ArtifactsTabScreen(
                                         }
                                     }
                                 }
-                                val pairs = groupItems.chunked(2)
-                                items(pairs, key = { row -> "proj_" + row.joinToString("_") { it.key } }) { pair ->
+                                items(
+                                    items = pairs,
+                                    key = { row -> "proj_" + row.joinToString("_") { it.key } },
+                                    contentType = { "artifact_row" },
+                                ) { pair ->
                                     ArtifactTwoColumnRow(
                                         pair = pair,
                                         showHostName = false,
                                         inTrash = false,
                                         sessionTagId = null,
+                                        haptic = haptic,
                                         onClick = { item ->
                                             onNavigate(AppRoute.Artifact(item.host.id, item.artifact.id))
                                         },
@@ -896,22 +972,25 @@ fun ArtifactsTabScreen(
                             }
                         }
                         ArtifactGroupMode.DATE -> {
-                            val groups = filteredItems.groupBy { formatArtifactDateGroup(it.artifact.updatedAt) }
-                            groups.forEach { (dateLabel, groupItems) ->
-                                item(key = "date_hdr_$dateLabel") {
+                            dateGroups.forEach { (dateLabel, count, pairs) ->
+                                item(key = "date_hdr_$dateLabel", contentType = "date_header") {
                                     KettuSectionHeader(
                                         title = dateLabel,
-                                        count = groupItems.size,
+                                        count = count,
                                         modifier = Modifier.padding(top = 6.dp),
                                     )
                                 }
-                                val pairs = groupItems.chunked(2)
-                                items(pairs, key = { row -> "date_${dateLabel}_" + row.joinToString("_") { it.key } }) { pair ->
+                                items(
+                                    items = pairs,
+                                    key = { row -> "date_${dateLabel}_" + row.joinToString("_") { it.key } },
+                                    contentType = { "artifact_row" },
+                                ) { pair ->
                                     ArtifactTwoColumnRow(
                                         pair = pair,
                                         showHostName = scopedHosts.size > 1,
                                         inTrash = false,
                                         sessionTagId = null,
+                                        haptic = haptic,
                                         onClick = { item ->
                                             onNavigate(AppRoute.Artifact(item.host.id, item.artifact.id))
                                         },
@@ -1589,17 +1668,23 @@ fun SessionArtifactsPanelScreen(
                 )
             }
         } else {
+            val haptic = LocalHapticFeedback.current
+            val shownPairs = remember(shownItems) { shownItems.chunked(2) }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 36.dp),
             ) {
-                val pairs = shownItems.chunked(2)
-                items(pairs, key = { row -> "sess_art_" + row.joinToString("_") { it.key } }) { pair ->
+                items(
+                    items = shownPairs,
+                    key = { row -> "sess_art_" + row.joinToString("_") { it.key } },
+                    contentType = { "artifact_row" },
+                ) { pair ->
                     ArtifactTwoColumnRow(
                         pair = pair,
                         showHostName = false,
                         inTrash = false,
                         sessionTagId = sessionRef.sessionId,
+                        haptic = haptic,
                         onClick = { item ->
                             onNavigate(AppRoute.Artifact(host.id, item.artifact.id))
                         },
@@ -1619,12 +1704,16 @@ fun SessionArtifactsPanelScreen(
 // 画廊卡片与视觉子组件
 // ============================================================================
 
+private val ArtifactCardShape = RoundedCornerShape(16.dp)
+private val ArtifactPanelShape = RoundedCornerShape(11.dp)
+
 @Composable
 private fun ArtifactTwoColumnRow(
     pair: List<GalleryArtifactItem>,
     showHostName: Boolean,
     inTrash: Boolean,
     sessionTagId: String?,
+    haptic: HapticFeedback,
     onClick: (GalleryArtifactItem) -> Unit,
     onLongClick: (GalleryArtifactItem) -> Unit,
 ) {
@@ -1640,6 +1729,7 @@ private fun ArtifactTwoColumnRow(
                 showHostName = showHostName,
                 inTrash = inTrash,
                 isFromThisSession = sessionTagId != null && item.artifact.sessionId == sessionTagId,
+                haptic = haptic,
                 onClick = { onClick(item) },
                 onLongClick = { onLongClick(item) },
                 modifier = Modifier.weight(1f),
@@ -1658,28 +1748,30 @@ private fun ArtifactGalleryCard(
     showHostName: Boolean,
     inTrash: Boolean,
     isFromThisSession: Boolean,
+    haptic: HapticFeedback,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val haptic = LocalHapticFeedback.current
     val art = item.artifact
     val kindPal = artifactKindPalette(art.kind)
-    val agentId = item.host.sessionSummary(art.sessionId)?.agentId
-    val projectName = artifactHostProjectName(item.host, art.project, art.scratch)
+    val agentId = remember(item.host, art.sessionId) { item.host.sessionSummary(art.sessionId)?.agentId }
+    val projectName = remember(item.host, art.project, art.scratch) {
+        artifactHostProjectName(item.host, art.project, art.scratch)
+    }
     val versionLabel = if (art.kind == ArtifactKind.CANVAS && art.pages >= 2) {
         KettuStrings.tf("%lld pages", art.pages)
     } else {
         "v${art.version}"
     }
-    val shape = RoundedCornerShape(16.dp)
+    val timeLabel = remember(art.updatedAt) { formatArtifactShortTime(art.updatedAt) }
 
     Column(
         modifier = modifier
-            .clip(shape)
+            .clip(ArtifactCardShape)
             .background(colors.card)
-            .border(0.5.dp, colors.line, shape)
+            .border(0.5.dp, colors.line, ArtifactCardShape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -1718,7 +1810,7 @@ private fun ArtifactGalleryCard(
                 AgentMark(agentId = agentId, size = 12.dp)
             }
             Text(
-                text = "${artifactKindShortName(art.kind)} · $versionLabel · ${formatArtifactShortTime(art.updatedAt)}",
+                text = "${artifactKindShortName(art.kind)} · $versionLabel · $timeLabel",
                 style = KettuType.tag.copy(fontSize = 11.5.sp),
                 color = colors.ink3,
                 maxLines = 1,
@@ -1781,7 +1873,10 @@ private fun ArtifactGalleryCard(
     }
 }
 
-/** Artifact 卡片内嵌预览面板：底部语义径向柔光 + 种类草图（或加载态同步扫光带）。 */
+/**
+ * Artifact 卡片内嵌预览面板：单节点 drawWithCache 绘制底部语义径向柔光 + 种类草图（以及可选共享扫光带），
+ * 相比嵌套 25+ Compose 布局节点大幅降低首屏与切页瞬间的组合与测量耗时。
+ */
 @Composable
 internal fun ArtifactCardPreviewPanel(
     kind: ArtifactKind,
@@ -1789,15 +1884,21 @@ internal fun ArtifactCardPreviewPanel(
     thisSession: Boolean,
     shimmering: Boolean,
     modifier: Modifier = Modifier,
+    shimmerPhaseProvider: (() -> Float)? = null,
 ) {
     val colors = Palette.colors
     val kindPal = artifactKindPalette(kind)
-    val panelShape = RoundedCornerShape(11.dp)
     val pageBg = if (colors.isDark) Color(0xFF303034) else Color.White
     val lineColor = if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.09f)
     val strongColor = if (colors.isDark) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.17f)
+    val borderStrokeColor = colors.line
+    val shimmerLight = Color.White.copy(alpha = if (colors.isDark) 0.12f else 0.72f)
+    val glowPrimary = kindPal.glowPrimary.copy(alpha = if (colors.isDark) 0.36f else 0.48f)
+    val glowSecondary = kindPal.glowSecondary.copy(alpha = if (colors.isDark) 0.14f else 0.20f)
+    val accentColor = kindPal.color
+    val accentTint = kindPal.tint
 
-    val shimmerPhaseState = if (shimmering) {
+    val ownedShimmerState = if (shimmering && shimmerPhaseProvider == null) {
         val transition = rememberInfiniteTransition(label = "artifactShimmer")
         transition.animateFloat(
             initialValue = -0.5f,
@@ -1808,199 +1909,61 @@ internal fun ArtifactCardPreviewPanel(
     } else {
         null
     }
+    val effectiveShimmerProvider: (() -> Float)? = when {
+        !shimmering -> null
+        shimmerPhaseProvider != null -> shimmerPhaseProvider
+        ownedShimmerState != null -> ({ ownedShimmerState.value })
+        else -> null
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(110.dp)
-            .clip(panelShape)
-            .background(colors.subtle),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        // 底部升起的种类柔光（零离屏模糊开销）
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val radius = maxOf(size.width * 0.65f, 80f)
-            drawRect(
-                brush = Brush.radialGradient(
+            .clip(ArtifactPanelShape)
+            .background(colors.subtle)
+            .drawWithCache {
+                val glowBrush = Brush.radialGradient(
                     colorStops = arrayOf(
-                        0f to kindPal.glowPrimary.copy(alpha = if (colors.isDark) 0.36f else 0.48f),
-                        0.55f to kindPal.glowSecondary.copy(alpha = if (colors.isDark) 0.14f else 0.20f),
+                        0f to glowPrimary,
+                        0.55f to glowSecondary,
                         1f to Color.Transparent,
                     ),
                     center = Offset(size.width * 0.5f, size.height * 1.05f),
-                    radius = radius,
-                ),
-            )
-        }
-
-        // 不同种类的平放页面草图
-        when (kind) {
-            ArtifactKind.CANVAS -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 14.dp, start = 10.dp, end = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                ) {
-                    repeat(3) { idx ->
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(84.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(pageBg)
-                                .border(0.5.dp, colors.line, RoundedCornerShape(5.dp))
-                                .padding(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth(0.75f)
-                                    .height(4.dp)
-                                    .clip(CircleShape)
-                                    .background(kindPal.color.copy(alpha = 0.78f)),
-                            )
-                            if (idx != 2) {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .height(if (idx == 0) 20.dp else 14.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(kindPal.tint),
-                                )
-                            }
-                            Box(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(lineColor))
-                            Box(Modifier.fillMaxWidth(0.7f).height(3.dp).clip(CircleShape).background(lineColor))
-                        }
-                    }
-                }
-            }
-            ArtifactKind.SLIDES -> {
-                Column(
-                    modifier = Modifier
-                        .padding(top = 20.dp, start = 12.dp, end = 12.dp)
-                        .fillMaxWidth()
-                        .height(84.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(pageBg)
-                        .border(0.5.dp, colors.line, RoundedCornerShape(6.dp))
-                        .padding(9.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth(0.58f)
-                            .height(6.dp)
-                            .clip(CircleShape)
-                            .background(kindPal.color.copy(alpha = 0.80f)),
-                    )
-                    Box(Modifier.fillMaxWidth(0.42f).height(4.dp).clip(CircleShape).background(lineColor))
-                    Spacer(Modifier.weight(1f))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(32.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.Bottom,
-                    ) {
-                        val heights = listOf(0.42f, 0.72f, 0.56f, 1.0f, 0.64f)
-                        heights.forEachIndexed { idx, h ->
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(h)
-                                    .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
-                                    .background(kindPal.color.copy(alpha = if (idx == 3) 0.85f else 0.45f)),
-                            )
-                        }
-                    }
-                }
-            }
-            ArtifactKind.DOCUMENT -> {
-                Column(
-                    modifier = Modifier
-                        .padding(top = 14.dp)
-                        .width(104.dp)
-                        .height(104.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(pageBg)
-                        .border(0.5.dp, colors.line, RoundedCornerShape(6.dp))
-                        .padding(9.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth(0.62f)
-                            .height(6.dp)
-                            .clip(CircleShape)
-                            .background(kindPal.color.copy(alpha = 0.82f)),
-                    )
-                    Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(lineColor))
-                    Box(Modifier.fillMaxWidth(0.88f).height(4.dp).clip(CircleShape).background(lineColor))
-                    Box(Modifier.fillMaxWidth(0.72f).height(4.dp).clip(CircleShape).background(lineColor))
-                    Spacer(Modifier.height(2.dp))
-                    Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(lineColor))
-                    Box(Modifier.fillMaxWidth(0.82f).height(4.dp).clip(CircleShape).background(lineColor))
-                }
-            }
-            ArtifactKind.WEB -> {
-                Column(
-                    modifier = Modifier
-                        .padding(top = 14.dp)
-                        .width(108.dp)
-                        .height(104.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(pageBg)
-                        .border(0.5.dp, colors.line, RoundedCornerShape(6.dp))
-                        .padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        repeat(3) {
-                            Box(Modifier.size(4.dp).clip(CircleShape).background(strongColor))
-                        }
-                    }
-                    Box(
-                        Modifier
-                            .fillMaxWidth(0.60f)
-                            .height(5.dp)
-                            .clip(CircleShape)
-                            .background(kindPal.color.copy(alpha = 0.82f)),
-                    )
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(28.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(kindPal.tint),
-                    )
-                    Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(lineColor))
-                    Box(Modifier.fillMaxWidth(0.75f).height(4.dp).clip(CircleShape).background(lineColor))
-                }
-            }
-        }
-
-        // 加载态同步斜向扫光带（Draw 阶段读取相位，零重组）
-        if (shimmering && shimmerPhaseState != null) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val cx = size.width * shimmerPhaseState.value
-                val band = size.width * 0.45f
-                val light = Color.White.copy(alpha = if (colors.isDark) 0.12f else 0.72f)
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(Color.Transparent, light, Color.Transparent),
-                        start = Offset(cx - band, 0f),
-                        end = Offset(cx + band, size.height),
-                    ),
+                    radius = maxOf(size.width * 0.65f, 80f),
                 )
-            }
-        }
-
+                val borderStroke = Stroke(width = 0.5.dp.toPx())
+                val band = size.width * 0.45f
+                onDrawBehind {
+                    drawRect(brush = glowBrush)
+                    drawArtifactWireframe(
+                        kind = kind,
+                        pageBg = pageBg,
+                        borderColor = borderStrokeColor,
+                        borderStroke = borderStroke,
+                        accentColor = accentColor,
+                        accentTint = accentTint,
+                        lineColor = lineColor,
+                        strongColor = strongColor,
+                    )
+                    if (effectiveShimmerProvider != null) {
+                        val cx = size.width * effectiveShimmerProvider()
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(Color.Transparent, shimmerLight, Color.Transparent),
+                                start = Offset(cx - band, 0f),
+                                end = Offset(cx + band, size.height),
+                            ),
+                        )
+                    }
+                }
+            },
+        contentAlignment = Alignment.TopStart,
+    ) {
         // 左上角状态标签（正在写入优先于 This session）
         if (writing) {
             Row(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
                     .padding(7.dp)
                     .clip(CircleShape)
                     .background(colors.card)
@@ -2019,7 +1982,6 @@ internal fun ArtifactCardPreviewPanel(
         } else if (thisSession) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
                     .padding(7.dp)
                     .clip(CircleShape)
                     .background(colors.card)
@@ -2036,44 +1998,187 @@ internal fun ArtifactCardPreviewPanel(
     }
 }
 
-/** 首次加载态 2 列草图光带骨架网格。 */
+private fun DrawScope.drawArtifactWireframe(
+    kind: ArtifactKind,
+    pageBg: Color,
+    borderColor: Color,
+    borderStroke: Stroke,
+    accentColor: Color,
+    accentTint: Color,
+    lineColor: Color,
+    strongColor: Color,
+) {
+    when (kind) {
+        ArtifactKind.CANVAS -> {
+            val padH = 10.dp.toPx()
+            val padTop = 14.dp.toPx()
+            val gap = 6.dp.toPx()
+            val cardW = ((size.width - padH * 2f - gap * 2f) / 3f).coerceAtLeast(0f)
+            val cardH = 84.dp.toPx()
+            val cardCorner = CornerRadius(5.dp.toPx())
+            val innerPad = 6.dp.toPx()
+            val innerW = (cardW - innerPad * 2f).coerceAtLeast(0f)
+            val barGap = 4.dp.toPx()
+            val pill4 = CornerRadius(2.dp.toPx())
+            val pill3 = CornerRadius(1.5.dp.toPx())
+            val blockCorner = CornerRadius(3.dp.toPx())
+            val h4 = 4.dp.toPx()
+            val h3 = 3.dp.toPx()
+            for (idx in 0 until 3) {
+                val left = padH + idx * (cardW + gap)
+                drawRoundRect(pageBg, Offset(left, padTop), Size(cardW, cardH), cardCorner)
+                drawRoundRect(borderColor, Offset(left, padTop), Size(cardW, cardH), cardCorner, style = borderStroke)
+                var y = padTop + innerPad
+                drawRoundRect(accentColor.copy(alpha = 0.78f), Offset(left + innerPad, y), Size(innerW * 0.75f, h4), pill4)
+                y += h4 + barGap
+                if (idx != 2) {
+                    val blockH = if (idx == 0) 20.dp.toPx() else 14.dp.toPx()
+                    drawRoundRect(accentTint, Offset(left + innerPad, y), Size(innerW, blockH), blockCorner)
+                    y += blockH + barGap
+                }
+                drawRoundRect(lineColor, Offset(left + innerPad, y), Size(innerW, h3), pill3)
+                y += h3 + barGap
+                drawRoundRect(lineColor, Offset(left + innerPad, y), Size(innerW * 0.7f, h3), pill3)
+            }
+        }
+        ArtifactKind.SLIDES -> {
+            val padH = 12.dp.toPx()
+            val padTop = 20.dp.toPx()
+            val cardW = (size.width - padH * 2f).coerceAtLeast(0f)
+            val cardH = 84.dp.toPx()
+            val cardCorner = CornerRadius(6.dp.toPx())
+            val innerPad = 9.dp.toPx()
+            val innerW = (cardW - innerPad * 2f).coerceAtLeast(0f)
+            drawRoundRect(pageBg, Offset(padH, padTop), Size(cardW, cardH), cardCorner)
+            drawRoundRect(borderColor, Offset(padH, padTop), Size(cardW, cardH), cardCorner, style = borderStroke)
+            val x0 = padH + innerPad
+            var y = padTop + innerPad
+            val h6 = 6.dp.toPx()
+            val h4 = 4.dp.toPx()
+            drawRoundRect(accentColor.copy(alpha = 0.80f), Offset(x0, y), Size(innerW * 0.58f, h6), CornerRadius(h6 * 0.5f))
+            y += h6 + 5.dp.toPx()
+            drawRoundRect(lineColor, Offset(x0, y), Size(innerW * 0.42f, h4), CornerRadius(h4 * 0.5f))
+            val chartH = 32.dp.toPx()
+            val chartBottom = padTop + cardH - innerPad
+            val barGap = 5.dp.toPx()
+            val barW = ((innerW - barGap * 4f) / 5f).coerceAtLeast(0f)
+            val barCorner = CornerRadius(2.dp.toPx())
+            val heights = floatArrayOf(0.42f, 0.72f, 0.56f, 1.0f, 0.64f)
+            for (idx in heights.indices) {
+                val bh = chartH * heights[idx]
+                drawRoundRect(
+                    color = accentColor.copy(alpha = if (idx == 3) 0.85f else 0.45f),
+                    topLeft = Offset(x0 + idx * (barW + barGap), chartBottom - bh),
+                    size = Size(barW, bh),
+                    cornerRadius = barCorner,
+                )
+            }
+        }
+        ArtifactKind.DOCUMENT -> {
+            val cardW = minOf(104.dp.toPx(), size.width - 16.dp.toPx()).coerceAtLeast(0f)
+            val cardH = 104.dp.toPx()
+            val left = (size.width - cardW) * 0.5f
+            val padTop = 14.dp.toPx()
+            val cardCorner = CornerRadius(6.dp.toPx())
+            val innerPad = 9.dp.toPx()
+            val innerW = (cardW - innerPad * 2f).coerceAtLeast(0f)
+            drawRoundRect(pageBg, Offset(left, padTop), Size(cardW, cardH), cardCorner)
+            drawRoundRect(borderColor, Offset(left, padTop), Size(cardW, cardH), cardCorner, style = borderStroke)
+            val x0 = left + innerPad
+            var y = padTop + innerPad
+            val h6 = 6.dp.toPx()
+            val h4 = 4.dp.toPx()
+            val gap = 5.dp.toPx()
+            val pill4 = CornerRadius(h4 * 0.5f)
+            drawRoundRect(accentColor.copy(alpha = 0.82f), Offset(x0, y), Size(innerW * 0.62f, h6), CornerRadius(h6 * 0.5f))
+            y += h6 + gap
+            drawRoundRect(lineColor, Offset(x0, y), Size(innerW, h4), pill4); y += h4 + gap
+            drawRoundRect(lineColor, Offset(x0, y), Size(innerW * 0.88f, h4), pill4); y += h4 + gap
+            drawRoundRect(lineColor, Offset(x0, y), Size(innerW * 0.72f, h4), pill4); y += h4 + gap + 2.dp.toPx()
+            drawRoundRect(lineColor, Offset(x0, y), Size(innerW, h4), pill4); y += h4 + gap
+            drawRoundRect(lineColor, Offset(x0, y), Size(innerW * 0.82f, h4), pill4)
+        }
+        ArtifactKind.WEB -> {
+            val cardW = minOf(108.dp.toPx(), size.width - 16.dp.toPx()).coerceAtLeast(0f)
+            val cardH = 104.dp.toPx()
+            val left = (size.width - cardW) * 0.5f
+            val padTop = 14.dp.toPx()
+            val cardCorner = CornerRadius(6.dp.toPx())
+            val innerPad = 8.dp.toPx()
+            val innerW = (cardW - innerPad * 2f).coerceAtLeast(0f)
+            drawRoundRect(pageBg, Offset(left, padTop), Size(cardW, cardH), cardCorner)
+            drawRoundRect(borderColor, Offset(left, padTop), Size(cardW, cardH), cardCorner, style = borderStroke)
+            val x0 = left + innerPad
+            var y = padTop + innerPad
+            val dotR = 2.dp.toPx()
+            val dotStep = 7.dp.toPx()
+            for (i in 0 until 3) {
+                drawCircle(strongColor, radius = dotR, center = Offset(x0 + dotR + i * dotStep, y + dotR))
+            }
+            val gap = 5.dp.toPx()
+            y += dotR * 2f + gap
+            val h5 = 5.dp.toPx()
+            val h4 = 4.dp.toPx()
+            val heroH = 28.dp.toPx()
+            drawRoundRect(accentColor.copy(alpha = 0.82f), Offset(x0, y), Size(innerW * 0.60f, h5), CornerRadius(h5 * 0.5f))
+            y += h5 + gap
+            drawRoundRect(accentTint, Offset(x0, y), Size(innerW, heroH), CornerRadius(4.dp.toPx()))
+            y += heroH + gap
+            drawRoundRect(lineColor, Offset(x0, y), Size(innerW, h4), CornerRadius(h4 * 0.5f))
+            y += h4 + gap
+            drawRoundRect(lineColor, Offset(x0, y), Size(innerW * 0.75f, h4), CornerRadius(h4 * 0.5f))
+        }
+    }
+}
+
+private val SkeletonKindPairs = listOf(
+    ArtifactKind.WEB,
+    ArtifactKind.DOCUMENT,
+    ArtifactKind.SLIDES,
+    ArtifactKind.CANVAS,
+    ArtifactKind.WEB,
+    ArtifactKind.DOCUMENT,
+).chunked(2)
+
+/** 首次加载态 2 列草图光带骨架网格（全网格共享单个 InfiniteTransition，避免 6 路重复动画）。 */
 @Composable
 private fun ArtifactSkeletonGrid() {
     val colors = Palette.colors
-    val kinds = listOf(
-        ArtifactKind.WEB,
-        ArtifactKind.DOCUMENT,
-        ArtifactKind.SLIDES,
-        ArtifactKind.CANVAS,
-        ArtifactKind.WEB,
-        ArtifactKind.DOCUMENT,
+    val transition = rememberInfiniteTransition(label = "artifactSkeletonShimmer")
+    val shimmerPhase = transition.animateFloat(
+        initialValue = -0.5f,
+        targetValue = 1.5f,
+        animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart),
+        label = "artifactSkeletonShimmerX",
     )
+    val shimmerProvider = remember(shimmerPhase) { { shimmerPhase.value } }
+    val barShape = remember { RoundedCornerShape(4.dp) }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        kinds.chunked(2).forEach { pair ->
+        SkeletonKindPairs.forEach { pair ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 pair.forEach { kind ->
-                    val shape = RoundedCornerShape(16.dp)
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(shape)
+                            .clip(ArtifactCardShape)
                             .background(colors.card)
-                            .border(0.5.dp, colors.line, shape)
+                            .border(0.5.dp, colors.line, ArtifactCardShape)
                             .padding(11.dp),
                     ) {
                         Box(
                             Modifier
                                 .fillMaxWidth(0.7f)
                                 .height(12.dp)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(barShape)
                                 .background(colors.subtle),
                         )
                         Spacer(Modifier.height(6.dp))
@@ -2081,7 +2186,7 @@ private fun ArtifactSkeletonGrid() {
                             Modifier
                                 .fillMaxWidth(0.45f)
                                 .height(9.dp)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(barShape)
                                 .background(colors.subtle),
                         )
                         Spacer(Modifier.height(10.dp))
@@ -2090,6 +2195,7 @@ private fun ArtifactSkeletonGrid() {
                             writing = false,
                             thisSession = false,
                             shimmering = true,
+                            shimmerPhaseProvider = shimmerProvider,
                         )
                     }
                 }

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -54,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -98,6 +100,7 @@ import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
+import sh.kettu.android.ui.glass.LocalMainTopBarHeight
 import sh.kettu.android.ui.glass.SurfaceMaterial
 import sh.kettu.android.ui.glass.blur
 import sh.kettu.android.ui.glass.drawGlassBackdrop
@@ -658,6 +661,7 @@ fun UsageTabScreen(
     val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
     val useGlass = effectiveMaterial != SurfaceMaterial.Solid
     val captureUsageBackdrop = effectiveMaterial.requiresBackdropCapture
+    val mainTopBarHeight = if (onBack == null) LocalMainTopBarHeight.current else 0.dp
     val deskColor = colors.desk
     val usageBackdrop = rememberGlassBackdrop {
         drawRect(deskColor)
@@ -665,7 +669,7 @@ fun UsageTabScreen(
     }
     val density = LocalDensity.current
     var headerHeightPx by remember { mutableIntStateOf(0) }
-    val headerHeightDp = if (headerHeightPx > 0) with(density) { headerHeightPx.toDp() } else 58.dp
+    val headerHeightDp = if (headerHeightPx > 0) with(density) { headerHeightPx.toDp() } else mainTopBarHeight + 58.dp
 
     Box(
         modifier = Modifier
@@ -723,7 +727,7 @@ fun UsageTabScreen(
                 ) {
                 // 1. 顶部 Plan Limits 套餐限额区
                 if (planCards.isNotEmpty()) {
-                    item(key = "plan_limits_section") {
+                    item(key = "plan_limits_section", contentType = "plan_limits") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             KettuSectionHeader(
                                 title = trU(isZh, "Plan limits", "套餐限额"),
@@ -743,7 +747,7 @@ fun UsageTabScreen(
                 }
 
                 // 2. 时间范围分段条（1D / 7D / 30D / 90D / Year / Custom）+ 当前区间标签
-                item(key = "range_controls") {
+                item(key = "range_controls", contentType = "range_controls") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -909,7 +913,7 @@ fun UsageTabScreen(
 
                 // 5. 按 Agent 明细排行（带自定义 Canvas 环形占比图）
                 if (agentRows.isNotEmpty()) {
-                    item(key = "breakdown_agents") {
+                    item(key = "breakdown_agents", contentType = "agent_breakdown") {
                         AgentBreakdownCard(
                             rows = agentRows,
                             agentNameMap = agentNameMap,
@@ -923,7 +927,7 @@ fun UsageTabScreen(
 
                 // 6. 按模型明细排行
                 if (modelRows.isNotEmpty()) {
-                    item(key = "breakdown_models") {
+                    item(key = "breakdown_models", contentType = "ranked_breakdown") {
                         RankedBreakdownCard(
                             title = trU(isZh, "Models", "模型分布"),
                             rows = modelRows,
@@ -940,7 +944,7 @@ fun UsageTabScreen(
 
                 // 7. 按项目明细排行
                 if (projectRows.isNotEmpty()) {
-                    item(key = "breakdown_projects") {
+                    item(key = "breakdown_projects", contentType = "ranked_breakdown") {
                         RankedBreakdownCard(
                             title = trU(isZh, "Projects", "项目分布"),
                             rows = projectRows,
@@ -956,7 +960,7 @@ fun UsageTabScreen(
                 }
 
                 // 8. 24 小时活跃时段分布柱图
-                item(key = "time_of_day") {
+                item(key = "time_of_day", contentType = "time_of_day") {
                     TimeOfDayChartCard(
                         values = hourValues,
                         busiest = busiestHours,
@@ -970,7 +974,7 @@ fun UsageTabScreen(
                 }
 
                 // 9. 全年 53 周 × 7 天四档活跃度热力图
-                item(key = "heatmap") {
+                item(key = "heatmap", contentType = "heatmap") {
                     YearActivityHeatmapCard(
                         days = heatDayTotals,
                         levels = heatLevels,
@@ -988,16 +992,26 @@ fun UsageTabScreen(
         }
 
         // Top floating Gaussian-blur header overlaid above the scrolling usage cards.
+        // When hosted inside the main Usage tab (`mainTopBarHeight > 0.dp`), the blur veil extends
+        // continuously to y = 0 behind PhoneUnifiedTopBar so there is zero horizontal seam between
+        // the avatar/computer-scope bar and the Usage header.
         val headerBgModifier = when {
             captureUsageBackdrop -> {
-                val topAlpha = if (colors.isDark) 0.58f else 0.62f
-                val midAlpha = if (colors.isDark) 0.40f else 0.44f
-                val botAlpha = if (colors.isDark) 0.28f else 0.32f
-                val tintBrush = Brush.verticalGradient(
-                    0f to colors.app.copy(alpha = topAlpha),
-                    0.70f to colors.app.copy(alpha = midAlpha),
-                    1f to colors.app.copy(alpha = botAlpha),
-                )
+                val hasUnifiedTop = mainTopBarHeight > 0.dp
+                val tintBrush = if (hasUnifiedTop) {
+                    Brush.verticalGradient(
+                        0f to colors.app.copy(alpha = if (colors.isDark) 0.90f else 0.92f),
+                        0.32f to colors.app.copy(alpha = if (colors.isDark) 0.56f else 0.60f),
+                        0.76f to colors.app.copy(alpha = if (colors.isDark) 0.42f else 0.46f),
+                        1f to colors.app.copy(alpha = if (colors.isDark) 0.30f else 0.34f),
+                    )
+                } else {
+                    Brush.verticalGradient(
+                        0f to colors.app.copy(alpha = if (colors.isDark) 0.58f else 0.62f),
+                        0.70f to colors.app.copy(alpha = if (colors.isDark) 0.40f else 0.44f),
+                        1f to colors.app.copy(alpha = if (colors.isDark) 0.28f else 0.32f),
+                    )
+                }
                 val hairlineColor = if (colors.isDark) {
                     Color.White.copy(alpha = 0.09f)
                 } else {
@@ -1049,6 +1063,9 @@ fun UsageTabScreen(
                 .onSizeChanged { headerHeightPx = it.height }
                 .then(headerBgModifier),
         ) {
+            if (mainTopBarHeight > 0.dp) {
+                Spacer(modifier = Modifier.height(mainTopBarHeight))
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1988,7 +2005,7 @@ private fun InteractiveTrendChartCard(
                         )
                     }
 
-                    Canvas(
+                    Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -2007,88 +2024,101 @@ private fun InteractiveTrendChartCard(
                                         onSelectIndex(indexFromX(change.position.x))
                                     },
                                 )
-                            },
-                    ) {
-                        val w = size.width
-                        val h = size.height
-                        val topPad = 8.dp.toPx()
-                        val bottomPad = 4.dp.toPx()
-                        val plotH = (h - topPad - bottomPad).coerceAtLeast(10f)
-
-                        // 三条极细水平参考虚线
-                        val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
-                        for (i in 0..2) {
-                            val y = topPad + plotH * (i / 2f)
-                            drawLine(
-                                color = colors.lineSubtle,
-                                start = Offset(0f, y),
-                                end = Offset(w, y),
-                                strokeWidth = 1.dp.toPx(),
-                                pathEffect = if (i < 2) dash else null,
-                            )
-                        }
-
-                        val slotW = w / bars.size.toFloat()
-                        val barW = (slotW * 0.72f).coerceIn(2.dp.toPx(), 26.dp.toPx())
-                        val radius = CornerRadius(min(4.dp.toPx(), barW / 2f))
-
-                        // 选中柱的垂直辅助线
-                        if (selectedIndex != null && selectedIndex in bars.indices) {
-                            val cx = slotW * selectedIndex + slotW / 2f
-                            drawLine(
-                                color = colors.control.copy(alpha = 0.35f),
-                                start = Offset(cx, topPad),
-                                end = Offset(cx, topPad + plotH),
-                                strokeWidth = 1.5.dp.toPx(),
-                            )
-                        }
-
-                        // 绘制堆叠柱
-                        bars.forEachIndexed { idx, bar ->
-                            val x = slotW * idx + (slotW - barW) / 2f
-                            val dimmed = selectedIndex != null && selectedIndex != idx
-                            val alpha = if (dimmed) 0.35f else 1f
-                            var accY = topPad + plotH
-
-                            if (visibleAgents.isEmpty()) {
-                                val v = bar.total
-                                if (v > 0.0) {
-                                    val bh = ((v / maxVal) * plotH).toFloat().coerceAtLeast(2.dp.toPx())
-                                    drawRoundRect(
-                                        color = colors.chart.copy(alpha = alpha),
-                                        topLeft = Offset(x, accY - bh),
-                                        size = Size(barW, bh),
-                                        cornerRadius = radius,
-                                    )
-                                }
-                            } else {
-                                val nonZero = visibleAgents.mapNotNull { aid ->
-                                    val v = bar.byAgent[aid] ?: 0.0
-                                    if (v > 0.0) aid to v else null
-                                }
-                                nonZero.forEachIndexed { sIdx, (aid, v) ->
-                                    val bh = ((v / maxVal) * plotH).toFloat().coerceAtLeast(1.5.dp.toPx())
-                                    val top = (accY - bh).coerceAtLeast(topPad)
-                                    val segColor = (agentColorMap[aid] ?: colors.chart).copy(alpha = alpha)
-                                    if (sIdx == nonZero.lastIndex) {
-                                        drawRoundRect(
-                                            color = segColor,
-                                            topLeft = Offset(x, top),
-                                            size = Size(barW, (accY - top).coerceAtLeast(1f)),
-                                            cornerRadius = radius,
-                                        )
-                                    } else {
-                                        drawRect(
-                                            color = segColor,
-                                            topLeft = Offset(x, top),
-                                            size = Size(barW, (accY - top).coerceAtLeast(1f)),
+                            }
+                            .drawWithCache {
+                                val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                                val topPad = 8.dp.toPx()
+                                val bottomPad = 4.dp.toPx()
+                                val plotH = (size.height - topPad - bottomPad).coerceAtLeast(10f)
+                                val gridStrokePx = 1.dp.toPx()
+                                val selStrokePx = 1.5.dp.toPx()
+                                val minBarH = 2.dp.toPx()
+                                val minSegH = 1.5.dp.toPx()
+                                val minBarW = 2.dp.toPx()
+                                val maxBarW = 26.dp.toPx()
+                                val maxCorner = 4.dp.toPx()
+                                onDrawBehind {
+                                    val w = size.width
+                                    for (i in 0..2) {
+                                        val y = topPad + plotH * (i / 2f)
+                                        drawLine(
+                                            color = colors.lineSubtle,
+                                            start = Offset(0f, y),
+                                            end = Offset(w, y),
+                                            strokeWidth = gridStrokePx,
+                                            pathEffect = if (i < 2) dash else null,
                                         )
                                     }
-                                    accY = top
+
+                                    val slotW = w / bars.size.toFloat()
+                                    val barW = (slotW * 0.72f).coerceIn(minBarW, maxBarW)
+                                    val radius = CornerRadius(min(maxCorner, barW / 2f))
+
+                                    if (selectedIndex != null && selectedIndex in bars.indices) {
+                                        val cx = slotW * selectedIndex + slotW / 2f
+                                        drawLine(
+                                            color = colors.control.copy(alpha = 0.35f),
+                                            start = Offset(cx, topPad),
+                                            end = Offset(cx, topPad + plotH),
+                                            strokeWidth = selStrokePx,
+                                        )
+                                    }
+
+                                    for (idx in bars.indices) {
+                                        val bar = bars[idx]
+                                        val x = slotW * idx + (slotW - barW) / 2f
+                                        val dimmed = selectedIndex != null && selectedIndex != idx
+                                        val alpha = if (dimmed) 0.35f else 1f
+                                        var accY = topPad + plotH
+
+                                        if (visibleAgents.isEmpty()) {
+                                            val v = bar.total
+                                            if (v > 0.0) {
+                                                val bh = ((v / maxVal) * plotH).toFloat().coerceAtLeast(minBarH)
+                                                drawRoundRect(
+                                                    color = colors.chart.copy(alpha = alpha),
+                                                    topLeft = Offset(x, accY - bh),
+                                                    size = Size(barW, bh),
+                                                    cornerRadius = radius,
+                                                )
+                                            }
+                                        } else {
+                                            // Find last non-zero agent index without allocating temporary lists/Pairs.
+                                            var lastNonZeroIdx = -1
+                                            for (aIdx in visibleAgents.indices) {
+                                                val v = bar.byAgent[visibleAgents[aIdx]] ?: 0.0
+                                                if (v > 0.0) lastNonZeroIdx = aIdx
+                                            }
+                                            if (lastNonZeroIdx >= 0) {
+                                                for (aIdx in 0..lastNonZeroIdx) {
+                                                    val aid = visibleAgents[aIdx]
+                                                    val v = bar.byAgent[aid] ?: 0.0
+                                                    if (v <= 0.0) continue
+                                                    val bh = ((v / maxVal) * plotH).toFloat().coerceAtLeast(minSegH)
+                                                    val top = (accY - bh).coerceAtLeast(topPad)
+                                                    val segColor = (agentColorMap[aid] ?: colors.chart).copy(alpha = alpha)
+                                                    if (aIdx == lastNonZeroIdx) {
+                                                        drawRoundRect(
+                                                            color = segColor,
+                                                            topLeft = Offset(x, top),
+                                                            size = Size(barW, (accY - top).coerceAtLeast(1f)),
+                                                            cornerRadius = radius,
+                                                        )
+                                                    } else {
+                                                        drawRect(
+                                                            color = segColor,
+                                                            topLeft = Offset(x, top),
+                                                            size = Size(barW, (accY - top).coerceAtLeast(1f)),
+                                                        )
+                                                    }
+                                                    accY = top
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                            }
-                        }
-                    }
+                            },
+                    )
                 }
 
                 // X 轴稀疏刻度（首 / 中 / 尾）
@@ -2189,29 +2219,38 @@ private fun AgentBreakdownCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // 自定义 Canvas 环形图
-                Canvas(modifier = Modifier.size(88.dp)) {
-                    val strokeW = 13.dp.toPx()
-                    val inset = strokeW / 2f
-                    val arcSize = Size(size.width - strokeW, size.height - strokeW)
-                    var startAngle = -90f
-                    rows.forEachIndexed { idx, row ->
-                        val v = row.value ?: row.total.toDouble()
-                        val sweep = ((v / totalVal) * 360.0).toFloat()
-                        if (sweep > 0.5f) {
-                            drawArc(
-                                color = colors.chartSeries[idx % colors.chartSeries.size],
-                                startAngle = startAngle,
-                                sweepAngle = (sweep - 2f).coerceAtLeast(1f),
-                                useCenter = false,
-                                topLeft = Offset(inset, inset),
-                                size = arcSize,
-                                style = Stroke(width = strokeW, cap = StrokeCap.Butt),
-                            )
-                        }
-                        startAngle += sweep
-                    }
-                }
+                // 自定义 drawWithCache 环形图（缓存 Stroke 避免每帧分配）
+                Box(
+                    modifier = Modifier
+                        .size(88.dp)
+                        .drawWithCache {
+                            val strokeW = 13.dp.toPx()
+                            val inset = strokeW / 2f
+                            val arcTopLeft = Offset(inset, inset)
+                            val arcSize = Size(size.width - strokeW, size.height - strokeW)
+                            val ringStroke = Stroke(width = strokeW, cap = StrokeCap.Butt)
+                            onDrawBehind {
+                                var startAngle = -90f
+                                for (idx in rows.indices) {
+                                    val row = rows[idx]
+                                    val v = row.value ?: row.total.toDouble()
+                                    val sweep = ((v / totalVal) * 360.0).toFloat()
+                                    if (sweep > 0.5f) {
+                                        drawArc(
+                                            color = colors.chartSeries[idx % colors.chartSeries.size],
+                                            startAngle = startAngle,
+                                            sweepAngle = (sweep - 2f).coerceAtLeast(1f),
+                                            useCenter = false,
+                                            topLeft = arcTopLeft,
+                                            size = arcSize,
+                                            style = ringStroke,
+                                        )
+                                    }
+                                    startAngle += sweep
+                                }
+                            }
+                        },
+                )
 
                 // 右侧排行明细行
                 Column(
@@ -2496,7 +2535,7 @@ private fun TimeOfDayChartCard(
                     )
                 }
             } else {
-                Canvas(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(112.dp)
@@ -2506,54 +2545,51 @@ private fun TimeOfDayChartCard(
                                 val idx = ((offset.x / canvasW.toFloat()) * 24f).toInt().coerceIn(0, 23)
                                 onSelectHour(if (idx == selectedHour) null else idx)
                             }
+                        }
+                        .drawWithCache {
+                            val topPad = 8.dp.toPx()
+                            val bottomPad = 4.dp.toPx()
+                            val plotH = (size.height - topPad - bottomPad).coerceAtLeast(10f)
+                            val slotW = size.width / 24f
+                            val barW = (slotW * 0.68f).coerceAtLeast(3.dp.toPx())
+                            val radius = CornerRadius(3.dp.toPx())
+                            val baseLineStroke = 1.dp.toPx()
+                            val minBarH = 2.dp.toPx()
+                            val peakBg = colors.todPeak.copy(alpha = 0.07f)
+                            onDrawBehind {
+                                drawLine(
+                                    color = colors.lineSubtle,
+                                    start = Offset(0f, topPad + plotH),
+                                    end = Offset(size.width, topPad + plotH),
+                                    strokeWidth = baseLineStroke,
+                                )
+                                for (hour in 0 until 24) {
+                                    val v = values.getOrElse(hour) { 0.0 }
+                                    val x = slotW * hour + (slotW - barW) / 2f
+                                    val isPeak = hour in peakSet
+                                    val isSelected = selectedHour == hour
+                                    if (isPeak) {
+                                        drawRect(
+                                            color = peakBg,
+                                            topLeft = Offset(slotW * hour, topPad),
+                                            size = Size(slotW, plotH),
+                                        )
+                                    }
+                                    if (v > 0.0) {
+                                        val bh = ((v / maxVal) * plotH).toFloat().coerceAtLeast(minBarH)
+                                        val baseColor = if (isPeak) colors.todPeak else colors.todBar
+                                        val barAlpha = if (selectedHour != null && !isSelected) 0.35f else 1f
+                                        drawRoundRect(
+                                            color = baseColor.copy(alpha = barAlpha),
+                                            topLeft = Offset(x, topPad + plotH - bh),
+                                            size = Size(barW, bh),
+                                            cornerRadius = radius,
+                                        )
+                                    }
+                                }
+                            }
                         },
-                ) {
-                    val w = size.width
-                    val h = size.height
-                    val topPad = 8.dp.toPx()
-                    val bottomPad = 4.dp.toPx()
-                    val plotH = (h - topPad - bottomPad).coerceAtLeast(10f)
-                    val slotW = w / 24f
-                    val barW = (slotW * 0.68f).coerceAtLeast(3.dp.toPx())
-                    val radius = CornerRadius(3.dp.toPx())
-
-                    // 基线
-                    drawLine(
-                        color = colors.lineSubtle,
-                        start = Offset(0f, topPad + plotH),
-                        end = Offset(w, topPad + plotH),
-                        strokeWidth = 1.dp.toPx(),
-                    )
-
-                    // 24 根小时柱
-                    for (hour in 0 until 24) {
-                        val v = values.getOrElse(hour) { 0.0 }
-                        val x = slotW * hour + (slotW - barW) / 2f
-                        val isPeak = hour in peakSet
-                        val isSelected = selectedHour == hour
-
-                        // 最忙时段淡色底带
-                        if (isPeak) {
-                            drawRect(
-                                color = colors.todPeak.copy(alpha = 0.07f),
-                                topLeft = Offset(slotW * hour, topPad),
-                                size = Size(slotW, plotH),
-                            )
-                        }
-
-                        if (v > 0.0) {
-                            val bh = ((v / maxVal) * plotH).toFloat().coerceAtLeast(2.dp.toPx())
-                            val baseColor = if (isPeak) colors.todPeak else colors.todBar
-                            val barAlpha = if (selectedHour != null && !isSelected) 0.35f else 1f
-                            drawRoundRect(
-                                color = baseColor.copy(alpha = barAlpha),
-                                topLeft = Offset(x, topPad + plotH - bh),
-                                size = Size(barW, bh),
-                                cornerRadius = radius,
-                            )
-                        }
-                    }
-                }
+                )
 
                 // 0h / 6h / 12h / 18h / 24h 刻度栏
                 Row(
@@ -2761,52 +2797,95 @@ private fun YearActivityHeatmapCard(
                     }
                 }
 
-                // 53 列横向滚动矩阵
-                Row(
+                // 53 列 × 7 天热力图：单节点 drawWithCache + 单手势 O(1) 命中，替代 371 个独立 clickable Box 消除滚动掉帧
+                val cellStep = cellSize + cellGap
+                val gridWidthDp = if (columns.isEmpty()) 0.dp else cellStep * columns.size - cellGap
+                val gridHeightDp = cellStep * 7 - cellGap
+                val activityPalette = colors.activity
+                val selectedDayKey = selectedDay?.day
+                val selectedBorderColor = colors.ink
+
+                Column(
                     modifier = Modifier
                         .weight(1f)
                         .horizontalScroll(scrollState),
-                    horizontalArrangement = Arrangement.spacedBy(cellGap),
+                    verticalArrangement = Arrangement.spacedBy(cellGap),
                 ) {
-                    columns.forEachIndexed { colIdx, col ->
-                        Column(verticalArrangement = Arrangement.spacedBy(cellGap)) {
-                            Box(modifier = Modifier.height(15.dp), contentAlignment = Alignment.CenterStart) {
-                                val m = monthLabels.getOrElse(colIdx) { "" }
-                                if (m.isNotEmpty()) {
-                                    Text(
-                                        text = m,
-                                        style = KettuType.tag.copy(fontSize = 9.sp),
-                                        color = colors.ink3,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            col.forEach { cell ->
-                                if (cell == null) {
-                                    Spacer(Modifier.size(cellSize))
-                                } else {
-                                    val isSelected = selectedDay?.day == cell.day.day
-                                    val swatch = colors.activity[cell.level.coerceIn(0, colors.activity.lastIndex)]
-                                    Box(
-                                        modifier = Modifier
-                                            .size(cellSize)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(swatch)
-                                            .then(
-                                                if (isSelected) {
-                                                    Modifier.border(1.5.dp, colors.ink, RoundedCornerShape(3.dp))
-                                                } else {
-                                                    Modifier
-                                                },
-                                            )
-                                            .clickable {
-                                                onSelectDay(if (isSelected) null else cell.day)
-                                            },
-                                    )
-                                }
+                    // 仅放置 ~12 个非空月份标签，避免 53 个空列包裹节点
+                    Box(
+                        modifier = Modifier
+                            .width(gridWidthDp)
+                            .height(15.dp),
+                    ) {
+                        for (colIdx in monthLabels.indices) {
+                            val label = monthLabels[colIdx]
+                            if (label.isNotEmpty()) {
+                                Text(
+                                    text = label,
+                                    style = KettuType.tag.copy(fontSize = 9.sp),
+                                    color = colors.ink3,
+                                    maxLines = 1,
+                                    modifier = Modifier.offset(x = cellStep * colIdx),
+                                )
                             }
                         }
                     }
+
+                    Box(
+                        modifier = Modifier
+                            .width(gridWidthDp)
+                            .height(gridHeightDp)
+                            .pointerInput(columns, selectedDayKey) {
+                                val stepPx = cellStep.toPx()
+                                detectTapGestures { offset ->
+                                    if (stepPx <= 0f) return@detectTapGestures
+                                    val colIdx = (offset.x / stepPx).toInt()
+                                    val rowIdx = (offset.y / stepPx).toInt()
+                                    val tapped = columns.getOrNull(colIdx)?.getOrNull(rowIdx) ?: return@detectTapGestures
+                                    onSelectDay(if (selectedDayKey == tapped.day.day) null else tapped.day)
+                                }
+                            }
+                            .drawWithCache {
+                                val cellPx = cellSize.toPx()
+                                val stepPx = cellStep.toPx()
+                                val corner = CornerRadius(3.dp.toPx())
+                                val cellBoxSize = Size(cellPx, cellPx)
+                                val selStrokePx = 1.5.dp.toPx()
+                                val selStroke = Stroke(width = selStrokePx)
+                                val selInset = selStrokePx * 0.5f
+                                val selSize = Size(
+                                    (cellPx - selStrokePx).coerceAtLeast(0f),
+                                    (cellPx - selStrokePx).coerceAtLeast(0f),
+                                )
+                                onDrawBehind {
+                                    val maxIdx = activityPalette.lastIndex.coerceAtLeast(0)
+                                    for (colIdx in columns.indices) {
+                                        val col = columns[colIdx]
+                                        val x = colIdx * stepPx
+                                        for (rowIdx in col.indices) {
+                                            val cell = col[rowIdx] ?: continue
+                                            val y = rowIdx * stepPx
+                                            val swatch = activityPalette[cell.level.coerceIn(0, maxIdx)]
+                                            drawRoundRect(
+                                                color = swatch,
+                                                topLeft = Offset(x, y),
+                                                size = cellBoxSize,
+                                                cornerRadius = corner,
+                                            )
+                                            if (selectedDayKey != null && cell.day.day == selectedDayKey) {
+                                                drawRoundRect(
+                                                    color = selectedBorderColor,
+                                                    topLeft = Offset(x + selInset, y + selInset),
+                                                    size = selSize,
+                                                    cornerRadius = corner,
+                                                    style = selStroke,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                    )
                 }
             }
 

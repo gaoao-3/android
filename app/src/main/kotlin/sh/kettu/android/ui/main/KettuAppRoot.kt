@@ -49,6 +49,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -56,6 +58,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -69,10 +72,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -86,11 +91,15 @@ import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -142,6 +151,7 @@ import sh.kettu.android.ui.glass.GlassInnerShadow
 import sh.kettu.android.ui.glass.GlassShadow
 import sh.kettu.android.ui.glass.GlassSurfaceRole
 import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
+import sh.kettu.android.ui.glass.LocalMainTopBarHeight
 import sh.kettu.android.ui.glass.SurfaceMaterial
 import sh.kettu.android.ui.glass.drawGlassBackdrop
 import sh.kettu.android.ui.glass.glassBackdropSource
@@ -702,52 +712,82 @@ private fun PhoneMainShell(
                     }
                 },
         ) {
+            val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
+            val useGlassTopBar = effectiveMaterial != SurfaceMaterial.Solid
             val dockBgColor = colors.app
             val dockBackdrop = rememberGlassBackdrop {
                 drawRect(dockBgColor)
                 drawContent()
             }
-            val captureDockBackdrop = LocalEffectiveSurfaceMaterial.current.requiresBackdropCapture && !rootFullyOccluded
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .glassBackdropSource(dockBackdrop, enabled = captureDockBackdrop),
-            ) {
+            val captureDockBackdrop = effectiveMaterial.requiresBackdropCapture && !rootFullyOccluded
+            val density = LocalDensity.current
+            val defaultTopBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 54.dp
+            var measuredTopBarPx by remember { mutableIntStateOf(0) }
+            val floatingTopBarHeight = if (useGlassTopBar) {
+                if (measuredTopBarPx > 0) with(density) { measuredTopBarPx.toDp() } else defaultTopBarHeight
+            } else {
+                0.dp
+            }
+
+            if (useGlassTopBar) {
+                CompositionLocalProvider(LocalMainTopBarHeight provides floatingTopBarHeight) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .glassBackdropSource(dockBackdrop, enabled = captureDockBackdrop),
+                    ) {
+                        RetainedTabTransitionHost(
+                            activeSection = section,
+                            app = app,
+                            onNavigate = onNavigate,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+
+                // Floating Liquid Glass top bar (avatar medallion + scope pill + overview/search pills)
+                // sampling live pixels from the shared `dockBackdrop` with zero extra capture pass.
                 PhoneUnifiedTopBar(
                     hostFilter = hostFilter,
                     computerMenuOpen = computerMenuOpen,
                     hostPairs = hostPairs,
                     profile = profile,
                     overviewAttention = overviewAttention,
+                    backdrop = dockBackdrop,
+                    suppressHeavyScrim = section == AppSection.Usage,
                     onOpenYou = { onNavigate(AppRoute.You) },
                     onOpenComputerMenu = onOpenComputerMenu,
                     onOpenOverview = { onNavigate(AppRoute.Overview) },
                     onOpenSearch = { onNavigate(AppRoute.Search) },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .onSizeChanged { measuredTopBarPx = it.height },
                 )
-                Box(modifier = Modifier.weight(1f)) {
-                    AnimatedContent(
-                        targetState = section,
-                        modifier = Modifier.fillMaxSize(),
-                        transitionSpec = {
-                            val forward = targetState.ordinal >= initialState.ordinal
-                            val drift = if (forward) 1 else -1
-                            (fadeIn(tween(190, delayMillis = 35, easing = KettuMotion.DecelerateEasing)) +
-                                scaleIn(KettuMotion.tabSpringFloat(), initialScale = 0.984f) +
-                                slideInHorizontally(KettuMotion.tabSpringIntOffset()) { drift * (it / 14) })
-                                .togetherWith(
-                                    fadeOut(tween(95, easing = KettuMotion.StandardEasing)) +
-                                        scaleOut(tween(160, easing = KettuMotion.DecelerateEasing), targetScale = 0.988f) +
-                                        slideOutHorizontally(tween(160, easing = KettuMotion.DecelerateEasing)) { -drift * (it / 18) },
-                                ) using null
-                        },
-                        label = "primary_tab_switch",
-                    ) { targetSection ->
-                        PrimarySectionContent(
-                            section = targetSection,
-                            app = app,
-                            onNavigate = onNavigate,
-                        )
-                    }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .glassBackdropSource(dockBackdrop, enabled = captureDockBackdrop),
+                ) {
+                    PhoneUnifiedTopBar(
+                        hostFilter = hostFilter,
+                        computerMenuOpen = computerMenuOpen,
+                        hostPairs = hostPairs,
+                        profile = profile,
+                        overviewAttention = overviewAttention,
+                        backdrop = null,
+                        suppressHeavyScrim = false,
+                        onOpenYou = { onNavigate(AppRoute.You) },
+                        onOpenComputerMenu = onOpenComputerMenu,
+                        onOpenOverview = { onNavigate(AppRoute.Overview) },
+                        onOpenSearch = { onNavigate(AppRoute.Search) },
+                    )
+                    RetainedTabTransitionHost(
+                        activeSection = section,
+                        app = app,
+                        onNavigate = onNavigate,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
                 }
             }
 
@@ -1017,6 +1057,109 @@ private fun PhoneMainShell(
     }
 }
 
+/**
+ * Lazily retains each visited bottom-dock tab so switching between Sessions / Bots / Artifacts /
+ * Usage never destroys and re-inflates LazyColumns, PullToRefreshBox, or Charts on frame 1.
+ *
+ * Inactive tabs are unplaced (`layout(0, 0) {}`), eliminating all measure/draw/GPU/hit-test overhead
+ * while preserving composition slot tables and scroll positions, and active/exiting transitions run
+ * strictly in the Draw phase (`placeWithLayer`) for locked 120 Hz glides.
+ */
+@Composable
+private fun RetainedTabTransitionHost(
+    activeSection: AppSection,
+    app: AppModel,
+    onNavigate: (AppRoute) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var visitedSections by remember { mutableStateOf(setOf(activeSection)) }
+    var previousSection by remember { mutableStateOf<AppSection?>(null) }
+    var settledSection by remember { mutableStateOf(activeSection) }
+    var driftDir by remember { mutableIntStateOf(1) }
+    val transitionProgress = remember { Animatable(1f) }
+
+    val retainedSections = remember(visitedSections, activeSection) {
+        if (activeSection in visitedSections) visitedSections else visitedSections + activeSection
+    }
+
+    LaunchedEffect(activeSection) {
+        if (activeSection !in visitedSections) {
+            visitedSections = visitedSections + activeSection
+        }
+        if (activeSection != settledSection) {
+            previousSection = settledSection
+            driftDir = if (activeSection.ordinal >= settledSection.ordinal) 1 else -1
+            settledSection = activeSection
+            transitionProgress.snapTo(0f)
+            transitionProgress.animateTo(1f, KettuMotion.tabSpringFloat())
+            previousSection = null
+        }
+    }
+
+    val pendingSwitch = activeSection != settledSection
+    val activeExitSection = if (pendingSwitch) settledSection else previousSection
+    val effectiveDrift = if (pendingSwitch) {
+        if (activeSection.ordinal >= settledSection.ordinal) 1 else -1
+    } else {
+        driftDir
+    }
+
+    Box(modifier = modifier) {
+        AppSection.entries.forEach { tabSection ->
+            if (tabSection in retainedSections) {
+                key(tabSection) {
+                    val isActive = tabSection == activeSection
+                    val isExiting = tabSection == activeExitSection && !isActive
+                    val isPlaced = isActive || isExiting
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .layout { measurable, constraints ->
+                                // Always measure (O(1) cached when unchanged) so LazyColumn/SubcomposeLayout
+                                // slots stay warm across tab switches; skip placement when inactive so hidden
+                                // tabs incur zero draw, GPU, backdrop, hit-test, or semantics cost.
+                                val placeable = measurable.measure(constraints)
+                                if (!isPlaced) {
+                                    layout(placeable.width, placeable.height) {}
+                                } else {
+                                    layout(placeable.width, placeable.height) {
+                                        placeable.placeWithLayer(
+                                            x = 0,
+                                            y = 0,
+                                            zIndex = if (isActive) 1f else 0f,
+                                        ) {
+                                            val p = if (pendingSwitch) 0f else transitionProgress.value.coerceIn(0f, 1f)
+                                            if (isActive && p < 0.999f) {
+                                                val inv = 1f - p
+                                                translationX = effectiveDrift * (placeable.width / 14f) * inv
+                                                val s = 0.984f + 0.016f * p
+                                                scaleX = s
+                                                scaleY = s
+                                                alpha = ((p - 0.12f) / 0.88f).coerceIn(0f, 1f)
+                                            } else if (isExiting) {
+                                                translationX = -effectiveDrift * (placeable.width / 18f) * p
+                                                val s = 1f - 0.014f * p
+                                                scaleX = s
+                                                scaleY = s
+                                                alpha = (1f - p * 1.9f).coerceIn(0f, 1f)
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                    ) {
+                        PrimarySectionContent(
+                            section = tabSection,
+                            app = app,
+                            onNavigate = onNavigate,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun PhoneUnifiedTopBar(
     hostFilter: String?,
@@ -1024,28 +1167,59 @@ private fun PhoneUnifiedTopBar(
     hostPairs: List<Pair<HostModel, HostUiState>>,
     profile: AccountProfile?,
     overviewAttention: Int,
+    backdrop: GlassBackdrop? = null,
+    suppressHeavyScrim: Boolean = false,
     onOpenYou: () -> Unit,
     onOpenComputerMenu: () -> Unit,
     onOpenOverview: () -> Unit,
     onOpenSearch: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
+    val useGlass = effectiveMaterial != SurfaceMaterial.Solid
+    val pillRole = GlassSurfaceRole.TopBarPill
     val selectedPair = remember(hostFilter, hostPairs) {
         hostFilter?.let { id -> hostPairs.firstOrNull { it.first.id == id } }
     }
+    val topBarBgModifier = if (useGlass && backdrop != null) {
+        val scrimBrush = if (suppressHeavyScrim) {
+            // Usage tab already provides a unified Gaussian blur veil from y = 0; only keep a
+            // gentle status-bar readability safeguard at the very top edge so there is zero seam.
+            Brush.verticalGradient(
+                0f to colors.app.copy(alpha = if (colors.isDark) 0.78f else 0.82f),
+                0.38f to colors.app.copy(alpha = if (colors.isDark) 0.24f else 0.26f),
+                1f to Color.Transparent,
+            )
+        } else {
+            Brush.verticalGradient(
+                0f to colors.app.copy(alpha = 0.99f),
+                0.38f to colors.app.copy(alpha = if (colors.isDark) 0.92f else 0.90f),
+                0.68f to colors.app.copy(alpha = if (colors.isDark) 0.44f else 0.38f),
+                1f to Color.Transparent,
+            )
+        }
+        Modifier.background(scrimBrush)
+    } else {
+        Modifier.background(colors.app)
+    }
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .background(colors.app)
+            .then(topBarBgModifier)
             .statusBarsPadding()
             .height(54.dp)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 左侧用户头像按钮（进 AppRoute.You）
-        UserAvatarButton(profile = profile, onClick = onOpenYou)
+        // 左侧用户头像按钮（进 AppRoute.You），玻璃模式下呈现浮起玻璃圆环 / 实时折射玻璃圆钮
+        UserAvatarButton(
+            profile = profile,
+            backdrop = backdrop,
+            onClick = onOpenYou,
+        )
 
         // 紧邻头像的电脑范围选择胶囊（1:1 复刻 iOS TabTopBar.ComputerScope：默认始终显示「所有电脑」）
         val scopePillInteraction = remember { MutableInteractionSource() }
@@ -1056,7 +1230,8 @@ private fun PhoneUnifiedTopBar(
                 .height(38.dp)
                 .kettuGlassSurface(
                     shape = CircleShape,
-                    role = GlassSurfaceRole.TopBarPill,
+                    role = pillRole,
+                    backdrop = backdrop,
                     interactiveHighlight = scopePillHighlight,
                 )
                 .clip(CircleShape)
@@ -1119,6 +1294,7 @@ private fun PhoneUnifiedTopBar(
         ) {
             val overviewLabel = KettuStrings.t("Overview")
             val overviewInteraction = remember { MutableInteractionSource() }
+            val overviewHighlight = rememberInteractiveGlassHighlight()
             Box(
                 modifier = Modifier
                     .size(48.dp)
@@ -1137,8 +1313,13 @@ private fun PhoneUnifiedTopBar(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .kettuGlassSurface(shape = CircleShape, role = GlassSurfaceRole.TopBarPill),
+                        .size(38.dp)
+                        .kettuGlassSurface(
+                            shape = CircleShape,
+                            role = pillRole,
+                            backdrop = backdrop,
+                            interactiveHighlight = overviewHighlight,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     KettuIconView(icon = KettuIcon.Overview, size = 17.dp, tint = colors.ink)
@@ -1156,6 +1337,7 @@ private fun PhoneUnifiedTopBar(
             }
             val searchLabel = KettuStrings.t("Search")
             val searchInteraction = remember { MutableInteractionSource() }
+            val searchHighlight = rememberInteractiveGlassHighlight()
             Box(
                 modifier = Modifier
                     .size(48.dp)
@@ -1174,8 +1356,13 @@ private fun PhoneUnifiedTopBar(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .kettuGlassSurface(shape = CircleShape, role = GlassSurfaceRole.TopBarPill),
+                        .size(38.dp)
+                        .kettuGlassSurface(
+                            shape = CircleShape,
+                            role = pillRole,
+                            backdrop = backdrop,
+                            interactiveHighlight = searchHighlight,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     KettuIconView(icon = KettuIcon.Search, size = 17.dp, tint = colors.ink)
@@ -1188,11 +1375,18 @@ private fun PhoneUnifiedTopBar(
 @Composable
 private fun UserAvatarButton(
     profile: AccountProfile?,
+    backdrop: GlassBackdrop? = null,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
+    val useGlass = LocalEffectiveSurfaceMaterial.current != SurfaceMaterial.Solid
     val accountLabel = KettuStrings.t("Account")
     val interaction = remember { MutableInteractionSource() }
+    val avatarHighlight = rememberInteractiveGlassHighlight()
+    val avatar = profile?.avatarUrl
+    val hasPhoto = !avatar.isNullOrBlank()
+    val pillRole = GlassSurfaceRole.TopBarPill
+
     Box(
         modifier = Modifier
             .size(48.dp)
@@ -1209,31 +1403,97 @@ private fun UserAvatarButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(colors.subtle)
-                .border(0.5.dp, colors.line, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            val avatar = profile?.avatarUrl
-            if (!avatar.isNullOrBlank()) {
+        if (hasPhoto && useGlass) {
+            // Photo avatar framed as a floating Liquid Glass medallion with soft elevation shadow
+            // and 45° directional specular glass bezel matching the adjacent glass pills.
+            val ringTop = Color.White.copy(alpha = if (colors.isDark) 0.42f else 0.95f)
+            val ringMid = Color.White.copy(alpha = if (colors.isDark) 0.14f else 0.42f)
+            val ringBot = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.12f)
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .shadow(
+                        elevation = 8.dp,
+                        shape = CircleShape,
+                        ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.16f),
+                        spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.50f else 0.18f),
+                    )
+                    .clip(CircleShape)
+                    .background(colors.subtle)
+                    .drawWithContent {
+                        drawContent()
+                        val strokePx = 1.4.dp.toPx()
+                        val radius = (size.minDimension - strokePx) * 0.5f
+                        drawCircle(
+                            brush = Brush.linearGradient(
+                                0f to ringTop,
+                                0.5f to ringMid,
+                                1f to ringBot,
+                                start = Offset(0f, 0f),
+                                end = Offset(size.width, size.height),
+                            ),
+                            radius = radius,
+                            style = Stroke(width = strokePx),
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
                 AsyncImage(
                     model = avatar,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
-            } else if (profile != null) {
-                val initial = profile.displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "K"
-                Text(
-                    text = initial,
-                    style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                )
-            } else {
-                KettuIconView(icon = KettuIcon.User, size = 18.dp, tint = colors.ink2)
+            }
+        } else if (useGlass) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .kettuGlassSurface(
+                        shape = CircleShape,
+                        role = pillRole,
+                        backdrop = backdrop,
+                        interactiveHighlight = avatarHighlight,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (profile != null) {
+                    val initial = profile.displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "K"
+                    Text(
+                        text = initial,
+                        style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                    )
+                } else {
+                    KettuIconView(icon = KettuIcon.User, size = 18.dp, tint = colors.ink)
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(colors.subtle)
+                    .border(0.5.dp, colors.line, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (hasPhoto) {
+                    AsyncImage(
+                        model = avatar,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (profile != null) {
+                    val initial = profile.displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "K"
+                    Text(
+                        text = initial,
+                        style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                    )
+                } else {
+                    KettuIconView(icon = KettuIcon.User, size = 18.dp, tint = colors.ink2)
+                }
             }
         }
     }

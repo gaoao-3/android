@@ -56,6 +56,7 @@ import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.glass.LocalMainTopBarHeight
 import sh.kettu.android.ui.settings.SettingsTopBar
 import sh.kettu.kit.model.BotChannelView
 import sh.kettu.kit.model.BotView
@@ -129,18 +130,20 @@ fun BotsListScreen(
             .forEach { it.first.scheduleRefresh() }
     }
 
+    val mainTopBarHeight = if (isTabRoot) LocalMainTopBarHeight.current else 0.dp
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(if (isTabRoot) colors.app else colors.desk)
             .then(if (isTabRoot) Modifier else Modifier.navigationBarsPadding()),
     ) {
-        if (isTabRoot) {
-            // Inline tab-root header matching sibling primary tabs (KettuAppRoot draws top & bottom bars).
+        if (isTabRoot && botItems.isEmpty()) {
+            // Inline tab-root header when empty (when non-empty, header scrolls inside LazyColumn
+            // so cards glide full-bleed beneath the floating Liquid Glass top bar).
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = mainTopBarHeight + 8.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -177,7 +180,7 @@ fun BotsListScreen(
                     KettuIconView(icon = KettuIcon.Refresh, size = 15.dp, tint = colors.ink)
                 }
             }
-        } else {
+        } else if (!isTabRoot) {
             SettingsTopBar(
                 title = KettuStrings.t("Bots"),
                 subtitle = subtitle,
@@ -210,11 +213,55 @@ fun BotsListScreen(
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
-                    top = if (isTabRoot) 8.dp else 14.dp,
+                    top = if (isTabRoot) mainTopBarHeight + 8.dp else 14.dp,
                     bottom = if (isTabRoot) 112.dp else 32.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (isTabRoot) {
+                    item(key = "bots_tab_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = KettuStrings.t("Bots"),
+                                    style = KettuType.pageTitle,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!subtitle.isNullOrBlank()) {
+                                    Text(
+                                        text = subtitle,
+                                        style = KettuType.facts,
+                                        color = colors.ink3,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.card)
+                                    .border(0.5.dp, colors.line, CircleShape)
+                                    .clickable(onClick = ::refreshVisibleHosts),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                KettuIconView(icon = KettuIcon.Refresh, size = 15.dp, tint = colors.ink)
+                            }
+                        }
+                    }
+                }
                 items(botItems, key = { it.stableKey }) { item ->
                     BotDirectoryCard(
                         item = item,

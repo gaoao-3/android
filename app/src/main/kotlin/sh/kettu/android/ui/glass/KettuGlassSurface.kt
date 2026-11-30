@@ -150,22 +150,22 @@ enum class GlassSurfaceRole(
         innerShadowRadiusDp = 10f,
     ),
 
-    /** Top bar pills that sit over app background without a scrolling backdrop layer behind them. */
+    /** Top bar pills with crisp single-pass AGSL lens refraction (no heavy 7-tap dispersion). */
     TopBarPill(
-        refractionHeightDp = 10f,
-        refractionAmountDp = 16f,
-        liquidBlurDp = 3f,
-        frostedBlurDp = 12f,
+        refractionHeightDp = 12f,
+        refractionAmountDp = 18f,
+        liquidBlurDp = 4.5f,
+        frostedBlurDp = 14f,
         chromaticAberration = false,
-        lightLiquidTintAlpha = 0.78f,
-        darkLiquidTintAlpha = 0.74f,
-        lightBlurTintAlpha = 0.82f,
-        darkBlurTintAlpha = 0.78f,
-        lightTranslucentAlpha = 0.86f,
-        darkTranslucentAlpha = 0.84f,
-        shadowRadiusDp = 8f,
-        shadowElevationDp = 3f,
-        innerShadowRadiusDp = 6f,
+        lightLiquidTintAlpha = 0.56f,
+        darkLiquidTintAlpha = 0.52f,
+        lightBlurTintAlpha = 0.72f,
+        darkBlurTintAlpha = 0.68f,
+        lightTranslucentAlpha = 0.84f,
+        darkTranslucentAlpha = 0.82f,
+        shadowRadiusDp = 12f,
+        shadowElevationDp = 5f,
+        innerShadowRadiusDp = 7f,
     ),
 }
 

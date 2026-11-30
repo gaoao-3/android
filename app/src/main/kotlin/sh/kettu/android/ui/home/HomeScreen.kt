@@ -103,6 +103,7 @@ import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.ConnectionStatusDot
 import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.glass.LocalMainTopBarHeight
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.kit.account.AccountStatus
 import sh.kettu.android.ui.common.KettuButton
@@ -695,12 +696,13 @@ fun HomeScreen(
         }
     }
 
+    val mainTopBarHeight = LocalMainTopBarHeight.current
     LazyColumn(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app),
-        contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp),
+        contentPadding = PaddingValues(top = mainTopBarHeight + 4.dp, bottom = 104.dp),
     ) {
         // 顶部两行问候语
         item(key = "greeting") {
