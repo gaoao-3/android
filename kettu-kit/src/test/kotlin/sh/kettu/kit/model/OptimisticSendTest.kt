@@ -248,5 +248,70 @@ class OptimisticSendTest {
         assertTrue(tracker.cancel(opt.id, thread))
         assertFalse(tracker.hasPending)
         assertEquals(listOf("u0"), thread.order)
+        assertTrue(tracker.keyAliases.isEmpty())
+    }
+
+    @Test
+    fun `回声结算后保留乐观条目键别名并在截断时清理`() {
+        val thread = initialThread(userEntryJson("u0", listOf(UserContent.Text("开场")), at = 1000.0))
+        val tracker = OptimisticSendTracker()
+        val content = listOf(UserContent.Text("ok，聊天页面也搞搞效果😁"))
+        val opt = tracker.beginSend(content, thread, sentAtMs = 5000L)
+
+        val echoBatch = PatchBatch(
+            sessionId = "s-opt",
+            seq = 2,
+            patches = listOf(
+                Patch.EntryAdd(
+                    userEntryJson(
+                        id = "e:142",
+                        content = content,
+                        at = 5020.0,
+                        device = FromDevice(id = "phone-1", name = "PLG110"),
+                    ),
+                ),
+            ),
+        )
+        thread.apply(listOf(echoBatch))
+        tracker.onPatchesApplied(thread, listOf(echoBatch), ownDeviceId = "phone-1")
+
+        assertFalse(tracker.hasPending)
+        assertEquals(listOf("u0", "e:142"), thread.order)
+        assertEquals(opt.id, tracker.keyAliases["e:142"])
+        assertEquals(opt.id, tracker.stableEntryId("e:142"))
+
+        // Rewinding past e:142 prunes the obsolete alias cleanly.
+        val truncateBatch = PatchBatch(
+            sessionId = "s-opt",
+            seq = 3,
+            patches = listOf(Patch.ThreadTruncate("e:142")),
+        )
+        thread.apply(listOf(truncateBatch))
+        tracker.onPatchesApplied(thread, listOf(truncateBatch), ownDeviceId = "phone-1")
+        assertTrue(tracker.keyAliases.isEmpty())
+        assertEquals("e:142", tracker.stableEntryId("e:142"))
+    }
+
+    @Test
+    fun `快照回声结算同样记录键别名`() {
+        val thread = initialThread(userEntryJson("u0", listOf(UserContent.Text("旧消息")), at = 1000.0))
+        val tracker = OptimisticSendTracker()
+        val content = listOf(UserContent.Text("刷新后结算"))
+        val opt = tracker.beginSend(content, thread, sentAtMs = 6000L)
+
+        val reloaded = ThreadState.fromSnapshot(
+            SessionSnapshot(
+                session = sampleSessionJson(),
+                entries = listOf(
+                    userEntryJson("u0", listOf(UserContent.Text("旧消息")), at = 1000.0),
+                    userEntryJson("e:200", content, at = 6010.0, device = FromDevice("phone-1", "PLG110")),
+                ),
+                seq = 8,
+            ),
+        )
+        tracker.onSnapshotLoaded(reloaded, ownDeviceId = "phone-1")
+
+        assertFalse(tracker.hasPending)
+        assertEquals(opt.id, tracker.keyAliases["e:200"])
     }
 }

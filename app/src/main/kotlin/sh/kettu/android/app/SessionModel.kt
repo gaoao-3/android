@@ -101,6 +101,11 @@ data class SessionUiState(
     val rewinding: Boolean = false,
     /** True while `sessions.putBack` is in flight, disabling the Put back button. */
     val puttingBack: Boolean = false,
+    /**
+     * Maps settled host entry IDs back to the optimistic entry ID they replaced so LazyColumn
+     * keeps the same item key across optimistic-to-real handoff without animating a duplicate bubble.
+     */
+    val entryKeyAliases: Map<String, String> = emptyMap(),
 ) {
     /** The composer holds something to send. */
     val hasDraftPayload: Boolean
@@ -144,13 +149,17 @@ data class SessionUiState(
         get() = olderCursor != null
 
     /** 返回同步了最新线程修订号与不可变条目快照的新 UI 状态。 */
-    internal fun withThread(next: ThreadState?): SessionUiState = copy(
+    internal fun withThread(
+        next: ThreadState?,
+        entryKeyAliases: Map<String, String> = this.entryKeyAliases,
+    ): SessionUiState = copy(
         thread = next,
         threadRevision = next?.revision ?: 0L,
         entries = next?.entries ?: emptyList(),
         sessionView = next?.session,
         olderCursor = next?.older,
         snapshotPlanEntry = next?.planEntry,
+        entryKeyAliases = entryKeyAliases,
     )
 
     /** Every request in the session that waits for an answer, workflow suggestions included. */
@@ -272,7 +281,9 @@ class SessionModel(
                 val thread = ThreadState.fromCached(cached)
                 optimistic.onSnapshotLoaded(thread, host.ownDeviceId)
                 toolTimes.observe(thread, nowMs())
-                _state.update { it.withThread(thread).copy(summary = host.sessionSummary(ref.sessionId)) }
+                _state.update {
+                    it.withThread(thread, optimistic.keyAliases).copy(summary = host.sessionSummary(ref.sessionId))
+                }
             }
         }
         watchSent = true
@@ -291,7 +302,7 @@ class SessionModel(
                         toolTimes.observe(cachedThread, nowMs())
                         _state.update { cur ->
                             if (cur.thread == null) {
-                                cur.withThread(cachedThread).copy(
+                                cur.withThread(cachedThread, optimistic.keyAliases).copy(
                                     summary = host.sessionSummary(ref.sessionId) ?: cur.summary,
                                     loading = false,
                                 )
@@ -317,7 +328,7 @@ class SessionModel(
                 optimistic.onSnapshotLoaded(thread, host.ownDeviceId)
                 toolTimes.observe(thread, nowMs())
                 _state.update { cur ->
-                    cur.withThread(thread).copy(
+                    cur.withThread(thread, optimistic.keyAliases).copy(
                         summary = host.sessionSummary(ref.sessionId) ?: cur.summary,
                         loading = false,
                     )
@@ -442,10 +453,14 @@ class SessionModel(
         lastPatchFlushMs = nowMs()
         Traces.section(Traces.APPLY_PATCHES) {
             runCatching {
+                val prevSeq = cur.seq
                 cur.apply(batches, partial = cur.older != null)
-                optimistic.onPatchesApplied(cur, batches, host.ownDeviceId)
+                val appliedBatches = batches.filter { it.seq > prevSeq }
+                if (appliedBatches.isNotEmpty()) {
+                    optimistic.onPatchesApplied(cur, appliedBatches, host.ownDeviceId)
+                }
                 toolTimes.observe(cur, nowMs())
-                _state.update { it.withThread(cur) }
+                _state.update { it.withThread(cur, optimistic.keyAliases) }
                 host.cacheThread(cur)
             }.onFailure {
                 // 补丁序号断层时静默拉取最新快照对齐
@@ -469,7 +484,10 @@ class SessionModel(
                 discardPendingPatches()
                 optimistic.onSnapshotLoaded(next, host.ownDeviceId)
                 toolTimes.observe(next, nowMs())
-                _state.update { it.withThread(next).copy(summary = host.sessionSummary(ref.sessionId) ?: it.summary) }
+                _state.update {
+                    it.withThread(next, optimistic.keyAliases)
+                        .copy(summary = host.sessionSummary(ref.sessionId) ?: it.summary)
+                }
                 host.cacheThread(next)
             }
         }
@@ -980,7 +998,7 @@ class SessionModel(
                     } else {
                         cur.pendingConfigPicks
                     }
-                    cur.withThread(next).copy(
+                    cur.withThread(next, optimistic.keyAliases).copy(
                         summary = host.sessionSummary(ref.sessionId) ?: cur.summary,
                         pendingConfigPicks = nextPending,
                     )

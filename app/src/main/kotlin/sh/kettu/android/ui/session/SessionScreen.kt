@@ -78,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -128,11 +129,14 @@ import sh.kettu.android.ui.bots.BotHandoffRow
 import sh.kettu.android.ui.bots.BotWorkAttributionChip
 import sh.kettu.android.ui.bots.resolveBotSessionSourceLabel
 import sh.kettu.android.ui.common.AlertDialog
+import sh.kettu.android.ui.glass.GlassBackdrop
 import sh.kettu.android.ui.glass.GlassSurfaceRole
 import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
+import sh.kettu.android.ui.glass.SurfaceMaterial
 import sh.kettu.android.ui.glass.glassBackdropSource
 import sh.kettu.android.ui.glass.kettuGlassSurface
 import sh.kettu.android.ui.glass.rememberGlassBackdrop
+import sh.kettu.android.ui.glass.rememberInteractiveGlassHighlight
 import sh.kettu.android.ui.common.AttentionCountBadge
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.ConnectionStatusDot
@@ -395,6 +399,7 @@ fun SessionScreen(
     val asked = pageAsked
     if (asked != null && sessionState.olderCursor != asked) {
         val items = timelineItems
+        val keyAliases = sessionState.entryKeyAliases
         val headerCount = if (sessionState.hasOlder) 1 else 0
         SideEffect {
             // The layout is still the one from before the page landed: where the reader is now, not
@@ -402,7 +407,7 @@ fun SessionScreen(
             // an entry holds the place.
             val top = listState.layoutInfo.visibleItemsInfo
                 .firstOrNull { (it.key as? String)?.startsWith("entry:") == true }
-            val index = top?.let { t -> items.indexOfFirst { it.stableKey == t.key } } ?: -1
+            val index = top?.let { t -> items.indexOfFirst { it.displayKey(keyAliases) == t.key } } ?: -1
             if (top != null && index >= 0) listState.requestScrollToItem(index + headerCount, -top.offset)
             pageAsked = null
         }
@@ -659,12 +664,24 @@ fun SessionScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.app),
-    ) {
-        // 1. 顶部导航栏
+    val openFailure = sessionState.error?.takeIf { sessionState.thread == null }
+    val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
+    val useGlassChrome = effectiveMaterial != SurfaceMaterial.Solid
+    val threadBgColor = colors.app
+    val chatBackdrop = rememberGlassBackdrop {
+        drawRect(threadBgColor)
+        drawContent()
+    }
+    val captureChatBackdrop = effectiveMaterial.requiresBackdropCapture
+    val showJumpToBottom = !isNearBottom && timelineItems.isNotEmpty()
+    val density = LocalDensity.current
+    var topChromeHeightPx by remember { mutableIntStateOf(0) }
+    var bottomChromeHeightPx by remember { mutableIntStateOf(0) }
+    val topPadDp = if (topChromeHeightPx > 0) with(density) { topChromeHeightPx.toDp() } else 96.dp
+    val bottomPadDp = if (bottomChromeHeightPx > 0) with(density) { bottomChromeHeightPx.toDp() } else 148.dp
+
+    val topChrome: @Composable () -> Unit = {
+        // 1. 顶部导航栏（液态玻璃模式下为悬浮三段式玻璃胶囊）
         SessionTopBar(
             agentId = agentId,
             title = title,
@@ -672,6 +689,7 @@ fun SessionScreen(
             prNumber = summary?.pr?.number,
             otherWaitingCount = otherWaitingCount,
             isRunning = sessionState.isRunning,
+            backdrop = chatBackdrop,
             onBack = onBack,
             onTitleClick = { showTitleMenu = true },
             onPanelsClick = { showPanelsSheet = true },
@@ -839,24 +857,27 @@ fun SessionScreen(
                 },
             )
         }
+    }
 
-        // 3. 中部对话流 + 右侧消息大纲快速滚动条 + 跳到底部浮钮
-        val openFailure = sessionState.error?.takeIf { sessionState.thread == null }
-        val threadBgColor = colors.app
-        val threadBackdrop = rememberGlassBackdrop {
-            drawRect(threadBgColor)
-            drawContent()
-        }
-        val showJumpToBottom = !isNearBottom && timelineItems.isNotEmpty()
-        val captureThreadBackdrop = LocalEffectiveSurfaceMaterial.current.requiresBackdropCapture && showJumpToBottom
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.app),
+    ) {
+        // 3. 全屏底层对话流（供顶部悬浮玻璃导航栏、底部悬浮玻璃输入卡与回到底部胶囊统一实时折射/模糊）
         Box(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxSize()
+                .glassBackdropSource(chatBackdrop, enabled = captureChatBackdrop),
         ) {
             // Opening until its thread was read or failed, so it never shows as empty before that.
             if (sessionState.thread == null && openFailure == null) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = topPadDp, bottom = bottomPadDp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -866,22 +887,33 @@ fun SessionScreen(
                     }
                 }
             } else if (openFailure != null) {
-                SessionOpenFailure(message = openFailure, onRetry = { sessionModel.open() })
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = topPadDp, bottom = bottomPadDp),
+                ) {
+                    SessionOpenFailure(message = openFailure, onRetry = { sessionModel.open() })
+                }
             } else if (timelineItems.isEmpty()) {
-                EmptySessionPlaceholder(
-                    agentId = agentId,
-                    agentName = hostState.agents.firstOrNull { it.id == agentId }?.name ?: agentId,
-                    projectFolder = projectFolder,
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = topPadDp, bottom = bottomPadDp),
+                ) {
+                    EmptySessionPlaceholder(
+                        agentId = agentId,
+                        agentName = hostState.agents.firstOrNull { it.id == agentId }?.name ?: agentId,
+                        projectFolder = projectFolder,
+                    )
+                }
             } else {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .glassBackdropSource(threadBackdrop, enabled = captureThreadBackdrop)
                         .nestedScroll(readerScroll)
                         .testTag("thread"),
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 18.dp),
+                    contentPadding = PaddingValues(top = topPadDp + 8.dp, bottom = bottomPadDp + 18.dp),
                 ) {
                     // 顶部加载更早历史按钮
                     if (sessionState.hasOlder) {
@@ -914,16 +946,20 @@ fun SessionScreen(
                     }
 
                     // 对话流全部时间线条目
+                    // Disable fadeOutSpec here: in an auto-scrolling LazyColumn, LazyLayoutItemAnimator
+                    // draws disappearing items at their frozen pre-scroll offset behind active content,
+                    // which leaves ghost bubbles overlapping newly scrolled rows (e.g. device footnote / working footer).
+                    val entryKeyAliases = sessionState.entryKeyAliases
                     items(
                         items = timelineItems,
-                        key = { it.stableKey },
+                        key = { it.displayKey(entryKeyAliases) },
                         contentType = { it.contentType },
                     ) { item ->
                         Box(
                             modifier = Modifier.animateItem(
                                 fadeInSpec = KettuMotion.effectFast(),
                                 placementSpec = KettuMotion.spatialSpringIntOffset(),
-                                fadeOutSpec = KettuMotion.effectExit(),
+                                fadeOutSpec = null,
                             ),
                         ) {
                         when (item) {
@@ -996,6 +1032,7 @@ fun SessionScreen(
                                         } else {
                                             null
                                         },
+                                        stableKey = item.displayKey(entryKeyAliases),
                                     )
 
                                     is ThreadEntry.Agent -> AgentReplyBlock(
@@ -1207,7 +1244,7 @@ fun SessionScreen(
                                     .animateItem(
                                         fadeInSpec = KettuMotion.effectFast(),
                                         placementSpec = KettuMotion.spatialSpringIntOffset(),
-                                        fadeOutSpec = KettuMotion.effectExit(),
+                                        fadeOutSpec = null,
                                     )
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1244,109 +1281,147 @@ fun SessionScreen(
                     },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
+                        .padding(top = topPadDp, bottom = bottomPadDp)
                         .fillMaxHeight(0.72f),
                 )
             }
+        }
 
-            // 远离底部时右下角浮显跳转到底部胶囊（弹簧缩放 + 实时背景折射/模糊）
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showJumpToBottom,
-                enter = KettuMotion.floatingPillEnter(),
-                exit = KettuMotion.floatingPillExit(),
+        // 远离底部时右下角浮显跳转到底部胶囊（弹簧缩放 + 实时背景折射/模糊）
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showJumpToBottom,
+            enter = KettuMotion.floatingPillEnter(),
+            exit = KettuMotion.floatingPillExit(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = bottomPadDp + 10.dp),
+        ) {
+            val jumpInteraction = remember { MutableInteractionSource() }
+            val jumpHighlight = rememberInteractiveGlassHighlight()
+            val jumpShape = CircleShape
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 12.dp),
+                    .kettuPressScale(jumpInteraction, pressedScale = 0.93f)
+                    .kettuGlassSurface(
+                        shape = jumpShape,
+                        role = GlassSurfaceRole.FloatingPill,
+                        backdrop = chatBackdrop,
+                        solidColor = colors.raised,
+                        accentTint = if (pendingRequests.isNotEmpty()) colors.attDot else null,
+                        interactiveHighlight = jumpHighlight,
+                        layerBlock = if (effectiveMaterial == SurfaceMaterial.LiquidGlass) {
+                            jumpHighlight.jellyLayerBlock(maxLiftDp = 2.5f)
+                        } else {
+                            null
+                        },
+                    )
+                    .clip(jumpShape)
+                    .clickable(
+                        interactionSource = jumpInteraction,
+                        indication = LocalIndication.current,
+                    ) { scope.launch { listState.scrollToEnd(animated = true) } },
             ) {
-                val jumpInteraction = remember { MutableInteractionSource() }
-                val jumpShape = CircleShape
-                Box(
-                    modifier = Modifier
-                        .kettuPressScale(jumpInteraction, pressedScale = 0.93f)
-                        .kettuGlassSurface(
-                            shape = jumpShape,
-                            role = GlassSurfaceRole.FloatingPill,
-                            backdrop = threadBackdrop,
-                            solidColor = colors.raised,
-                            accentTint = if (pendingRequests.isNotEmpty()) colors.attDot else null,
-                        )
-                        .clip(jumpShape)
-                        .clickable(
-                            interactionSource = jumpInteraction,
-                            indication = LocalIndication.current,
-                        ) { scope.launch { listState.scrollToEnd(animated = true) } },
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        KettuIconView(
-                            icon = KettuIcon.ArrowDown,
-                            size = 14.dp,
-                            tint = if (pendingRequests.isNotEmpty()) Color.White else colors.ink,
+                    KettuIconView(
+                        icon = KettuIcon.ArrowDown,
+                        size = 14.dp,
+                        tint = if (pendingRequests.isNotEmpty()) Color.White else colors.ink,
+                    )
+                    if (pendingRequests.isNotEmpty()) {
+                        Text(
+                            text = KettuStrings.t("Waiting below"),
+                            style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
                         )
-                        if (pendingRequests.isNotEmpty()) {
-                            Text(
-                                text = KettuStrings.t("Waiting below"),
-                                style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White,
-                            )
-                        }
                     }
                 }
             }
         }
 
-        // 4. 底部交互区：待办请求停靠区 RequestDock vs 输入托盘 ComposerTray（会话无法打开时不展示）
-        if (openFailure == null && pendingRequests.isNotEmpty() && !sessionState.replyInsteadMode) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.tray)
-                    .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp)
-                    .padding(bottom = 4.dp),
-            ) {
-                RequestDock(
-                    requests = pendingRequests,
-                    activeIndex = activeRequestIndex,
-                    onSelectIndex = { sessionModel.setActiveRequestIndex(it) },
-                    replyInstead = sessionState.replyInsteadMode,
-                    onToggleReplyInstead = { sessionModel.setReplyInstead(it) },
-                    onAnswer = { req, decision, payload ->
-                        sessionModel.answerRequest(req, decision, payload) {
-                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                        }
+        // 顶部悬浮导航栏 + 状态条组合
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .onSizeChanged { if (it.height != topChromeHeightPx) topChromeHeightPx = it.height },
+        ) {
+            topChrome()
+        }
+
+        // 4. 底部交互区：待办请求停靠区 RequestDock vs 浮动液态玻璃输入托盘 ComposerTray（会话无法打开时不展示）
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .onSizeChanged { if (it.height != bottomChromeHeightPx) bottomChromeHeightPx = it.height },
+        ) {
+            if (openFailure == null && pendingRequests.isNotEmpty() && !sessionState.replyInsteadMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (useGlassChrome) {
+                                Modifier.background(
+                                    Brush.verticalGradient(
+                                        0f to Color.Transparent,
+                                        0.25f to colors.app.copy(alpha = if (colors.isDark) 0.65f else 0.55f),
+                                        1f to colors.app.copy(alpha = 0.94f),
+                                    ),
+                                )
+                            } else {
+                                Modifier.background(colors.tray)
+                            },
+                        )
+                        .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp)
+                        .padding(bottom = 4.dp),
+                ) {
+                    RequestDock(
+                        requests = pendingRequests,
+                        activeIndex = activeRequestIndex,
+                        onSelectIndex = { sessionModel.setActiveRequestIndex(it) },
+                        replyInstead = sessionState.replyInsteadMode,
+                        onToggleReplyInstead = { sessionModel.setReplyInstead(it) },
+                        onAnswer = { req, decision, payload ->
+                            sessionModel.answerRequest(req, decision, payload) {
+                                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                            }
+                        },
+                        failure = { req ->
+                            sessionState.answers.failure(req)
+                                ?: (req as? ThreadRequest.ProblemReport)?.let { problemReportFailures[it.entry.id] }
+                        },
+                        problemReportSaveOnly = reportSaveOnly,
+                        problemReportBusy = problemReportBusy,
+                        onProblemReportSend = { sendProblemReportCard(it) },
+                        onProblemReportSave = { saveProblemReportCard(it) },
+                        onProblemReportEdit = { req ->
+                            problemReportFailures.remove(req.entry.id)
+                            editingReportRequest = req
+                        },
+                        onJumpToEntry = { entryId ->
+                            val target = findTimelineIndexForEntry(entryId)
+                            if (target >= 0) {
+                                scope.launch { listState.animateScrollToItem(target) }
+                            }
+                        },
+                    )
+                }
+            } else if (openFailure == null) {
+                ComposerTray(
+                    sessionModel = sessionModel,
+                    host = host,
+                    onNavigate = onNavigate,
+                    onOpenSideChat = { quote ->
+                        sideChatInitialQuote = quote
+                        showSideChat = true
                     },
-                    failure = { req ->
-                        sessionState.answers.failure(req)
-                            ?: (req as? ThreadRequest.ProblemReport)?.let { problemReportFailures[it.entry.id] }
-                    },
-                    problemReportSaveOnly = reportSaveOnly,
-                    problemReportBusy = problemReportBusy,
-                    onProblemReportSend = { sendProblemReportCard(it) },
-                    onProblemReportSave = { saveProblemReportCard(it) },
-                    onProblemReportEdit = { req ->
-                        problemReportFailures.remove(req.entry.id)
-                        editingReportRequest = req
-                    },
-                    onJumpToEntry = { entryId ->
-                        val target = findTimelineIndexForEntry(entryId)
-                        if (target >= 0) {
-                            scope.launch { listState.animateScrollToItem(target) }
-                        }
-                    },
+                    backdrop = chatBackdrop,
                 )
             }
-        } else if (openFailure == null) {
-            ComposerTray(
-                sessionModel = sessionModel,
-                host = host,
-                onNavigate = onNavigate,
-                onOpenSideChat = { quote ->
-                    sideChatInitialQuote = quote
-                    showSideChat = true
-                },
-            )
         }
     }
 
@@ -1645,11 +1720,167 @@ private fun SessionTopBar(
     prNumber: Int?,
     otherWaitingCount: Int,
     isRunning: Boolean,
+    backdrop: GlassBackdrop? = null,
     onBack: () -> Unit,
     onTitleClick: () -> Unit,
     onPanelsClick: () -> Unit,
 ) {
     val colors = Palette.colors
+    val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
+    val useGlass = effectiveMaterial != SurfaceMaterial.Solid
+
+    if (useGlass) {
+        val backInteraction = remember { MutableInteractionSource() }
+        val titleInteraction = remember { MutableInteractionSource() }
+        val panelsInteraction = remember { MutableInteractionSource() }
+        val backHighlight = rememberInteractiveGlassHighlight()
+        val titleHighlight = rememberInteractiveGlassHighlight()
+        val panelsHighlight = rememberInteractiveGlassHighlight()
+        val isLiquid = effectiveMaterial == SurfaceMaterial.LiquidGlass
+        val topScrim = Brush.verticalGradient(
+            0f to colors.app.copy(alpha = if (colors.isDark) 0.96f else 0.94f),
+            0.48f to colors.app.copy(alpha = if (colors.isDark) 0.68f else 0.58f),
+            0.82f to colors.app.copy(alpha = if (colors.isDark) 0.24f else 0.16f),
+            1f to Color.Transparent,
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(topScrim)
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // 左侧悬浮液态玻璃返回圆钮 / 胶囊（含其他会话待办角标）
+                val backLabel = KettuStrings.t("Back")
+                Row(
+                    modifier = Modifier
+                        .height(42.dp)
+                        .widthIn(min = 42.dp)
+                        .kettuPressScale(backInteraction, pressedScale = 0.92f)
+                        .semantics {
+                            contentDescription = backLabel
+                            role = Role.Button
+                        }
+                        .kettuGlassSurface(
+                            shape = CircleShape,
+                            role = GlassSurfaceRole.FloatingPill,
+                            backdrop = backdrop,
+                            interactiveHighlight = backHighlight,
+                            layerBlock = if (isLiquid) backHighlight.jellyLayerBlock(2.5f) else null,
+                        )
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = backInteraction,
+                            indication = LocalIndication.current,
+                            onClick = onBack,
+                        )
+                        .padding(horizontal = if (otherWaitingCount > 0) 11.dp else 0.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                ) {
+                    KettuIconView(icon = KettuIcon.Back, size = 19.dp, tint = colors.ink)
+                    if (otherWaitingCount > 0) {
+                        AttentionCountBadge(count = otherWaitingCount)
+                    }
+                }
+
+                // 中央悬浮液态玻璃标题胶囊
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .kettuPressScale(titleInteraction, pressedScale = 0.97f)
+                        .kettuGlassSurface(
+                            shape = CircleShape,
+                            role = GlassSurfaceRole.FloatingBar,
+                            backdrop = backdrop,
+                            interactiveHighlight = titleHighlight,
+                        )
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = titleInteraction,
+                            indication = LocalIndication.current,
+                            onClick = onTitleClick,
+                        )
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AgentMark(agentId = agentId, size = 19.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = title,
+                                style = KettuType.navTitle.copy(fontSize = 15.sp),
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (isRunning) {
+                                DotMatrix(size = 9.dp, color = colors.fox, animated = true)
+                            }
+                            KettuIconView(icon = KettuIcon.ChevronDown, size = 12.dp, tint = colors.faint)
+                        }
+                        if (!branch.isNullOrBlank() || prNumber != null) {
+                            val sub = listOfNotNull(
+                                branch?.takeIf { it.isNotBlank() },
+                                prNumber?.let { "PR #$it" },
+                            ).joinToString(" · ")
+                            Text(
+                                text = sub,
+                                style = KettuType.tag.copy(fontSize = 10.5.sp),
+                                color = colors.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                // 右侧悬浮液态玻璃面板圆钮
+                val panelsLabel = KettuStrings.t("Panels")
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .kettuPressScale(panelsInteraction, pressedScale = 0.92f)
+                        .semantics {
+                            contentDescription = panelsLabel
+                            role = Role.Button
+                        }
+                        .kettuGlassSurface(
+                            shape = CircleShape,
+                            role = GlassSurfaceRole.FloatingPill,
+                            backdrop = backdrop,
+                            interactiveHighlight = panelsHighlight,
+                            layerBlock = if (isLiquid) panelsHighlight.jellyLayerBlock(2.5f) else null,
+                        )
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = panelsInteraction,
+                            indication = LocalIndication.current,
+                            onClick = onPanelsClick,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KettuIconView(icon = KettuIcon.Board, size = 19.dp, tint = colors.ink)
+                }
+            }
+        }
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2939,6 +3170,11 @@ private fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
             (entry.entry.submission?.summary?.contains(query, ignoreCase = true) == true)
         else -> false
     }
+}
+
+private fun SessionTimelineItem.displayKey(entryKeyAliases: Map<String, String>): String = when (this) {
+    is SessionTimelineItem.Entry -> "entry:${entryKeyAliases[entry.id] ?: entry.id}"
+    else -> stableKey
 }
 
 private fun buildCliResumeCommand(agentId: String, sessionId: String): String {

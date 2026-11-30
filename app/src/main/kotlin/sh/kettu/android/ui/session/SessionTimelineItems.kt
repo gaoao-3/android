@@ -1506,6 +1506,7 @@ internal fun UserMessageBubble(
     onOpenImage: (ConversationImage, ByteArray?) -> Unit,
     onCopied: () -> Unit,
     onEditFromHere: (() -> Unit)? = null,
+    stableKey: String = entry.id,
 ) {
     val colors = Palette.colors
     val clipboard = LocalClipboardManager.current
@@ -1526,8 +1527,8 @@ internal fun UserMessageBubble(
         GenUiActionRow(notice = genUiNotice, onCopied = onCopied)
         return
     }
-    var showMenu by remember(entry.id) { mutableStateOf(false) }
-    var expandedLong by rememberSaveable(entry.id) { mutableStateOf(false) }
+    var showMenu by remember(stableKey) { mutableStateOf(false) }
+    var expandedLong by rememberSaveable(stableKey) { mutableStateOf(false) }
     val isLongMessage = remember(text) { text.count { it == '\n' } >= 6 || text.length > 260 }
     val hasMenuActions = text.isNotEmpty() || onEditFromHere != null
     val openContextMenu = {

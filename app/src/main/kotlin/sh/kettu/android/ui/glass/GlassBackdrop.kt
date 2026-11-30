@@ -41,6 +41,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -122,7 +123,29 @@ fun rememberGlassBackdrop(
     graphicsLayer: GraphicsLayer = rememberGraphicsLayer(),
     onDraw: ContentDrawScope.() -> Unit = DefaultLayerOnDraw,
 ): LayerGlassBackdrop = remember(graphicsLayer, onDraw) {
+    graphicsLayer.compositingStrategy = LayerCompositingStrategy.Offscreen
     LayerGlassBackdrop(graphicsLayer, onDraw)
+}
+
+@Composable
+fun rememberCombinedGlassBackdrop(vararg backdrops: GlassBackdrop): CombinedGlassBackdrop =
+    remember(*backdrops) { CombinedGlassBackdrop(backdrops.toList()) }
+
+@Stable
+class CombinedGlassBackdrop internal constructor(
+    private val backdrops: List<GlassBackdrop>,
+) : GlassBackdrop {
+    override val isCoordinatesDependent: Boolean = backdrops.any { it.isCoordinatesDependent }
+
+    override fun DrawScope.drawBackdrop(
+        density: Density,
+        coordinates: LayoutCoordinates?,
+        layerBlock: (GraphicsLayerScope.() -> Unit)?,
+    ) {
+        backdrops.forEach { child ->
+            with(child) { drawBackdrop(density, coordinates, layerBlock) }
+        }
+    }
 }
 
 @Stable
@@ -205,10 +228,11 @@ private class LayerGlassBackdropNode(
 ) : DrawModifierNode, GlobalPositionAwareModifierNode, Modifier.Node() {
 
     override fun ContentDrawScope.draw() {
-        drawContent()
         val width = size.width.toInt()
         val height = size.height.toInt()
         if (width > 0 && height > 0) {
+            // Record the subtree ONCE into the offscreen GraphicsLayer and blit it to screen via
+            // drawLayer() — avoids walking & recording the entire LazyColumn twice every frame.
             recordLayer(
                 density = requireDensity(),
                 layer = backdrop.graphicsLayer,
@@ -216,6 +240,9 @@ private class LayerGlassBackdropNode(
             ) {
                 backdrop.onDraw(this@draw)
             }
+            drawLayer(backdrop.graphicsLayer)
+        } else {
+            drawContent()
         }
     }
 
@@ -553,6 +580,15 @@ data class GlassShadow(
     val blendMode: BlendMode = DrawScope.DefaultBlendMode,
 )
 
+@Immutable
+data class GlassInnerShadow(
+    val radius: Dp = 10.dp,
+    val offset: DpOffset = DpOffset(0.dp, 2.dp),
+    val color: Color = Color.Black.copy(alpha = 0.14f),
+    @FloatRange(from = 0.0, to = 1.0) val alpha: Float = 1f,
+    val blendMode: BlendMode = DrawScope.DefaultBlendMode,
+)
+
 // ============================================================================
 // Modifier.drawGlassBackdrop
 // ============================================================================
@@ -565,7 +601,9 @@ fun Modifier.drawGlassBackdrop(
     effects: GlassEffectScope.() -> Unit,
     highlight: (() -> GlassHighlight?)? = null,
     shadow: (() -> GlassShadow?)? = null,
+    innerShadow: (() -> GlassInnerShadow?)? = null,
     layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
+    exportedBackdrop: LayerGlassBackdrop? = null,
     onDrawBehind: (DrawScope.() -> Unit)? = null,
     onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit = DefaultOnDrawBackdrop,
     onDrawSurface: (DrawScope.() -> Unit)? = null,
@@ -574,6 +612,7 @@ fun Modifier.drawGlassBackdrop(
     val shapeProvider = ShapeProvider(shape)
     return this
         .then(if (layerBlock != null) Modifier.graphicsLayer(layerBlock) else Modifier)
+        .then(if (innerShadow != null) GlassInnerShadowElement(shapeProvider, innerShadow) else Modifier)
         .then(if (shadow != null) GlassShadowElement(shapeProvider, shadow) else Modifier)
         .then(if (highlight != null) GlassHighlightElement(shapeProvider, highlight) else Modifier)
         .then(
@@ -582,6 +621,7 @@ fun Modifier.drawGlassBackdrop(
                 shapeProvider = shapeProvider,
                 effects = effects,
                 layerBlock = layerBlock,
+                exportedBackdrop = exportedBackdrop,
                 onDrawBehind = onDrawBehind,
                 onDrawBackdrop = onDrawBackdrop,
                 onDrawSurface = onDrawSurface,
@@ -590,11 +630,27 @@ fun Modifier.drawGlassBackdrop(
         )
 }
 
+/**
+ * Draws only the directional AGSL specular rim highlight (and optional soft shadow) on chrome that
+ * does not sit over a scrolling backdrop layer (such as top bar pills).
+ */
+fun Modifier.drawGlassSpecularRim(
+    shape: () -> Shape,
+    highlight: () -> GlassHighlight?,
+    innerShadow: (() -> GlassInnerShadow?)? = null,
+): Modifier {
+    val shapeProvider = ShapeProvider(shape)
+    return this
+        .then(if (innerShadow != null) GlassInnerShadowElement(shapeProvider, innerShadow) else Modifier)
+        .then(GlassHighlightElement(shapeProvider, highlight))
+}
+
 private class DrawGlassBackdropElement(
     val backdrop: GlassBackdrop,
     val shapeProvider: ShapeProvider,
     val effects: GlassEffectScope.() -> Unit,
     val layerBlock: (GraphicsLayerScope.() -> Unit)?,
+    val exportedBackdrop: LayerGlassBackdrop?,
     val onDrawBehind: (DrawScope.() -> Unit)?,
     val onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit,
     val onDrawSurface: (DrawScope.() -> Unit)?,
@@ -606,6 +662,7 @@ private class DrawGlassBackdropElement(
         shapeProvider = shapeProvider,
         effects = effects,
         layerBlock = layerBlock,
+        exportedBackdrop = exportedBackdrop,
         onDrawBehind = onDrawBehind,
         onDrawBackdrop = onDrawBackdrop,
         onDrawSurface = onDrawSurface,
@@ -617,6 +674,7 @@ private class DrawGlassBackdropElement(
         node.shapeProvider = shapeProvider
         node.effects = effects
         node.layerBlock = layerBlock
+        node.exportedBackdrop = exportedBackdrop
         node.onDrawBehind = onDrawBehind
         node.onDrawBackdrop = onDrawBackdrop
         node.onDrawSurface = onDrawSurface
@@ -635,6 +693,7 @@ private class DrawGlassBackdropElement(
             shapeProvider == other.shapeProvider &&
             effects == other.effects &&
             layerBlock == other.layerBlock &&
+            exportedBackdrop == other.exportedBackdrop &&
             onDrawBehind == other.onDrawBehind &&
             onDrawBackdrop == other.onDrawBackdrop &&
             onDrawSurface == other.onDrawSurface &&
@@ -646,6 +705,7 @@ private class DrawGlassBackdropElement(
         result = 31 * result + shapeProvider.hashCode()
         result = 31 * result + effects.hashCode()
         result = 31 * result + (layerBlock?.hashCode() ?: 0)
+        result = 31 * result + (exportedBackdrop?.hashCode() ?: 0)
         result = 31 * result + (onDrawBehind?.hashCode() ?: 0)
         result = 31 * result + onDrawBackdrop.hashCode()
         result = 31 * result + (onDrawSurface?.hashCode() ?: 0)
@@ -659,6 +719,7 @@ private class DrawGlassBackdropNode(
     var shapeProvider: ShapeProvider,
     var effects: GlassEffectScope.() -> Unit,
     var layerBlock: (GraphicsLayerScope.() -> Unit)?,
+    var exportedBackdrop: LayerGlassBackdrop?,
     var onDrawBehind: (DrawScope.() -> Unit)?,
     var onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit,
     var onDrawSurface: (DrawScope.() -> Unit)?,
@@ -734,6 +795,23 @@ private class DrawGlassBackdropNode(
         onDrawSurface?.invoke(this)
         drawContent()
         onDrawFront?.invoke(this)
+
+        exportedBackdrop?.graphicsLayer?.let { exported ->
+            val w = size.width.toInt()
+            val h = size.height.toInt()
+            if (w > 0 && h > 0) {
+                recordLayer(
+                    density = requireDensity(),
+                    layer = exported,
+                    size = IntSize(w, h),
+                ) {
+                    onDrawBehind?.invoke(this)
+                    drawBackdropLayer()
+                    onDrawSurface?.invoke(this)
+                    onDrawFront?.invoke(this)
+                }
+            }
+        }
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
@@ -743,6 +821,7 @@ private class DrawGlassBackdropNode(
             } else if (layoutCoordinates != null) {
                 layoutCoordinates = null
             }
+            exportedBackdrop?.layerCoordinates = coordinates
         }
     }
 
@@ -774,6 +853,7 @@ private class DrawGlassBackdropNode(
         }
         effectScope.reset()
         layoutCoordinates = null
+        exportedBackdrop?.layerCoordinates = null
     }
 }
 
@@ -817,9 +897,16 @@ private class GlassHighlightNode(
     private var clipPath: Path? = null
     private val shaderCache = RuntimeShaderCacheImpl()
 
+    private var cachedWidth: Float = Float.NaN
+    private var cachedHeight: Float = Float.NaN
+    private var cachedDensity: Float = Float.NaN
+    private var cachedDirection: LayoutDirection? = null
+    private var cachedShape: Shape? = null
+    private var cachedHighlight: GlassHighlight? = null
+
     override fun ContentDrawScope.draw() {
         val hl = highlight()
-        if (hl == null || hl.width.value <= 0f) {
+        if (hl == null || hl.width.value <= 0f || hl.alpha <= 0.002f) {
             drawContent()
             return
         }
@@ -827,26 +914,44 @@ private class GlassHighlightNode(
         drawContent()
 
         val layer = highlightLayer ?: return
-        if (size.width <= 1f || size.height <= 1f) return
-        val safeSize = IntSize(ceil(size.width).toInt() + 2, ceil(size.height).toInt() + 2)
-        val outline = shapeProvider.shape.createOutline(size, layoutDirection, this)
-        val path = if (outline is Outline.Rounded) {
-            clipPath ?: Path().also { clipPath = it }
-        } else {
-            null
-        }
+        if (!size.isSpecified || size.width <= 1f || size.height <= 1f) return
 
-        configurePaint(hl)
-        layer.alpha = hl.alpha
-        layer.blendMode = hl.style.blendMode
-        layer.record(safeSize) {
-            translate(1f, 1f) {
-                val canvas = drawContext.canvas
-                canvas.save()
-                canvas.clipOutline(outline, path)
-                canvas.drawOutline(outline, paint)
-                canvas.restore()
+        val currentShape = shapeProvider.innerShape
+        val needsRecord =
+            cachedWidth != size.width ||
+                cachedHeight != size.height ||
+                cachedDensity != density ||
+                cachedDirection != layoutDirection ||
+                cachedShape != currentShape ||
+                cachedHighlight != hl
+
+        if (needsRecord) {
+            val safeSize = IntSize(ceil(size.width).toInt() + 2, ceil(size.height).toInt() + 2)
+            val outline = shapeProvider.shape.createOutline(size, layoutDirection, this)
+            val path = if (outline is Outline.Rounded) {
+                clipPath ?: Path().also { clipPath = it }
+            } else {
+                null
             }
+
+            configurePaint(hl)
+            layer.alpha = hl.alpha
+            layer.blendMode = hl.style.blendMode
+            layer.record(safeSize) {
+                translate(1f, 1f) {
+                    val canvas = drawContext.canvas
+                    canvas.save()
+                    canvas.clipOutline(outline, path)
+                    canvas.drawOutline(outline, paint)
+                    canvas.restore()
+                }
+            }
+            cachedWidth = size.width
+            cachedHeight = size.height
+            cachedDensity = density
+            cachedDirection = layoutDirection
+            cachedShape = currentShape
+            cachedHighlight = hl
         }
         translate(-1f, -1f) {
             drawLayer(layer)
@@ -864,6 +969,8 @@ private class GlassHighlightNode(
         }
         clipPath = null
         shaderCache.clear()
+        cachedWidth = Float.NaN
+        cachedHighlight = null
     }
 
     private fun DrawScope.configurePaint(hl: GlassHighlight) {
@@ -912,9 +1019,16 @@ private class GlassShadowNode(
     private var shadowLayer: GraphicsLayer? = null
     private val paint = Paint()
 
+    private var cachedWidth: Float = Float.NaN
+    private var cachedHeight: Float = Float.NaN
+    private var cachedDensity: Float = Float.NaN
+    private var cachedDirection: LayoutDirection? = null
+    private var cachedShape: Shape? = null
+    private var cachedShadow: GlassShadow? = null
+
     override fun ContentDrawScope.draw() {
         val sh = shadow()
-        if (sh == null || size.width <= 1f || size.height <= 1f) {
+        if (sh == null || sh.alpha <= 0.002f || !size.isSpecified || size.width <= 1f || size.height <= 1f) {
             drawContent()
             return
         }
@@ -922,26 +1036,43 @@ private class GlassShadowNode(
         val layer = shadowLayer
         if (layer != null) {
             val radius = sh.radius.toPx()
-            val offsetX = sh.offset.x.toPx()
-            val offsetY = sh.offset.y.toPx()
-            val shadowW = ceil(size.width + radius * 4f + kotlin.math.abs(offsetX)).toInt().coerceAtLeast(1)
-            val shadowH = ceil(size.height + radius * 4f + kotlin.math.abs(offsetY)).toInt().coerceAtLeast(1)
-            val outline = shapeProvider.shape.createOutline(size, layoutDirection, this)
+            val currentShape = shapeProvider.innerShape
+            val needsRecord =
+                cachedWidth != size.width ||
+                    cachedHeight != size.height ||
+                    cachedDensity != density ||
+                    cachedDirection != layoutDirection ||
+                    cachedShape != currentShape ||
+                    cachedShadow != sh
 
-            paint.color = sh.color
-            paint.asFrameworkPaint().maskFilter =
-                if (radius > 0f) BlurMaskFilter(radius, BlurMaskFilter.Blur.NORMAL) else null
+            if (needsRecord) {
+                val offsetX = sh.offset.x.toPx()
+                val offsetY = sh.offset.y.toPx()
+                val shadowW = ceil(size.width + radius * 4f + kotlin.math.abs(offsetX)).toInt().coerceAtLeast(1)
+                val shadowH = ceil(size.height + radius * 4f + kotlin.math.abs(offsetY)).toInt().coerceAtLeast(1)
+                val outline = shapeProvider.shape.createOutline(size, layoutDirection, this)
 
-            layer.alpha = sh.alpha
-            layer.blendMode = sh.blendMode
-            layer.record(IntSize(shadowW, shadowH)) {
-                translate(radius * 2f + offsetX, radius * 2f + offsetY) {
-                    val canvas = drawContext.canvas
-                    canvas.drawOutline(outline, paint)
-                    canvas.translate(-offsetX, -offsetY)
-                    canvas.drawOutline(outline, ShadowMaskPaint)
-                    canvas.translate(offsetX, offsetY)
+                paint.color = sh.color
+                paint.asFrameworkPaint().maskFilter =
+                    if (radius > 0f) BlurMaskFilter(radius, BlurMaskFilter.Blur.NORMAL) else null
+
+                layer.alpha = sh.alpha
+                layer.blendMode = sh.blendMode
+                layer.record(IntSize(shadowW, shadowH)) {
+                    translate(radius * 2f + offsetX, radius * 2f + offsetY) {
+                        val canvas = drawContext.canvas
+                        canvas.drawOutline(outline, paint)
+                        canvas.translate(-offsetX, -offsetY)
+                        canvas.drawOutline(outline, ShadowMaskPaint)
+                        canvas.translate(offsetX, offsetY)
+                    }
                 }
+                cachedWidth = size.width
+                cachedHeight = size.height
+                cachedDensity = density
+                cachedDirection = layoutDirection
+                cachedShape = currentShape
+                cachedShadow = sh
             }
             translate(-radius * 2f, -radius * 2f) {
                 drawLayer(layer)
@@ -961,11 +1092,147 @@ private class GlassShadowNode(
             requireGraphicsContext().releaseGraphicsLayer(it)
             shadowLayer = null
         }
+        cachedWidth = Float.NaN
+        cachedShadow = null
     }
 }
 
 private val ShadowMaskPaint = Paint().apply {
     blendMode = BlendMode.Clear
+}
+
+private class GlassInnerShadowElement(
+    val shapeProvider: ShapeProvider,
+    val shadow: () -> GlassInnerShadow?,
+) : ModifierNodeElement<GlassInnerShadowNode>() {
+
+    override fun create(): GlassInnerShadowNode = GlassInnerShadowNode(shapeProvider, shadow)
+
+    override fun update(node: GlassInnerShadowNode) {
+        node.shapeProvider = shapeProvider
+        node.shadow = shadow
+        node.invalidateDraw()
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "glassInnerShadow"
+    }
+
+    override fun equals(other: Any?): Boolean =
+        this === other ||
+            (other is GlassInnerShadowElement && shapeProvider == other.shapeProvider && shadow == other.shadow)
+
+    override fun hashCode(): Int = 31 * shapeProvider.hashCode() + shadow.hashCode()
+}
+
+private class GlassInnerShadowNode(
+    var shapeProvider: ShapeProvider,
+    var shadow: () -> GlassInnerShadow?,
+) : DrawModifierNode, Modifier.Node() {
+
+    override val shouldAutoInvalidate: Boolean = false
+
+    private var shadowLayer: GraphicsLayer? = null
+    private val paint = Paint()
+    private var clipPath: Path? = null
+    private var prevRadius: Float = Float.NaN
+
+    private var cachedWidth: Float = Float.NaN
+    private var cachedHeight: Float = Float.NaN
+    private var cachedDensity: Float = Float.NaN
+    private var cachedDirection: LayoutDirection? = null
+    private var cachedShape: Shape? = null
+    private var cachedShadow: GlassInnerShadow? = null
+    private var cachedOutline: Outline? = null
+
+    override fun ContentDrawScope.draw() {
+        drawContent()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val sh = shadow() ?: return
+        if (sh.alpha <= 0.002f || !size.isSpecified || size.width <= 1f || size.height <= 1f) return
+
+        val layer = shadowLayer ?: return
+        val currentShape = shapeProvider.innerShape
+        val needsRecord =
+            cachedWidth != size.width ||
+                cachedHeight != size.height ||
+                cachedDensity != density ||
+                cachedDirection != layoutDirection ||
+                cachedShape != currentShape ||
+                cachedShadow != sh
+
+        val outline: Outline
+        if (needsRecord) {
+            val radius = sh.radius.toPx()
+            val offsetX = sh.offset.x.toPx()
+            val offsetY = sh.offset.y.toPx()
+            outline = shapeProvider.shape.createOutline(size, layoutDirection, this)
+            val path = if (outline is Outline.Rounded) {
+                clipPath ?: Path().also { clipPath = it }
+            } else {
+                null
+            }
+
+            paint.color = sh.color
+            layer.alpha = sh.alpha
+            layer.blendMode = sh.blendMode
+            if (prevRadius != radius) {
+                layer.renderEffect = if (radius > 0f) BlurEffect(radius, radius, TileMode.Decal) else null
+                prevRadius = radius
+            }
+
+            val w = ceil(size.width).toInt().coerceAtLeast(1)
+            val h = ceil(size.height).toInt().coerceAtLeast(1)
+            layer.record(IntSize(w, h)) {
+                val canvas = drawContext.canvas
+                canvas.save()
+                canvas.clipOutline(outline, path)
+                canvas.drawOutline(outline, paint)
+                canvas.translate(offsetX, offsetY)
+                canvas.drawOutline(outline, ShadowMaskPaint)
+                canvas.translate(-offsetX, -offsetY)
+                canvas.restore()
+            }
+            cachedWidth = size.width
+            cachedHeight = size.height
+            cachedDensity = density
+            cachedDirection = layoutDirection
+            cachedShape = currentShape
+            cachedShadow = sh
+            cachedOutline = outline
+        } else {
+            outline = cachedOutline ?: shapeProvider.shape.createOutline(size, layoutDirection, this)
+        }
+
+        val path = if (outline is Outline.Rounded) {
+            clipPath ?: Path().also { clipPath = it }
+        } else {
+            null
+        }
+        val canvas = drawContext.canvas
+        canvas.save()
+        canvas.clipOutline(outline, path)
+        drawLayer(layer)
+        canvas.restore()
+    }
+
+    override fun onAttach() {
+        shadowLayer = requireGraphicsContext().createGraphicsLayer().apply {
+            compositingStrategy = LayerCompositingStrategy.Offscreen
+        }
+    }
+
+    override fun onDetach() {
+        shadowLayer?.let {
+            requireGraphicsContext().releaseGraphicsLayer(it)
+            shadowLayer = null
+        }
+        clipPath = null
+        prevRadius = Float.NaN
+        cachedWidth = Float.NaN
+        cachedShadow = null
+        cachedOutline = null
+    }
 }
 
 // ============================================================================

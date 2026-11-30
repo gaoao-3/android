@@ -119,7 +119,8 @@ class SessionOptimisticSendTest {
             assertEquals("", session.state.value.draft)
             val afterSend = session.state.value.entries
             assertEquals(1, afterSend.size)
-            assertTrue(afterSend.single().id.startsWith(OPTIMISTIC_ENTRY_PREFIX))
+            val optimisticId = afterSend.single().id
+            assertTrue(optimisticId.startsWith(OPTIMISTIC_ENTRY_PREFIX))
             assertEquals("检查单测", (afterSend.single() as ThreadEntry.User).entry.content.plainText())
 
             // 主机推送真实 entry.add 回声
@@ -151,6 +152,80 @@ class SessionOptimisticSendTest {
             assertEquals(1, settled.size)
             assertEquals("real-u1", settled.single().id)
             assertEquals("检查单测", (settled.single() as ThreadEntry.User).entry.content.plainText())
+            // LazyColumn key alias keeps the optimistic identity so no fade-out ghost bubble occurs
+            assertEquals(optimisticId, session.state.value.entryKeyAliases["real-u1"])
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `重复旧序号补丁批次不得提前消掉新发送的同文本乐观气泡`() = runBlocking {
+        val promptGate = CompletableDeferred<Unit>()
+        val channel = ScriptedChannel(
+            onPrompt = {
+                promptGate.await()
+                JsonNull
+            },
+            onSnapshot = {
+                snapshotJson(
+                    entries = listOf(
+                        buildJsonObject {
+                            put("kind", "user")
+                            put("id", "real-u0")
+                            put("content", KettuJson.parseToJsonElement("""[{"type":"text","text":"继续"}]"""))
+                            put("at", 1000.0)
+                        },
+                    ),
+                    seq = 5,
+                )
+            },
+        )
+        val host = HostModel(
+            knownHost = testKnownHost(),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        val session = SessionModel(
+            ref = SessionRef(host.id, "sess-opt"),
+            host = host,
+            patchCoalesceMs = 0L,
+        )
+        try {
+            session.open()
+            yield()
+
+            session.updateDraft("继续")
+            session.send()
+            assertEquals(2, session.state.value.entries.size)
+            val optId = session.state.value.entries.last().id
+            assertTrue(optId.startsWith(OPTIMISTIC_ENTRY_PREFIX))
+
+            // Stale duplicate batch (seq <= 5) carrying an earlier identical text must be ignored
+            session.handleHostEvent(
+                HostEventMessage.SessionPatches(
+                    PatchBatch(
+                        sessionId = "sess-opt",
+                        seq = 5,
+                        patches = listOf(
+                            Patch.EntryAdd(
+                                buildJsonObject {
+                                    put("kind", "user")
+                                    put("id", "real-u0")
+                                    put("content", KettuJson.parseToJsonElement("""[{"type":"text","text":"继续"}]"""))
+                                    put("at", 1000.0)
+                                },
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            assertEquals(2, session.state.value.entries.size)
+            assertEquals(optId, session.state.value.entries.last().id)
+
+            promptGate.complete(Unit)
+            yield()
         } finally {
             host.stop()
         }

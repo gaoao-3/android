@@ -141,6 +141,9 @@ fun isOwnOptimisticEcho(
  */
 class OptimisticSendTracker {
     private val pending = ArrayList<OptimisticMessage>()
+    // Maps settled host entry IDs back to the optimistic entry ID they replaced so LazyColumn
+    // keeps the exact same item identity and never animates a duplicate ghost bubble.
+    private val settledKeyAliases = LinkedHashMap<String, String>()
     private var nextSeq: Long = 0L
 
     /** 当前是否还有待确认的乐观发送条目。 */
@@ -148,6 +151,13 @@ class OptimisticSendTracker {
 
     /** 当前待确认的乐观发送条目只读快照（按发送先后排序）。 */
     val items: List<OptimisticMessage> get() = pending.toList()
+
+    /** Snapshot of `realEntryId -> optimisticId` UI key handoff aliases for settled messages. */
+    val keyAliases: Map<String, String>
+        get() = if (settledKeyAliases.isEmpty()) emptyMap() else LinkedHashMap(settledKeyAliases)
+
+    /** Returns the stable UI item ID for [entryId], preserving the optimistic ID after echo settlement. */
+    fun stableEntryId(entryId: String): String = settledKeyAliases[entryId] ?: entryId
 
     /**
      * 记录一次新的乐观发送；若当前已有已加载的 [thread]，立即在其末尾追加对应的乐观用户气泡。
@@ -185,6 +195,7 @@ class OptimisticSendTracker {
     /** 清空全部待确认乐观记录。 */
     fun clear() {
         pending.clear()
+        settledKeyAliases.clear()
     }
 
     /**
@@ -198,8 +209,11 @@ class OptimisticSendTracker {
         batches: List<PatchBatch>,
         ownDeviceId: String? = null,
     ) {
-        if (pending.isEmpty()) return
         val allPatches = batches.flatMap { it.patches }
+        if (settledKeyAliases.isNotEmpty() && allPatches.any { it is Patch.ThreadTruncate || it is Patch.ThreadReset }) {
+            settledKeyAliases.keys.retainAll { thread.entryById(it) != null }
+        }
+        if (pending.isEmpty()) return
         if (allPatches.any { it is Patch.ThreadReset }) {
             onSnapshotLoaded(thread, ownDeviceId)
             return
@@ -215,6 +229,7 @@ class OptimisticSendTracker {
             if (matchIndex >= 0) {
                 val matched = pending.removeAt(matchIndex)
                 settledIds.add(matched.id)
+                settledKeyAliases[user.id] = matched.id
             }
             if (pending.isEmpty()) break
         }
@@ -230,6 +245,9 @@ class OptimisticSendTracker {
         thread: ThreadState,
         ownDeviceId: String? = null,
     ) {
+        if (settledKeyAliases.isNotEmpty()) {
+            settledKeyAliases.keys.retainAll { thread.entryById(it) != null }
+        }
         if (pending.isEmpty()) return
         val order = thread.orderView
         val taken = HashSet<String>()
@@ -251,6 +269,7 @@ class OptimisticSendTracker {
                     if (entryAt < (item.sentAtMs - OPTIMISTIC_ECHO_SKEW_MS).toDouble()) continue
                 }
                 taken.add(id)
+                settledKeyAliases[id] = item.id
                 matched = true
                 break
             }

@@ -94,6 +94,8 @@ class SurfaceMaterialTest {
             assertTrue(src.contains("uniform float4 cornerRadii;"), "Missing cornerRadii uniform")
         }
         assertTrue(RoundedRectRefractionWithDispersionShaderString.contains("uniform float chromaticAberration;"))
+        assertTrue(InteractiveTouchHighlightShaderString.contains("half4 main(float2 coord)"))
+        assertTrue(InteractiveTouchHighlightShaderString.contains("uniform float2 position;"))
     }
 
     @Test

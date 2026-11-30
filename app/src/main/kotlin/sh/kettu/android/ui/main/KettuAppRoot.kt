@@ -35,7 +35,12 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.util.fastCoerceIn
+import androidx.compose.ui.util.lerp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -128,12 +133,21 @@ import sh.kettu.android.ui.common.LocalMotionBoost
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
 import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.glass.GlassBackdrop
+import sh.kettu.android.ui.glass.GlassHighlight
+import sh.kettu.android.ui.glass.GlassHighlightStyle
+import sh.kettu.android.ui.glass.GlassInnerShadow
+import sh.kettu.android.ui.glass.GlassShadow
 import sh.kettu.android.ui.glass.GlassSurfaceRole
 import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
 import sh.kettu.android.ui.glass.SurfaceMaterial
+import sh.kettu.android.ui.glass.drawGlassBackdrop
 import sh.kettu.android.ui.glass.glassBackdropSource
 import sh.kettu.android.ui.glass.kettuGlassSurface
+import sh.kettu.android.ui.glass.lens
+import sh.kettu.android.ui.glass.rememberCombinedGlassBackdrop
 import sh.kettu.android.ui.glass.rememberGlassBackdrop
+import sh.kettu.android.ui.glass.rememberInteractiveGlassHighlight
+import kotlin.math.roundToInt
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -913,11 +927,16 @@ private fun PhoneUnifiedTopBar(
 
         // 紧邻头像的电脑范围选择胶囊（1:1 复刻 iOS TabTopBar.ComputerScope：默认始终显示「所有电脑」）
         val scopePillInteraction = remember { MutableInteractionSource() }
+        val scopePillHighlight = rememberInteractiveGlassHighlight()
         Row(
             modifier = Modifier
                 .kettuPressScale(scopePillInteraction, pressedScale = 0.96f)
                 .height(38.dp)
-                .kettuGlassSurface(shape = CircleShape, role = GlassSurfaceRole.TopBarPill)
+                .kettuGlassSurface(
+                    shape = CircleShape,
+                    role = GlassSurfaceRole.TopBarPill,
+                    interactiveHighlight = scopePillHighlight,
+                )
                 .clip(CircleShape)
                 .clickable(
                     interactionSource = scopePillInteraction,
@@ -1098,7 +1117,7 @@ private fun UserAvatarButton(
     }
 }
 
-/** 底部悬浮液态玻璃/毛玻璃 4-Tab 胶囊栏（默认显示文字，支持设置项切换）+ 右侧同材质圆形 `+` 新建按钮。 */
+/** 底部悬浮液态玻璃/毛玻璃 4-Tab 胶囊栏（支持点击与横向滑动切换、液态透镜滑块与触控光晕）+ 右侧同材质圆形 `+` 新建按钮。 */
 @Composable
 private fun PhoneFloatingBottomBar(
     section: AppSection,
@@ -1111,8 +1130,11 @@ private fun PhoneFloatingBottomBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val isDark = colors.isDark
     val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val tabs = listOf(
         Triple(AppSection.Sessions, KettuStrings.t("Sessions"), KettuIcon.Sessions),
         Triple(AppSection.Bots, KettuStrings.t("Bots"), KettuIcon.Bot),
@@ -1120,14 +1142,31 @@ private fun PhoneFloatingBottomBar(
         Triple(AppSection.Usage, KettuStrings.t("Usage"), KettuIcon.Usage),
     )
     val selectedTabIndex = tabs.indexOfFirst { it.first == section }.coerceAtLeast(0)
-    val animatedTabIndex = animateFloatAsState(
-        targetValue = selectedTabIndex.toFloat(),
-        animationSpec = spring(dampingRatio = 0.84f, stiffness = 540f),
-        label = "bottom_bar_pill",
-    )
+    val tabIndexAnim = remember { Animatable(selectedTabIndex.toFloat()) }
+    val dragLiftAnim = remember { Animatable(0f) }
+    var isDraggingTabs by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedTabIndex, isDraggingTabs) {
+        if (!isDraggingTabs) {
+            tabIndexAnim.animateTo(
+                targetValue = selectedTabIndex.toFloat(),
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = 500f),
+            )
+        }
+    }
+
+    val dockHighlight = rememberInteractiveGlassHighlight()
+    val fabHighlight = rememberInteractiveGlassHighlight()
+    val exportedDockBackdrop = rememberGlassBackdrop()
+    val nestedLensBackdrop = if (backdrop != null) {
+        rememberCombinedGlassBackdrop(backdrop, exportedDockBackdrop)
+    } else {
+        null
+    }
+
     val pillColor = when (effectiveMaterial) {
         SurfaceMaterial.LiquidGlass, SurfaceMaterial.BackdropBlur ->
-            if (colors.isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)
+            if (isDark) Color.White.copy(alpha = 0.17f) else Color.Black.copy(alpha = 0.08f)
         else -> colors.subtle
     }
     val dockHeight = if (showLabels) 58.dp else 54.dp
@@ -1137,8 +1176,8 @@ private fun PhoneFloatingBottomBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 左侧 4-Tab 悬浮胶囊（Draw 阶段弹簧滑动高亮指示器 + 实时背景折射/模糊）
-        Box(
+        // 左侧 4-Tab 悬浮胶囊（Draw 阶段弹簧滑动 + 横向拖拽液态玻璃透镜滑块 + 实时背景折射/模糊）
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .height(dockHeight)
@@ -1146,27 +1185,157 @@ private fun PhoneFloatingBottomBar(
                     shape = CircleShape,
                     role = GlassSurfaceRole.FloatingBar,
                     backdrop = backdrop,
-                ),
+                    interactiveHighlight = dockHighlight,
+                    exportedBackdrop = if (effectiveMaterial == SurfaceMaterial.LiquidGlass && backdrop != null) {
+                        exportedDockBackdrop
+                    } else {
+                        null
+                    },
+                )
+                .pointerInput(tabs.size) {
+                    val padPx = with(density) { 6.dp.toPx() }
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            isDraggingTabs = true
+                            scope.launch { dragLiftAnim.animateTo(1f, spring(0.60f, 440f)) }
+                            val innerW = (size.width - padPx * 2f).coerceAtLeast(1f)
+                            val raw = ((offset.x - padPx) / (innerW / tabs.size) - 0.5f)
+                                .fastCoerceIn(0f, (tabs.size - 1).toFloat())
+                            scope.launch { tabIndexAnim.snapTo(raw) }
+                        },
+                        onDragEnd = {
+                            val target = tabIndexAnim.value.roundToInt().fastCoerceIn(0, tabs.lastIndex)
+                            isDraggingTabs = false
+                            if (tabs[target].first != section) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectSection(tabs[target].first)
+                            }
+                            scope.launch {
+                                launch { dragLiftAnim.animateTo(0f, spring(0.68f, 420f)) }
+                                launch { tabIndexAnim.animateTo(target.toFloat(), spring(0.80f, 500f)) }
+                            }
+                        },
+                        onDragCancel = {
+                            isDraggingTabs = false
+                            scope.launch {
+                                launch { dragLiftAnim.animateTo(0f, spring(0.68f, 420f)) }
+                                launch { tabIndexAnim.animateTo(selectedTabIndex.toFloat(), spring(0.80f, 500f)) }
+                            }
+                        },
+                    ) { change, _ ->
+                        val innerW = (size.width - padPx * 2f).coerceAtLeast(1f)
+                        val raw = ((change.position.x - padPx) / (innerW / tabs.size) - 0.5f)
+                            .fastCoerceIn(0f, (tabs.size - 1).toFloat())
+                        val hovered = raw.roundToInt().fastCoerceIn(0, tabs.lastIndex)
+                        if (tabs[hovered].first != section) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectSection(tabs[hovered].first)
+                        }
+                        scope.launch { tabIndexAnim.snapTo(raw) }
+                    }
+                },
         ) {
+            val padPx = with(density) { 6.dp.toPx() }
+            val innerW = (constraints.maxWidth.toFloat() - padPx * 2f).coerceAtLeast(1f)
+            val slotW = innerW / tabs.size.toFloat()
+
+            val lensHighlight = remember(isDark) {
+                GlassHighlight(
+                    width = 1.0.dp,
+                    blurRadius = 0.35.dp,
+                    alpha = if (isDark) 0.90f else 0.95f,
+                    style = GlassHighlightStyle.Directional(
+                        color = if (isDark) Color.White.copy(alpha = 0.56f) else Color.White.copy(alpha = 0.92f),
+                        blendMode = if (isDark) BlendMode.Plus else BlendMode.SrcOver,
+                    ),
+                )
+            }
+            val lensInnerShadow = remember(isDark) {
+                GlassInnerShadow(
+                    radius = 7.dp,
+                    color = Color.Black.copy(alpha = if (isDark) 0.28f else 0.10f),
+                )
+            }
+            val lensShadow = remember(isDark) {
+                GlassShadow(
+                    radius = 12.dp,
+                    color = Color.Black.copy(alpha = if (isDark) 0.32f else 0.14f),
+                )
+            }
+
+            val indicatorModifier = if (
+                effectiveMaterial == SurfaceMaterial.LiquidGlass && nestedLensBackdrop != null
+            ) {
+                Modifier.drawGlassBackdrop(
+                    backdrop = nestedLensBackdrop,
+                    shape = remember { { CircleShape } },
+                    effects = remember {
+                        {
+                            val lift = dragLiftAnim.value
+                            if (lift > 0.02f) {
+                                lens(
+                                    refractionHeight = 9.dp.toPx() * lift,
+                                    refractionAmount = 15.dp.toPx() * lift,
+                                    depthEffect = true,
+                                    chromaticAberration = true,
+                                )
+                            }
+                        }
+                    },
+                    highlight = remember(lensHighlight) {
+                        {
+                            val lift = dragLiftAnim.value
+                            if (lift > 0.04f) lensHighlight.copy(alpha = lensHighlight.alpha * lift) else null
+                        }
+                    },
+                    shadow = remember(lensShadow) {
+                        {
+                            val lift = dragLiftAnim.value
+                            if (lift > 0.04f) lensShadow.copy(alpha = lift) else null
+                        }
+                    },
+                    innerShadow = remember(lensInnerShadow) {
+                        {
+                            val lift = dragLiftAnim.value
+                            if (lift > 0.04f) lensInnerShadow.copy(alpha = lift) else null
+                        }
+                    },
+                    onDrawSurface = remember(pillColor) {
+                        {
+                            val lift = dragLiftAnim.value
+                            drawRect(pillColor, alpha = 1f - 0.68f * lift)
+                        }
+                    },
+                )
+            } else {
+                Modifier
+                    .clip(CircleShape)
+                    .background(pillColor)
+            }
+
+            // Sliding active pill / liquid lens droplet (positioned strictly in Draw/GraphicsLayer phase).
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                    .fillMaxWidth(1f / tabs.size.toFloat())
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        val idx = tabIndexAnim.value.coerceIn(0f, (tabs.size - 1).toFloat())
+                        val lift = dragLiftAnim.value
+                        val travel = abs(idx - selectedTabIndex.toFloat()).coerceIn(0f, 1f)
+                        val stretch = 1f + 0.08f * sin(travel * PI).toFloat()
+                        translationX = idx * slotW
+                        scaleX = lerp(1f, 1.12f, lift) * stretch
+                        scaleY = lerp(1f, 1.15f, lift)
+                    }
+                    .then(indicatorModifier),
+            )
+
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 6.dp, vertical = 5.dp)
-                    .drawBehind {
-                        val slotW = size.width / tabs.size.toFloat()
-                        val idx = animatedTabIndex.value.coerceIn(0f, (tabs.size - 1).toFloat())
-                        val travel = abs(idx - selectedTabIndex.toFloat()).coerceIn(0f, 1f)
-                        val stretch = slotW * 0.08f * sin(travel * PI).toFloat()
-                        val pillW = (slotW + stretch).coerceAtMost(size.width)
-                        val left = (idx * slotW - stretch * 0.5f).coerceIn(0f, (size.width - pillW).coerceAtLeast(0f))
-                        val radius = size.height / 2f
-                        drawRoundRect(
-                            color = pillColor,
-                            topLeft = Offset(left, 0f),
-                            size = Size(pillW, size.height),
-                            cornerRadius = CornerRadius(radius, radius),
-                        )
-                    },
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
@@ -1252,13 +1421,13 @@ private fun PhoneFloatingBottomBar(
             }
         }
 
-        // 右侧独立圆形新建会话 `+` 按钮：与左侧 Tab 胶囊保持完全一致的液态玻璃/毛玻璃材质
+        // 右侧独立圆形新建会话 `+` 按钮：同材质液态玻璃 + 触控光晕 + 轻弹性果冻按压
         val newSessionLabel = KettuStrings.t("New session")
         val newSessionInteraction = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
                 .size(dockHeight)
-                .kettuPressScale(newSessionInteraction, pressedScale = 0.91f)
+                .kettuPressScale(newSessionInteraction, pressedScale = 0.92f)
                 .semantics {
                     contentDescription = newSessionLabel
                     role = Role.Button
@@ -1267,6 +1436,12 @@ private fun PhoneFloatingBottomBar(
                     shape = CircleShape,
                     role = GlassSurfaceRole.FloatingBar,
                     backdrop = backdrop,
+                    interactiveHighlight = fabHighlight,
+                    layerBlock = if (effectiveMaterial == SurfaceMaterial.LiquidGlass) {
+                        fabHighlight.jellyLayerBlock(maxLiftDp = 3.5f)
+                    } else {
+                        null
+                    },
                 )
                 .clip(CircleShape)
                 .clickable(

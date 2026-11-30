@@ -202,3 +202,15 @@ half4 main(float2 coord) {
     float t = step(0.0, d);
     return half4(t, t, t, 1.0) * intensity;
 }"""
+
+internal const val InteractiveTouchHighlightShaderString = """
+uniform float2 size;
+layout(color) uniform half4 color;
+uniform float radius;
+uniform float2 position;
+
+half4 main(float2 coord) {
+    float dist = distance(coord, position);
+    float intensity = smoothstep(radius, radius * 0.45, dist);
+    return color * intensity;
+}"""

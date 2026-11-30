@@ -57,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -101,6 +102,12 @@ import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
 import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.rememberBottomCornerMetrics
+import sh.kettu.android.ui.glass.GlassBackdrop
+import sh.kettu.android.ui.glass.GlassSurfaceRole
+import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
+import sh.kettu.android.ui.glass.SurfaceMaterial
+import sh.kettu.android.ui.glass.kettuGlassSurface
+import sh.kettu.android.ui.glass.rememberInteractiveGlassHighlight
 import sh.kettu.android.ui.session.formatRewoundTurnsLabel
 import sh.kettu.kit.client.files
 import sh.kettu.kit.model.ActiveSpeed
@@ -151,6 +158,7 @@ fun ComposerTray(
     host: HostModel,
     onNavigate: (AppRoute) -> Unit,
     onOpenSideChat: (initialQuote: String?) -> Unit,
+    backdrop: GlassBackdrop? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -300,15 +308,32 @@ fun ComposerTray(
     val usage = sessionState.sessionUsage
 
     val cornerMetrics = rememberBottomCornerMetrics(minBottomWhenNoNavBar = 14.dp, baseHorizontal = 18.dp)
+    val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
+    val useGlass = effectiveMaterial != SurfaceMaterial.Solid
+    val composerHighlight = rememberInteractiveGlassHighlight()
+    val glassTrayBg = Brush.verticalGradient(
+        0.0f to Color.Transparent,
+        0.22f to colors.app.copy(alpha = if (colors.isDark) 0.24f else 0.18f),
+        0.72f to colors.app.copy(alpha = if (colors.isDark) 0.88f else 0.84f),
+        1.0f to colors.app.copy(alpha = if (colors.isDark) 0.98f else 0.96f),
+    )
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.tray)
+            .then(
+                if (useGlass) {
+                    Modifier.background(glassTrayBg)
+                } else {
+                    Modifier.background(colors.tray)
+                },
+            )
             .bottomSafeWithImePadding(minBottomWhenNoNavBar = 14.dp)
             .padding(bottom = if (cornerMetrics.imeVisible) 6.dp else 0.dp),
     ) {
-        HorizontalDivider(color = colors.line, thickness = 0.5.dp)
+        if (!useGlass) {
+            HorizontalDivider(color = colors.line, thickness = 0.5.dp)
+        }
 
         // 1. 「Reply instead」返回请求卡片提示条
         AnimatedVisibility(
@@ -453,15 +478,29 @@ fun ComposerTray(
             )
         }
 
-        // 7. 白色圆角卡片输入区
+        // 7. 浮动液态玻璃 / 经典圆角卡片输入区
+        val composerShape = if (useGlass) RoundedCornerShape(22.dp) else RoundedCornerShape(18.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp)
+                .padding(horizontal = if (useGlass) 12.dp else 10.dp)
                 .padding(top = 8.dp, bottom = 4.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(colors.composerCard)
-                .border(0.5.dp, colors.line, RoundedCornerShape(18.dp))
+                .then(
+                    if (useGlass) {
+                        Modifier.kettuGlassSurface(
+                            shape = composerShape,
+                            role = GlassSurfaceRole.ComposerCard,
+                            backdrop = backdrop,
+                            solidColor = colors.composerCard,
+                            interactiveHighlight = composerHighlight,
+                        )
+                    } else {
+                        Modifier
+                            .clip(composerShape)
+                            .background(colors.composerCard)
+                            .border(0.5.dp, colors.line, composerShape)
+                    },
+                )
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
