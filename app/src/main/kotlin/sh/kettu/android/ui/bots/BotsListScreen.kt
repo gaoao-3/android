@@ -46,6 +46,8 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.system.KettuHaptic
+import sh.kettu.android.system.LocalKettuHaptics
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -54,6 +56,7 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.LocalLanguageVersion
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.glass.LocalMainTopBarHeight
@@ -87,6 +90,7 @@ fun BotsListScreen(
     val langVersion = LocalLanguageVersion.current
     val appState by app.state.collectAsState()
     val colors = Palette.colors
+    val haptics = LocalKettuHaptics.current
 
     val allHostPairs = appState.hosts.map { it to it.state.collectAsState().value }
     val scopedHostPairs = remember(allHostPairs, appState.hostFilter, isTabRoot) {
@@ -143,7 +147,7 @@ fun BotsListScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = mainTopBarHeight + 8.dp, bottom = 6.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = mainTopBarHeight + 10.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -168,16 +172,21 @@ fun BotsListScreen(
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(colors.card)
-                        .border(0.5.dp, colors.line, CircleShape)
-                        .clickable(onClick = ::refreshVisibleHosts),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    KettuIconView(icon = KettuIcon.Refresh, size = 15.dp, tint = colors.ink)
+                if (scopedHostPairs.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(colors.card)
+                            .border(0.5.dp, colors.line, CircleShape)
+                            .clickable {
+                                haptics.perform(KettuHaptic.Tick)
+                                refreshVisibleHosts()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(icon = KettuIcon.Refresh, size = 16.dp, tint = colors.ink)
+                    }
                 }
             }
         } else if (!isTabRoot) {
@@ -192,7 +201,10 @@ fun BotsListScreen(
                             .clip(CircleShape)
                             .background(colors.card)
                             .border(0.5.dp, colors.line, CircleShape)
-                            .clickable(onClick = ::refreshVisibleHosts),
+                            .clickable {
+                                haptics.perform(KettuHaptic.Tick)
+                                refreshVisibleHosts()
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         KettuIconView(icon = KettuIcon.Refresh, size = 16.dp, tint = colors.ink)
@@ -204,6 +216,7 @@ fun BotsListScreen(
         if (botItems.isEmpty()) {
             BotsEmptyState(
                 hasHosts = scopedHostPairs.isNotEmpty(),
+                onAddComputer = { onNavigate(AppRoute.AddComputer) },
                 bottomPadding = if (isTabRoot) 108.dp else 24.dp,
                 modifier = Modifier.weight(1f),
             )
@@ -541,6 +554,7 @@ private fun BotMetricPill(
 @Composable
 private fun BotsEmptyState(
     hasHosts: Boolean,
+    onAddComputer: () -> Unit,
     bottomPadding: androidx.compose.ui.unit.Dp = 24.dp,
     modifier: Modifier = Modifier,
 ) {
@@ -588,6 +602,14 @@ private fun BotsEmptyState(
                     color = colors.ink3,
                     textAlign = TextAlign.Center,
                 )
+                if (!hasHosts) {
+                    Spacer(Modifier.height(6.dp))
+                    KettuButton(
+                        text = KettuStrings.t("Add a computer"),
+                        icon = KettuIcon.Plus,
+                        onClick = onAddComputer,
+                    )
+                }
             }
         }
     }

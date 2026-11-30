@@ -84,6 +84,8 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionModel
+import sh.kettu.android.system.KettuHaptic
+import sh.kettu.android.system.LocalKettuHaptics
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -164,6 +166,7 @@ fun ComposerTray(
     val colors = Palette.colors
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val haptics = LocalKettuHaptics.current
     val scope = rememberCoroutineScope()
 
     val sessionState by sessionModel.state.collectAsState()
@@ -628,7 +631,7 @@ fun ComposerTray(
                         }
                         .clip(CircleShape)
                         .clickable(enabled = !isArchived) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            haptics.perform(KettuHaptic.Tick)
                             showPlusSheet = true
                         },
                     contentAlignment = Alignment.Center,
@@ -679,7 +682,10 @@ fun ComposerTray(
                                     label = compactModeLabel(modeName),
                                     tint = if (dangerous) colors.dangerStrong else colors.ink2,
                                     bg = if (dangerous) colors.dangerTint else colors.subtle,
-                                    onClick = { showModePicker = true },
+                                    onClick = {
+                                        haptics.perform(KettuHaptic.Tick)
+                                        showModePicker = true
+                                    },
                                 )
                             }
 
@@ -690,7 +696,10 @@ fun ComposerTray(
                                 effortLabel = effortSuffix,
                                 ultracodeOn = ultracodeOn,
                                 compactSpeed = compactSpeed,
-                                onClick = { showModelPicker = true },
+                                onClick = {
+                                    haptics.perform(KettuHaptic.Tick)
+                                    showModelPicker = true
+                                },
                             )
                         }
                     }
@@ -725,11 +734,11 @@ fun ComposerTray(
                                     .clip(CircleShape)
                                     .combinedClickable(
                                         onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            haptics.perform(KettuHaptic.Confirm)
                                             dispatchSend(steerNow = false)
                                         },
                                         onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            haptics.perform(KettuHaptic.Threshold)
                                             showSteerMenu = true
                                         },
                                     ),
@@ -812,7 +821,7 @@ fun ComposerTray(
                                 interactionSource = stopInteraction,
                                 indication = LocalIndication.current,
                             ) {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                haptics.perform(KettuHaptic.Reject)
                                 sessionModel.stopTurn()
                             },
                         contentAlignment = Alignment.Center,
@@ -856,7 +865,7 @@ fun ComposerTray(
                                 indication = LocalIndication.current,
                                 enabled = sendEnabled,
                             ) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.perform(KettuHaptic.Confirm)
                                 dispatchSend(steerNow = false)
                             },
                         contentAlignment = Alignment.Center,

@@ -15,6 +15,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -82,8 +86,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -114,6 +120,8 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.system.KettuHaptic
+import sh.kettu.android.system.LocalKettuHaptics
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -257,6 +265,7 @@ fun ArtifactViewerScreen(
     val _langGuard = langVersion
     val context = LocalContext.current
     val colors = Palette.colors
+    val haptics = LocalKettuHaptics.current
     val scope = rememberCoroutineScope()
     val hostUi by host.state.collectAsState()
 
@@ -273,8 +282,8 @@ fun ArtifactViewerScreen(
     var errorText by remember { mutableStateOf<String?>(null) }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
-    // Page 视口模式：false = Mobile 自适应，true = Desktop 1024px 缩放视图
-    var desktopView by remember(host.id, artifactId) { mutableStateOf(false) }
+    // Page 视口模式：默认 true = Fit-to-screen 缩放总览视图（支持自由双指缩放/放大），false = Mobile 自适应（同样支持缩放）
+    var desktopView by remember(host.id, artifactId) { mutableStateOf(true) }
     // Document 模式：预览 vs Markdown 源码
     var showDocumentSource by remember(host.id, artifactId) { mutableStateOf(false) }
     // Canvas 当前画布页 ID
@@ -569,7 +578,10 @@ fun ArtifactViewerScreen(
                         .clip(CircleShape)
                         .background(colors.card)
                         .border(0.5.dp, colors.line, CircleShape)
-                        .clickable(onClick = onBack),
+                        .clickable {
+                            haptics.perform(KettuHaptic.Tick)
+                            onBack()
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     KettuIconView(icon = KettuIcon.Back, size = 18.dp, tint = colors.ink)
@@ -580,7 +592,10 @@ fun ArtifactViewerScreen(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { activeSheet = ViewerSheetKind.VERSIONS }
+                        .clickable {
+                            haptics.perform(KettuHaptic.Tick)
+                            activeSheet = ViewerSheetKind.VERSIONS
+                        }
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -1244,12 +1259,30 @@ fun ArtifactViewerScreen(
 // ============================================================================
 
 private const val ARTIFACT_SANDBOX_HOST = "kettu-artifact.local"
+private val AUTHOR_VIEWPORT_META_REGEX = Regex(
+    """<meta\b[^>]*\bname\s*=\s*["']?viewport["']?[^>]*>""",
+    setOf(RegexOption.IGNORE_CASE),
+)
+
+/** Strips author `<meta name="viewport">` tags so our zoom-enabled viewport meta is never overridden. */
+internal fun stripAuthorViewportMeta(html: String): String =
+    AUTHOR_VIEWPORT_META_REGEX.replace(html, "")
+
+/** Builds the `<meta name="viewport">` content attribute for default-fit overview or mobile reflow mode. */
+internal fun buildArtifactViewportContent(desktopWidth: Int?, screenWidthDp: Float): String =
+    if (desktopWidth != null) {
+        val dynamicScale = (screenWidthDp.coerceAtLeast(320f) / desktopWidth.toFloat()).coerceIn(0.20f, 1.0f)
+        val scaleStr = String.format(java.util.Locale.US, "%.2f", dynamicScale)
+        "width=$desktopWidth, initial-scale=$scaleStr, minimum-scale=0.2, maximum-scale=5.0, user-scalable=yes"
+    } else {
+        "width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=5.0, user-scalable=yes"
+    }
 
 /**
  * 隔离沙箱 WebView：
  * - 彻底禁用 file:// 本地文件访问与跨域读取
  * - 自动注入 assets/page-runtime.js 并挂载 @JavascriptInterface 拦截 /_kettu/v1 受控能力请求
- * - 支持 Mobile 自适应宽度与 Desktop 1024px 完整缩放视图切换
+ * - 默认按屏幕宽度等比缩放适配（Desktop 1024px 概览），同时在缩放视图与移动流式视图下均支持自由双指缩放/放大（0.2×–5×）与一键重置
  * - 拦截相对路径资源，从主机按需加载同版本附属静态文件
  */
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
@@ -1269,6 +1302,7 @@ private fun SandboxedArtifactWebView(
 ) {
     val context = LocalContext.current
     val colors = Palette.colors
+    val haptics = LocalKettuHaptics.current
     val mark = remember(version, entryPath, html) { ArtifactSource.newMark() }
     val cleanEntryPath = entryPath.trimStart('/')
     val baseUrl = "https://$ARTIFACT_SANDBOX_HOST/_kettu/v/$version/$cleanEntryPath"
@@ -1278,18 +1312,13 @@ private fun SandboxedArtifactWebView(
     val screenWidthDp = (screenWidthPx / screenDensity).coerceAtLeast(320f)
     val initialDesktopWidth = remember(version, cleanEntryPath, html) { targetDesktopWidth }
 
-    fun viewportContentFor(desktopW: Int?): String = if (desktopW != null) {
-        val dynamicScale = (screenWidthDp / desktopW.toFloat()).coerceIn(0.20f, 1.0f)
-        val scaleStr = String.format(java.util.Locale.US, "%.2f", dynamicScale)
-        "width=$desktopW, initial-scale=$scaleStr, minimum-scale=0.2, maximum-scale=3.0, user-scalable=yes"
-    } else {
-        "width=device-width, initial-scale=1.0"
-    }
+    fun viewportContentFor(desktopW: Int?): String = buildArtifactViewportContent(desktopW, screenWidthDp)
 
-    // 注入安全策略、桌面/画框视口、移动端防溢出兜底样式、源码偏移标与 page-runtime.js 桥接适配
+    // 注入安全策略、可控缩放视口（剥离原页面禁止缩放的 viewport meta）、移动端防溢出兜底样式、源码偏移标与 page-runtime.js 桥接适配
     // Viewport width and mobile fit CSS toggle live via DOM without reloading the page or losing JS state.
     val preparedHtml = remember(html, version, runtimeScript, mark, cleanEntryPath) {
-        val marked = ArtifactSource.markSources(html, mark)
+        val stripped = stripAuthorViewportMeta(html)
+        val marked = ArtifactSource.markSources(stripped, mark)
         val viewportMeta = """<meta id="kettu-viewport" name="viewport" content="${viewportContentFor(initialDesktopWidth)}">"""
         val mobileFitMedia = if (initialDesktopWidth != null) """ media="not all"""" else ""
         val mobileFitStyle = """
@@ -1341,6 +1370,8 @@ private fun SandboxedArtifactWebView(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var lastLoadedKey by remember { mutableStateOf("") }
     var lastViewportWidth by remember { mutableStateOf(initialDesktopWidth) }
+    var baseScale by remember(version, cleanEntryPath) { mutableFloatStateOf(0f) }
+    var currentScale by remember(version, cleanEntryPath) { mutableFloatStateOf(0f) }
     val surfaceBgArgb = android.graphics.Color.argb(
         (colors.app.alpha * 255f).roundToInt(),
         (colors.app.red * 255f).roundToInt(),
@@ -1348,123 +1379,233 @@ private fun SandboxedArtifactWebView(
         (colors.app.blue * 255f).roundToInt(),
     )
 
-    AndroidView(
-        modifier = modifier.background(colors.app),
-        factory = { ctx ->
-            WebView(ctx).apply {
-                setBackgroundColor(surfaceBgArgb)
-                alpha = 0f
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    offscreenPreRaster = false
-                    // 严格禁用 file:// 与 content:// 本地文件读写访问，防止沙箱逃逸
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    @Suppress("DEPRECATION")
-                    allowFileAccessFromFileURLs = false
-                    @Suppress("DEPRECATION")
-                    allowUniversalAccessFromFileURLs = false
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    setSupportMultipleWindows(false)
-                    javaScriptCanOpenWindowsAutomatically = false
-                    displayZoomControls = false
-                }
-                addJavascriptInterface(
-                    object {
-                        @JavascriptInterface
-                        fun postRuntime(reqId: String, bodyJson: String) {
-                            onRuntimeMessage(bodyJson) { responseJson ->
-                                post {
-                                    val safeResp = KettuJson.encodeToString(JsonPrimitive.serializer(), JsonPrimitive(responseJson))
-                                    val safeId = KettuJson.encodeToString(JsonPrimitive.serializer(), JsonPrimitive(reqId))
-                                    evaluateJavascript("window.__kettuBridgeResolve && window.__kettuBridgeResolve($safeId, $safeResp);", null)
+    fun resetWebZoom(web: WebView) {
+        val b = baseScale
+        val cur = currentScale
+        if (b > 0f && cur > 0f && abs(cur - b) / b > 0.02f) {
+            web.zoomBy((b / cur).coerceIn(0.05f, 20f))
+        } else {
+            val nextContent = viewportContentFor(targetDesktopWidth)
+            web.evaluateJavascript(
+                "(function(){var m=document.getElementById('kettu-viewport');if(m){m.setAttribute('content','$nextContent');}})();",
+                null,
+            )
+        }
+    }
+
+    Box(modifier = modifier.background(colors.app)) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    setBackgroundColor(surfaceBgArgb)
+                    alpha = 0f
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        offscreenPreRaster = false
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                        setSupportZoom(true)
+                        builtInZoomControls = true
+                        displayZoomControls = false
+                        // 严格禁用 file:// 与 content:// 本地文件读写访问，防止沙箱逃逸
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        @Suppress("DEPRECATION")
+                        allowFileAccessFromFileURLs = false
+                        @Suppress("DEPRECATION")
+                        allowUniversalAccessFromFileURLs = false
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        setSupportMultipleWindows(false)
+                        javaScriptCanOpenWindowsAutomatically = false
+                    }
+                    addJavascriptInterface(
+                        object {
+                            @JavascriptInterface
+                            fun postRuntime(reqId: String, bodyJson: String) {
+                                onRuntimeMessage(bodyJson) { responseJson ->
+                                    post {
+                                        val safeResp = KettuJson.encodeToString(JsonPrimitive.serializer(), JsonPrimitive(responseJson))
+                                        val safeId = KettuJson.encodeToString(JsonPrimitive.serializer(), JsonPrimitive(reqId))
+                                        evaluateJavascript("window.__kettuBridgeResolve && window.__kettuBridgeResolve($safeId, $safeResp);", null)
+                                    }
                                 }
                             }
+                        },
+                        "KettuRuntimeBridge",
+                    )
+                    webViewClient = object : WebViewClient() {
+                        private fun reveal(view: WebView?) {
+                            if (view != null && view.alpha < 1f) {
+                                view.animate().alpha(1f).setDuration(140L).start()
+                            }
                         }
-                    },
-                    "KettuRuntimeBridge",
-                )
-                webViewClient = object : WebViewClient() {
-                    private fun reveal(view: WebView?) {
-                        if (view != null && view.alpha < 1f) {
-                            view.animate().alpha(1f).setDuration(140L).start()
+
+                        override fun onPageCommitVisible(view: WebView?, url: String?) {
+                            reveal(view)
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            reveal(view)
+                            @Suppress("DEPRECATION")
+                            val s = view?.scale ?: 0f
+                            if (s > 0f && baseScale <= 0f) {
+                                baseScale = s
+                                currentScale = s
+                            }
+                        }
+
+                        override fun onScaleChanged(view: WebView?, oldScale: Float, newScale: Float) {
+                            super.onScaleChanged(view, oldScale, newScale)
+                            if (newScale > 0f) {
+                                if (baseScale <= 0f) baseScale = newScale
+                                currentScale = newScale
+                            }
+                        }
+
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val url = request?.url?.toString() ?: return true
+                            if (url.startsWith("https://$ARTIFACT_SANDBOX_HOST/")) return false
+                            if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("mailto:")) {
+                                onExternalLink(url)
+                            }
+                            return true
+                        }
+
+                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                            val uri = request?.url ?: return null
+                            if (uri.scheme == "file" || uri.scheme == "content") {
+                                return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                            }
+                            if (uri.host != ARTIFACT_SANDBOX_HOST) return null
+                            val served = ArtifactPaths.served(uri.encodedPath ?: return null) ?: return null
+                            if (served.path == cleanEntryPath) return null
+                            val bytes = runCatching {
+                                runBlocking(Dispatchers.IO) { fetchFile(served.version, served.path) }
+                            }.getOrNull() ?: return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                            val mime = ArtifactPaths.contentType(served.path).substringBefore(';')
+                            return WebResourceResponse(mime, "UTF-8", ByteArrayInputStream(bytes))
                         }
                     }
-
-                    override fun onPageCommitVisible(view: WebView?, url: String?) {
-                        reveal(view)
-                    }
-
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        reveal(view)
-                    }
-
-                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                        val url = request?.url?.toString() ?: return true
-                        if (url.startsWith("https://$ARTIFACT_SANDBOX_HOST/")) return false
-                        if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("mailto:")) {
-                            onExternalLink(url)
-                        }
-                        return true
-                    }
-
-                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                        val uri = request?.url ?: return null
-                        if (uri.scheme == "file" || uri.scheme == "content") {
-                            return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
-                        }
-                        if (uri.host != ARTIFACT_SANDBOX_HOST) return null
-                        val served = ArtifactPaths.served(uri.encodedPath ?: return null) ?: return null
-                        if (served.path == cleanEntryPath) return null
-                        val bytes = runCatching {
-                            runBlocking(Dispatchers.IO) { fetchFile(served.version, served.path) }
-                        }.getOrNull() ?: return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
-                        val mime = ArtifactPaths.contentType(served.path).substringBefore(';')
-                        return WebResourceResponse(mime, "UTF-8", ByteArrayInputStream(bytes))
-                    }
+                    webViewRef = this
                 }
-                webViewRef = this
-            }
-        },
-        update = { web ->
-            val useWide = targetDesktopWidth != null
-            web.settings.useWideViewPort = useWide
-            web.settings.loadWithOverviewMode = useWide
-            web.settings.setSupportZoom(useWide)
-            web.settings.builtInZoomControls = useWide
-            if (targetDesktopWidth != null) {
-                val scalePct = ((screenWidthPx * 100f) / targetDesktopWidth.toFloat()).roundToInt().coerceIn(20, 100)
-                web.setInitialScale(scalePct)
-            } else {
+            },
+            update = { web ->
+                web.settings.useWideViewPort = true
+                web.settings.loadWithOverviewMode = true
+                web.settings.setSupportZoom(true)
+                web.settings.builtInZoomControls = true
+                web.settings.displayZoomControls = false
                 web.setInitialScale(0)
+                val loadKey = "$version|$cleanEntryPath|${preparedHtml.hashCode()}"
+                if (lastLoadedKey != loadKey) {
+                    lastLoadedKey = loadKey
+                    lastViewportWidth = targetDesktopWidth
+                    baseScale = 0f
+                    currentScale = 0f
+                    web.alpha = 0f
+                    web.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
+                    web.postDelayed({ if (web.alpha < 1f) web.alpha = 1f }, 280L)
+                } else if (lastViewportWidth != targetDesktopWidth) {
+                    lastViewportWidth = targetDesktopWidth
+                    baseScale = 0f
+                    currentScale = 0f
+                    val nextContent = viewportContentFor(targetDesktopWidth)
+                    val nextMedia = if (targetDesktopWidth != null) "not all" else "all"
+                    web.evaluateJavascript(
+                        "(function(){var m=document.getElementById('kettu-viewport')||document.querySelector('meta[name=\"viewport\"]');if(m){m.setAttribute('content','$nextContent');}var s=document.getElementById('kettu-mobile-fit');if(s){s.setAttribute('media','$nextMedia');}})();",
+                        null,
+                    )
+                    web.postDelayed({
+                        @Suppress("DEPRECATION")
+                        val s = web.scale
+                        if (s > 0f && baseScale <= 0f) {
+                            baseScale = s
+                            currentScale = s
+                        }
+                    }, 180L)
+                }
+            },
+            onRelease = { web ->
+                web.animate().cancel()
+                web.stopLoading()
+                web.loadUrl("about:blank")
+                web.removeJavascriptInterface("KettuRuntimeBridge")
+                web.destroy()
+                if (webViewRef === web) webViewRef = null
+            },
+        )
+
+        // 右下角轻量悬浮缩放胶囊（仅独立页面模式显示，支持单手点击缩小/放大与一键恢复默认缩放）
+        if (fixedViewportWidth == null) {
+            val zoomPct = if (baseScale > 0f && currentScale > 0f) {
+                ((currentScale / baseScale) * 100f).roundToInt().coerceIn(25, 500)
+            } else {
+                100
             }
-            val loadKey = "$version|$cleanEntryPath|${preparedHtml.hashCode()}"
-            if (lastLoadedKey != loadKey) {
-                lastLoadedKey = loadKey
-                lastViewportWidth = targetDesktopWidth
-                web.alpha = 0f
-                web.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
-                web.postDelayed({ if (web.alpha < 1f) web.alpha = 1f }, 280L)
-            } else if (lastViewportWidth != targetDesktopWidth) {
-                lastViewportWidth = targetDesktopWidth
-                val nextContent = viewportContentFor(targetDesktopWidth)
-                val nextMedia = if (targetDesktopWidth != null) "not all" else "all"
-                web.evaluateJavascript(
-                    "(function(){var m=document.getElementById('kettu-viewport')||document.querySelector('meta[name=\"viewport\"]');if(m){m.setAttribute('content','$nextContent');}var s=document.getElementById('kettu-mobile-fit');if(s){s.setAttribute('media','$nextMedia');}})();",
-                    null,
+            val isZoomed = abs(zoomPct - 100) >= 4
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 12.dp, bottom = 12.dp)
+                    .clip(CircleShape)
+                    .background(colors.card.copy(alpha = 0.88f))
+                    .border(0.5.dp, colors.line, CircleShape)
+                    .padding(horizontal = 4.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            haptics.perform(KettuHaptic.Tick)
+                            webViewRef?.zoomOut()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "−",
+                        style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                    )
+                }
+                Text(
+                    text = "$zoomPct%",
+                    style = KettuType.tag.copy(
+                        fontSize = 11.5.sp,
+                        fontWeight = if (isZoomed) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = if (isZoomed) colors.control else colors.ink2,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            haptics.perform(KettuHaptic.Tick)
+                            webViewRef?.let(::resetWebZoom)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
                 )
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            haptics.perform(KettuHaptic.Tick)
+                            webViewRef?.zoomIn()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "+",
+                        style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                    )
+                }
             }
-        },
-        onRelease = { web ->
-            web.animate().cancel()
-            web.stopLoading()
-            web.loadUrl("about:blank")
-            web.removeJavascriptInterface("KettuRuntimeBridge")
-            web.destroy()
-            if (webViewRef === web) webViewRef = null
-        },
-    )
+        }
+    }
 
     // 当评论图钉更新时同步给页面叠加层
     LaunchedEffect(pins, webViewRef) {
@@ -1563,6 +1704,7 @@ private fun SlidesArtifactView(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val haptics = LocalKettuHaptics.current
     val scope = rememberCoroutineScope()
     val slideCount = deck.slides.size
     if (slideCount == 0) {
@@ -1573,6 +1715,14 @@ private fun SlidesArtifactView(
     }
     val pagerState = rememberPagerState(pageCount = { slideCount })
     val aspectRatio = (deck.size.first / max(deck.size.second, 1.0)).toFloat()
+    var slideZoom by remember { mutableFloatStateOf(1f) }
+    var slidePanX by remember { mutableFloatStateOf(0f) }
+    var slidePanY by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(pagerState.currentPage) {
+        slideZoom = 1f
+        slidePanX = 0f
+        slidePanY = 0f
+    }
 
     val isDarkSlide = deck.theme == SlideDeck.Theme.DARK
     val slideBg = if (isDarkSlide) Color(0xFF16181C) else Color(0xFFFFFFFF)
@@ -1592,11 +1742,13 @@ private fun SlidesArtifactView(
 
         HorizontalPager(
             state = pagerState,
+            userScrollEnabled = slideZoom <= 1.02f,
             contentPadding = PaddingValues(horizontal = 14.dp),
             pageSpacing = 12.dp,
             modifier = Modifier.fillMaxWidth(),
         ) { idx ->
             val slide = deck.slides[idx]
+            val isCurrent = idx == pagerState.currentPage
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1605,6 +1757,56 @@ private fun SlidesArtifactView(
                     .clip(RoundedCornerShape(8.dp))
                     .background(slideBg)
                     .border(0.5.dp, slideLine, RoundedCornerShape(8.dp))
+                    .pointerInput(isCurrent) {
+                        if (!isCurrent) return@pointerInput
+                        detectTapGestures(
+                            onDoubleTap = {
+                                haptics.perform(KettuHaptic.Tick)
+                                if (slideZoom > 1.05f) {
+                                    slideZoom = 1f
+                                    slidePanX = 0f
+                                    slidePanY = 0f
+                                } else {
+                                    slideZoom = 2.2f
+                                    slidePanX = 0f
+                                    slidePanY = 0f
+                                }
+                            },
+                        )
+                    }
+                    .pointerInput(isCurrent) {
+                        if (!isCurrent) return@pointerInput
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount > 1 || slideZoom > 1.02f) {
+                                    val nextZoom = (slideZoom * event.calculateZoom()).coerceIn(1f, 4f)
+                                    val pan = event.calculatePan()
+                                    slideZoom = nextZoom
+                                    if (nextZoom <= 1.02f) {
+                                        slidePanX = 0f
+                                        slidePanY = 0f
+                                    } else {
+                                        val maxX = (size.width * (nextZoom - 1f)) / 2f
+                                        val maxY = (size.height * (nextZoom - 1f)) / 2f
+                                        slidePanX = (slidePanX + pan.x).coerceIn(-maxX, maxX)
+                                        slidePanY = (slidePanY + pan.y).coerceIn(-maxY, maxY)
+                                    }
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                }
+                            } while (event.changes.any { it.pressed })
+                        }
+                    }
+                    .graphicsLayer {
+                        if (isCurrent) {
+                            scaleX = slideZoom
+                            scaleY = slideZoom
+                            translationX = slidePanX
+                            translationY = slidePanY
+                        }
+                    }
                     .padding(18.dp),
             ) {
                 SlideContentLayout(
@@ -3762,13 +3964,17 @@ private fun ViewerBarButton(
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
+    val haptics = LocalKettuHaptics.current
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(36.dp)
             .clip(CircleShape)
             .background(if (active) colors.primaryBg else colors.card)
             .border(0.5.dp, if (active) colors.control else colors.line, CircleShape)
-            .clickable(onClick = onClick),
+            .clickable {
+                haptics.perform(KettuHaptic.Tick)
+                onClick()
+            },
         contentAlignment = Alignment.Center,
     ) {
         KettuIconView(

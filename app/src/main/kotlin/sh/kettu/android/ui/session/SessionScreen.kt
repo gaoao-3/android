@@ -1348,7 +1348,10 @@ fun SessionScreen(
                     .clickable(
                         interactionSource = jumpInteraction,
                         indication = LocalIndication.current,
-                    ) { scope.launch { listState.scrollToEnd(animated = true) } },
+                    ) {
+                        haptics.perform(KettuHaptic.Tick)
+                        scope.launch { listState.scrollToEnd(animated = true) }
+                    },
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1758,6 +1761,7 @@ private fun SessionTopBar(
     onPanelsClick: () -> Unit,
 ) {
     val colors = Palette.colors
+    val haptics = LocalKettuHaptics.current
     val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
     val useGlass = effectiveMaterial != SurfaceMaterial.Solid
 
@@ -1771,8 +1775,8 @@ private fun SessionTopBar(
         val isLiquid = effectiveMaterial == SurfaceMaterial.LiquidGlass
         val topScrim = Brush.verticalGradient(
             0f to colors.app.copy(alpha = 0.99f),
-            0.38f to colors.app.copy(alpha = if (colors.isDark) 0.94f else 0.92f),
-            0.66f to colors.app.copy(alpha = if (colors.isDark) 0.50f else 0.42f),
+            0.54f to colors.app.copy(alpha = if (colors.isDark) 0.94f else 0.92f),
+            0.80f to colors.app.copy(alpha = if (colors.isDark) 0.62f else 0.54f),
             1f to Color.Transparent,
         )
 
@@ -1781,7 +1785,7 @@ private fun SessionTopBar(
                 .fillMaxWidth()
                 .background(topScrim)
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -1812,7 +1816,10 @@ private fun SessionTopBar(
                         .clickable(
                             interactionSource = backInteraction,
                             indication = LocalIndication.current,
-                            onClick = onBack,
+                            onClick = {
+                                haptics.perform(KettuHaptic.Tick)
+                                onBack()
+                            },
                         )
                         .padding(horizontal = if (otherWaitingCount > 0) 11.dp else 0.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1840,7 +1847,10 @@ private fun SessionTopBar(
                         .clickable(
                             interactionSource = titleInteraction,
                             indication = LocalIndication.current,
-                            onClick = onTitleClick,
+                            onClick = {
+                                haptics.perform(KettuHaptic.Tick)
+                                onTitleClick()
+                            },
                         )
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1902,7 +1912,10 @@ private fun SessionTopBar(
                         .clickable(
                             interactionSource = panelsInteraction,
                             indication = LocalIndication.current,
-                            onClick = onPanelsClick,
+                            onClick = {
+                                haptics.perform(KettuHaptic.Tick)
+                                onPanelsClick()
+                            },
                         ),
                     contentAlignment = Alignment.Center,
                 ) {

@@ -1257,10 +1257,14 @@ private fun PhoneUnifiedTopBar(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // 左侧用户头像按钮（进 AppRoute.You），玻璃模式下呈现浮起玻璃圆环 / 实时折射玻璃圆钮
+        val haptics = LocalKettuHaptics.current
         UserAvatarButton(
             profile = profile,
             backdrop = backdrop,
-            onClick = onOpenYou,
+            onClick = {
+                haptics.perform(KettuHaptic.Tick)
+                onOpenYou()
+            },
         )
 
         // 紧邻头像的电脑范围选择胶囊（1:1 复刻 iOS TabTopBar.ComputerScope：默认始终显示「所有电脑」）
@@ -1280,7 +1284,10 @@ private fun PhoneUnifiedTopBar(
                 .clickable(
                     interactionSource = scopePillInteraction,
                     indication = LocalIndication.current,
-                    onClick = onOpenComputerMenu,
+                    onClick = {
+                        haptics.perform(KettuHaptic.Tick)
+                        onOpenComputerMenu()
+                    },
                 )
                 .padding(start = 10.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1349,7 +1356,10 @@ private fun PhoneUnifiedTopBar(
                     .clickable(
                         interactionSource = overviewInteraction,
                         indication = LocalIndication.current,
-                        onClick = onOpenOverview,
+                        onClick = {
+                            haptics.perform(KettuHaptic.Tick)
+                            onOpenOverview()
+                        },
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1392,7 +1402,10 @@ private fun PhoneUnifiedTopBar(
                     .clickable(
                         interactionSource = searchInteraction,
                         indication = LocalIndication.current,
-                        onClick = onOpenSearch,
+                        onClick = {
+                            haptics.perform(KettuHaptic.Tick)
+                            onOpenSearch()
+                        },
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1879,7 +1892,10 @@ private fun PhoneFloatingBottomBar(
                 .clickable(
                     interactionSource = newSessionInteraction,
                     indication = LocalIndication.current,
-                    onClick = onNewSession,
+                    onClick = {
+                        haptics.perform(KettuHaptic.Tick)
+                        onNewSession()
+                    },
                 ),
             contentAlignment = Alignment.Center,
         ) {

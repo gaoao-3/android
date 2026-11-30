@@ -70,6 +70,8 @@ import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
 import sh.kettu.android.app.YouSubPage
+import sh.kettu.android.system.KettuHaptic
+import sh.kettu.android.system.LocalKettuHaptics
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -244,6 +246,7 @@ fun SearchScreen(
     val context = LocalContext.current
     val ui by app.state.collectAsState()
     val colors = Palette.colors
+    val haptics = LocalKettuHaptics.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
 
@@ -523,10 +526,13 @@ fun SearchScreen(
                 } else if (query.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .size(24.dp)
+                            .size(26.dp)
                             .clip(CircleShape)
                             .background(colors.lineSubtle)
-                            .clickable { query = "" },
+                            .clickable {
+                                haptics.perform(KettuHaptic.Tick)
+                                query = ""
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         KettuIconView(icon = KettuIcon.Close, size = 13.dp, tint = colors.ink2)
@@ -538,12 +544,13 @@ fun SearchScreen(
                 style = KettuType.button,
                 color = colors.control,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable {
+                        haptics.perform(KettuHaptic.Tick)
                         keyboard?.hide()
                         onBack()
                     }
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 9.dp),
             )
         }
 
@@ -569,8 +576,11 @@ fun SearchScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (selected) colors.inkFill else colors.subtle)
-                            .clickable { scopeFilter = scope }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .clickable {
+                                if (scopeFilter != scope) haptics.perform(KettuHaptic.Tick)
+                                scopeFilter = scope
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -647,12 +657,15 @@ fun SearchScreen(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .size(18.dp)
+                                            .size(24.dp)
                                             .clip(CircleShape)
-                                            .clickable { recentQueries = SearchHistoryStore.remove(context, term) },
+                                            .clickable {
+                                                haptics.perform(KettuHaptic.Tick)
+                                                recentQueries = SearchHistoryStore.remove(context, term)
+                                            },
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        KettuIconView(icon = KettuIcon.Close, size = 11.dp, tint = colors.faint)
+                                        KettuIconView(icon = KettuIcon.Close, size = 12.dp, tint = colors.faint)
                                     }
                                 }
                             }
@@ -668,7 +681,7 @@ fun SearchScreen(
                 item(key = "quick_actions_row") {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
                         val quickActions = listOf(
                             Triple(
@@ -683,20 +696,23 @@ fun SearchScreen(
                         items(quickActions, key = { it.first }) { (label, icon, route) ->
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(colors.card)
-                                    .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
-                                    .clickable { openRoute(route) }
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    .border(0.5.dp, colors.line, RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        haptics.perform(KettuHaptic.Tick)
+                                        openRoute(route)
+                                    }
+                                    .padding(horizontal = 13.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
                                 KettuIconView(icon = icon, size = 15.dp, tint = colors.ink2)
                                 Text(text = label, style = KettuType.buttonSmall, color = colors.ink)
                             }
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                 }
 
                 // 最近活跃会话

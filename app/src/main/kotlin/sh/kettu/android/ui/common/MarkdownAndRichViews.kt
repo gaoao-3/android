@@ -505,7 +505,7 @@ fun KettuMarkdown(
                             3 -> 16.5.sp
                             else -> 15.5.sp
                         }
-                        if (blockIdx > 0) Spacer(Modifier.height(4.dp))
+                        if (blockIdx > 0) Spacer(Modifier.height(6.dp))
                         InlineMarkdownText(
                             text = block.text,
                             style = proseStyle.copy(
@@ -580,18 +580,28 @@ fun KettuMarkdown(
                         )
                     }
                     is MdBlock.MathBlock -> {
-                        RichRenderCard(kind = "math", source = block.latex)
+                        RichRenderCard(
+                            kind = "math",
+                            source = block.latex,
+                            modifier = Modifier.padding(vertical = 2.dp),
+                        )
                     }
                     is MdBlock.CodeBlock -> {
                         val langLower = block.language.lowercase()
                         if (langLower == "mermaid" || langLower == "svg" || (langLower == "math" && block.code.isNotBlank())) {
-                            RichRenderCard(kind = langLower, source = block.code, closed = block.closed)
+                            RichRenderCard(
+                                kind = langLower,
+                                source = block.code,
+                                closed = block.closed,
+                                modifier = Modifier.padding(vertical = 2.dp),
+                            )
                         } else {
                             MarkdownCodeCard(
                                 language = block.language,
                                 code = block.code,
                                 closed = block.closed,
                                 onRunShellCommand = onRunShellCommand,
+                                modifier = Modifier.padding(vertical = 2.dp),
                             )
                         }
                     }
@@ -937,13 +947,18 @@ private fun BareIconAction(
     icon: KettuIcon,
     contentDescription: String,
     tint: Color,
+    haptic: KettuHaptic = KettuHaptic.Tick,
     onClick: () -> Unit,
 ) {
+    val haptics = LocalKettuHaptics.current
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(34.dp)
             .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .clickable {
+                haptics.perform(haptic)
+                onClick()
+            }
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
@@ -962,6 +977,7 @@ fun MarkdownCodeCard(
 ) {
     val colors = Palette.colors
     val clipboard = LocalClipboardManager.current
+    val haptics = LocalKettuHaptics.current
     var copied by remember(code) { mutableStateOf(false) }
     var expanded by remember(code) { mutableStateOf(false) }
     val isShell = language.lowercase() in setOf("sh", "bash", "zsh", "shell", "console")
@@ -1038,6 +1054,7 @@ fun MarkdownCodeCard(
                     icon = if (copied) KettuIcon.Check else KettuIcon.Copy,
                     contentDescription = if (copied) KettuStrings.t("Copied") else KettuStrings.t("Copy"),
                     tint = if (copied) colors.ok else colors.threadMuted,
+                    haptic = KettuHaptic.Confirm,
                     onClick = {
                         clipboard.setText(AnnotatedString(code))
                         copied = true
@@ -1050,7 +1067,10 @@ fun MarkdownCodeCard(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(colors.primaryBg)
-                        .clickable { onRunShellCommand?.invoke(code.trim(), "run") }
+                        .clickable {
+                            haptics.perform(KettuHaptic.Tick)
+                            onRunShellCommand?.invoke(code.trim(), "run")
+                        }
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                 )
                 BareIconAction(
@@ -1165,7 +1185,10 @@ fun MarkdownCodeCard(
                         .clip(RoundedCornerShape(999.dp))
                         .background(colors.card.copy(alpha = 0.85f))
                         .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(999.dp))
-                        .clickable { expanded = !expanded }
+                        .clickable {
+                            haptics.perform(KettuHaptic.Tick)
+                            expanded = !expanded
+                        }
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1572,50 +1595,15 @@ private fun RichRenderedBlockBody(
     when (result) {
         is RichRenderResult.Drawn -> {
             if (kind == "math") {
-                Box(modifier = modifier.fillMaxWidth()) {
-                    // Horizontal scroll stays orthogonal to the outer thread's vertical LazyColumn.
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp),
-                    ) {
-                        val cardInnerMinWidth = maxWidth
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .clickable(onClick = onExpand),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(start = 12.dp, end = 12.dp, top = 26.dp, bottom = 12.dp)
-                                    .heightIn(min = 28.dp)
-                                    .let { base ->
-                                        if (result.widthDp.dp + 24.dp < cardInnerMinWidth) {
-                                            base.width((cardInnerMinWidth - 24.dp).coerceAtLeast(1.dp))
-                                        } else {
-                                            base
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Image(
-                                    bitmap = result.bitmap,
-                                    contentDescription = source,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.size(
-                                        width = result.widthDp.dp,
-                                        height = result.heightDp.dp,
-                                    ),
-                                )
-                            }
-                        }
-                    }
+                val mathScrollState = rememberScrollState()
+                val fadeColor = colors.app
+                Column(modifier = modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 2.dp, end = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            .fillMaxWidth()
+                            .padding(end = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         BareIconAction(
                             icon = KettuIcon.SourceCode,
@@ -1627,14 +1615,74 @@ private fun RichRenderedBlockBody(
                             icon = if (copied) KettuIcon.Check else KettuIcon.Copy,
                             contentDescription = if (copied) KettuStrings.t("Copied") else KettuStrings.t("Copy"),
                             tint = if (copied) colors.ok else colors.threadFaint,
+                            haptic = KettuHaptic.Confirm,
                             onClick = onCopy,
                         )
+                    }
+                    // Horizontal scroll stays orthogonal to the outer thread's vertical LazyColumn.
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 40.dp),
+                    ) {
+                        val cardInnerMinWidth = maxWidth
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(mathScrollState)
+                                    .clickable(onClick = onExpand),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp)
+                                        .heightIn(min = 28.dp)
+                                        .let { base ->
+                                            if (result.widthDp.dp + 24.dp < cardInnerMinWidth) {
+                                                base.width((cardInnerMinWidth - 24.dp).coerceAtLeast(1.dp))
+                                            } else {
+                                                base
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        bitmap = result.bitmap,
+                                        contentDescription = source,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.size(
+                                            width = result.widthDp.dp,
+                                            height = result.heightDp.dp,
+                                        ),
+                                    )
+                                }
+                            }
+                            if (mathScrollState.canScrollBackward) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .width(20.dp)
+                                        .height((result.heightDp + 14f).dp)
+                                        .background(Brush.horizontalGradient(listOf(fadeColor, Color.Transparent))),
+                                )
+                            }
+                            if (mathScrollState.canScrollForward) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .width(24.dp)
+                                        .height((result.heightDp + 14f).dp)
+                                        .background(Brush.horizontalGradient(listOf(Color.Transparent, fadeColor))),
+                                )
+                            }
+                        }
                     }
                 }
             } else {
                 val iconTint = if (useSvgPaper) colors.svgPaperMuted else colors.threadMuted
+                val fadeColor = if (useSvgPaper) colors.svgPaper else colors.app
                 val containerShape = RoundedCornerShape(12.dp)
-                Box(
+                Column(
                     modifier = modifier
                         .fillMaxWidth()
                         .then(
@@ -1647,55 +1695,16 @@ private fun RichRenderedBlockBody(
                             },
                         ),
                 ) {
-                    BoxWithConstraints(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(
-                                top = 32.dp,
-                                start = if (useSvgPaper) 10.dp else 4.dp,
-                                end = if (useSvgPaper) 10.dp else 4.dp,
-                                bottom = if (useSvgPaper) 12.dp else 4.dp,
+                                top = if (useSvgPaper) 4.dp else 0.dp,
+                                end = if (useSvgPaper) 4.dp else 2.dp,
+                                bottom = 4.dp,
                             ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val availWidth = maxWidth.value.coerceAtLeast(120f)
-                        val rawFitScale = minOf(1f, availWidth / result.widthDp.coerceAtLeast(1f))
-                        // Fit standard illustrations/cards completely inside the phone width (up to 2x),
-                        // and switch only truly ultra-wide Mermaid/SVG diagrams (> 2x) to readable horizontal pan.
-                        val fitScale = if (result.widthDp > availWidth * 2.0f) {
-                            maxOf(0.58f, rawFitScale).coerceAtMost(1f)
-                        } else {
-                            rawFitScale
-                        }
-                        val displayW = (result.widthDp * fitScale).coerceAtLeast(24f)
-                        val displayH = (result.heightDp * fitScale).coerceIn(32f, 440f)
-                        val canScrollWide = displayW > availWidth + 1f
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(
-                                    if (canScrollWide) {
-                                        Modifier.horizontalScroll(rememberScrollState())
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .clickable(onClick = onExpand),
-                            contentAlignment = if (canScrollWide) Alignment.CenterStart else Alignment.Center,
-                        ) {
-                            Image(
-                                bitmap = result.bitmap,
-                                contentDescription = result.title ?: kind,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.size(width = displayW.dp, height = displayH.dp),
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 4.dp, end = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         BareIconAction(
                             icon = KettuIcon.Expand,
@@ -1725,8 +1734,73 @@ private fun RichRenderedBlockBody(
                             icon = if (copied) KettuIcon.Check else KettuIcon.Copy,
                             contentDescription = if (copied) KettuStrings.t("Copied") else KettuStrings.t("Copy"),
                             tint = if (copied) colors.ok else iconTint,
+                            haptic = KettuHaptic.Confirm,
                             onClick = onCopy,
                         )
+                    }
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = if (useSvgPaper) 10.dp else 2.dp,
+                                end = if (useSvgPaper) 10.dp else 2.dp,
+                                bottom = if (useSvgPaper) 12.dp else 4.dp,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val availWidth = maxWidth.value.coerceAtLeast(120f)
+                        val rawFitScale = minOf(1f, availWidth / result.widthDp.coerceAtLeast(1f))
+                        // Fit standard illustrations/cards completely inside the phone width (up to 2x),
+                        // and switch only truly ultra-wide Mermaid/SVG diagrams (> 2x) to readable horizontal pan.
+                        val fitScale = if (result.widthDp > availWidth * 2.0f) {
+                            maxOf(0.58f, rawFitScale).coerceAtMost(1f)
+                        } else {
+                            rawFitScale
+                        }
+                        val displayW = (result.widthDp * fitScale).coerceAtLeast(24f)
+                        val displayH = (result.heightDp * fitScale).coerceIn(32f, 440f)
+                        val canScrollWide = displayW > availWidth + 1f
+                        val diagramScrollState = rememberScrollState()
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (canScrollWide) {
+                                            Modifier.horizontalScroll(diagramScrollState)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .clickable(onClick = onExpand),
+                                contentAlignment = if (canScrollWide) Alignment.CenterStart else Alignment.Center,
+                            ) {
+                                Image(
+                                    bitmap = result.bitmap,
+                                    contentDescription = result.title ?: kind,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.size(width = displayW.dp, height = displayH.dp),
+                                )
+                            }
+                            if (canScrollWide && diagramScrollState.canScrollBackward) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .width(20.dp)
+                                        .height(displayH.dp)
+                                        .background(Brush.horizontalGradient(listOf(fadeColor, Color.Transparent))),
+                                )
+                            }
+                            if (canScrollWide && diagramScrollState.canScrollForward) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .width(24.dp)
+                                        .height(displayH.dp)
+                                        .background(Brush.horizontalGradient(listOf(Color.Transparent, fadeColor))),
+                                )
+                            }
+                        }
                     }
                 }
             }

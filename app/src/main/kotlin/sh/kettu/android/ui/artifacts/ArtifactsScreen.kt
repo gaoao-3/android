@@ -87,6 +87,8 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.system.KettuHaptic
+import sh.kettu.android.system.LocalKettuHaptics
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -637,38 +639,44 @@ fun ArtifactsTabScreen(
                                         text = KettuStrings.t("Pages, documents, and decks created in your sessions."),
                                         style = KettuType.facts,
                                         color = colors.ink3,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
                         }
-                        Spacer(Modifier.width(8.dp))
-                        // 标题快速筛选切换按钮
-                        RoundToolIconButton(
-                            icon = KettuIcon.Search,
-                            active = searchOpen || searchQuery.isNotBlank(),
-                            contentDescription = KettuStrings.t("Filter by title"),
-                            onClick = {
-                                searchOpen = !searchOpen
-                                if (!searchOpen) searchQuery = ""
-                            },
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        // 手动刷新按钮
-                        RoundToolIconButton(
-                            icon = KettuIcon.Refresh,
-                            active = refreshing,
-                            contentDescription = KettuStrings.t("Refresh"),
-                            onClick = {
-                                refreshing = true
-                                refreshTick++
-                            },
-                        )
+                        if (scopedHosts.isNotEmpty()) {
+                            val haptics = LocalKettuHaptics.current
+                            Spacer(Modifier.width(8.dp))
+                            // 标题快速筛选切换按钮
+                            RoundToolIconButton(
+                                icon = KettuIcon.Search,
+                                active = searchOpen || searchQuery.isNotBlank(),
+                                contentDescription = KettuStrings.t("Filter by title"),
+                                onClick = {
+                                    haptics.perform(KettuHaptic.Tick)
+                                    searchOpen = !searchOpen
+                                    if (!searchOpen) searchQuery = ""
+                                },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            // 手动刷新按钮
+                            RoundToolIconButton(
+                                icon = KettuIcon.Refresh,
+                                active = refreshing,
+                                contentDescription = KettuStrings.t("Refresh"),
+                                onClick = {
+                                    haptics.perform(KettuHaptic.Tick)
+                                    refreshing = true
+                                    refreshTick++
+                                },
+                            )
+                        }
                     }
                 }
 
                 // 可展开标题搜索框
+                if (scopedHosts.isNotEmpty()) {
                 item(key = "search_bar") {
                     AnimatedVisibility(visible = searchOpen) {
                         Row(
@@ -713,59 +721,92 @@ fun ArtifactsTabScreen(
 
                 // 顶部分类胶囊栏 + 右侧筛选与排序分组圆形按钮
                 item(key = "filter_bar") {
+                    val haptics = LocalKettuHaptics.current
+                    val chipScrollState = rememberScrollState()
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 10.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState())
-                                .padding(start = 16.dp, end = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            val chips = listOf(
-                                ArtifactTabFilter.ALL to KettuStrings.t("All"),
-                                ArtifactTabFilter.PAGES to KettuStrings.t("Pages"),
-                                ArtifactTabFilter.DOCUMENTS to KettuStrings.t("Documents"),
-                                ArtifactTabFilter.SLIDES to KettuStrings.t("Slides"),
-                                ArtifactTabFilter.CANVASES to KettuStrings.t("Canvases"),
-                                ArtifactTabFilter.TRASH to if (allTrashItems.isNotEmpty()) {
-                                    "${KettuStrings.t("Trash")} ${allTrashItems.size}"
-                                } else {
-                                    KettuStrings.t("Trash")
-                                },
-                            )
-                            chips.forEach { (kind, label) ->
-                                ArtifactFilterChip(
-                                    label = label,
-                                    selected = activeFilter == kind,
-                                    danger = kind == ArtifactTabFilter.TRASH,
-                                    onClick = { activeFilter = kind },
+                        Box(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(chipScrollState)
+                                    .padding(start = 16.dp, end = 24.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val chips = listOf(
+                                    ArtifactTabFilter.ALL to KettuStrings.t("All"),
+                                    ArtifactTabFilter.PAGES to KettuStrings.t("Pages"),
+                                    ArtifactTabFilter.DOCUMENTS to KettuStrings.t("Documents"),
+                                    ArtifactTabFilter.SLIDES to KettuStrings.t("Slides"),
+                                    ArtifactTabFilter.CANVASES to KettuStrings.t("Canvases"),
+                                    ArtifactTabFilter.TRASH to if (allTrashItems.isNotEmpty()) {
+                                        "${KettuStrings.t("Trash")} ${allTrashItems.size}"
+                                    } else {
+                                        KettuStrings.t("Trash")
+                                    },
+                                )
+                                chips.forEach { (kind, label) ->
+                                    ArtifactFilterChip(
+                                        label = label,
+                                        selected = activeFilter == kind,
+                                        danger = kind == ArtifactTabFilter.TRASH,
+                                        onClick = {
+                                            if (activeFilter != kind) haptics.perform(KettuHaptic.Tick)
+                                            activeFilter = kind
+                                        },
+                                    )
+                                }
+                            }
+                            if (chipScrollState.canScrollBackward) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .width(16.dp)
+                                        .height(34.dp)
+                                        .background(Brush.horizontalGradient(listOf(colors.app, Color.Transparent))),
+                                )
+                            }
+                            if (chipScrollState.canScrollForward) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .width(28.dp)
+                                        .height(34.dp)
+                                        .background(Brush.horizontalGradient(listOf(Color.Transparent, colors.app))),
                                 )
                             }
                         }
+                        Spacer(Modifier.width(6.dp))
                         Row(
                             modifier = Modifier.padding(end = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             RoundToolIconButton(
                                 icon = KettuIcon.Filter,
                                 active = selectedAgents.isNotEmpty() || selectedProjects.isNotEmpty(),
                                 contentDescription = KettuStrings.t("Filter"),
-                                onClick = { showFilterSheet = true },
+                                onClick = {
+                                    haptics.perform(KettuHaptic.Tick)
+                                    showFilterSheet = true
+                                },
                             )
                             RoundToolIconButton(
                                 icon = KettuIcon.Sort,
                                 active = sortMode != ArtifactSortMode.NEWEST || groupMode != ArtifactGroupMode.FLAT,
                                 contentDescription = KettuStrings.t("Sort and layout"),
-                                onClick = { showSortSheet = true },
+                                onClick = {
+                                    haptics.perform(KettuHaptic.Tick)
+                                    showSortSheet = true
+                                },
                             )
                         }
                     }
+                }
                 }
 
                 // 加载态骨架卡片（2 列 × 3 行带 1.5s 扫光动画）
@@ -1754,6 +1795,7 @@ private fun ArtifactGalleryCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val haptics = LocalKettuHaptics.current
     val art = item.artifact
     val kindPal = artifactKindPalette(art.kind)
     val agentId = remember(item.host, art.sessionId) { item.host.sessionSummary(art.sessionId)?.agentId }
@@ -1773,32 +1815,40 @@ private fun ArtifactGalleryCard(
             .background(colors.card)
             .border(0.5.dp, colors.line, ArtifactCardShape)
             .combinedClickable(
-                onClick = onClick,
+                onClick = {
+                    haptics.perform(KettuHaptic.Tick)
+                    onClick()
+                },
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onLongClick()
                 },
             )
-            .padding(11.dp)
+            .padding(12.dp)
             .alpha(if (inTrash) 0.78f else 1f),
     ) {
-        // 标题行
+        // 标题行（允许 2 行显示避免中英文长标题过早截断）
         Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            KettuIconView(icon = kindPal.symbolIcon, size = 13.dp, tint = kindPal.color)
+            KettuIconView(
+                icon = kindPal.symbolIcon,
+                size = 13.dp,
+                tint = kindPal.color,
+                modifier = Modifier.padding(top = 3.dp),
+            )
             Text(
                 text = art.title.ifBlank { KettuStrings.t("Untitled") },
-                style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                style = KettuType.rowTitle.copy(fontSize = 14.5.sp, lineHeight = 19.sp),
                 color = colors.ink,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
         }
 
-        Spacer(Modifier.height(3.dp))
+        Spacer(Modifier.height(5.dp))
 
         // 元信息行：Agent 标志 + 种类/版本 + 时间 + 评论数/分享徽章
         Row(

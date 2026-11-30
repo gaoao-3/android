@@ -1476,7 +1476,7 @@ private fun HomeGreetingHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
     ) {
         Text(
             text = title,
@@ -1485,7 +1485,7 @@ private fun HomeGreetingHeader(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(5.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -2920,14 +2920,16 @@ private fun HomeNoComputerCard(onAddComputer: () -> Unit) {
     KettuCard(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        padding = PaddingValues(16.dp),
     ) {
         Row(
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
                 modifier = Modifier
+                    .padding(top = 2.dp)
                     .size(40.dp)
                     .clip(RoundedCornerShape(11.dp))
                     .background(colors.subtle),
@@ -2935,7 +2937,10 @@ private fun HomeNoComputerCard(onAddComputer: () -> Unit) {
             ) {
                 KettuIconView(icon = KettuIcon.Computer, size = 20.dp, tint = colors.ink2)
             }
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
                     text = KettuStrings.t("Connect your first computer"),
                     style = KettuType.rowTitle,
@@ -2948,7 +2953,7 @@ private fun HomeNoComputerCard(onAddComputer: () -> Unit) {
                 )
             }
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         KettuButton(
             text = KettuStrings.t("Add a computer"),
             icon = KettuIcon.Plus,

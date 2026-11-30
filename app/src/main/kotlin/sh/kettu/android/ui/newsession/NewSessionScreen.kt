@@ -71,6 +71,8 @@ import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
 import sh.kettu.android.share.discard
 import sh.kettu.android.share.read
+import sh.kettu.android.system.KettuHaptic
+import sh.kettu.android.system.LocalKettuHaptics
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuBrandIcon
 import sh.kettu.android.theme.HostSystemIcon
@@ -165,6 +167,7 @@ fun NewSessionScreen(
     val ui by app.state.collectAsState()
     val accountStatus by app.account.status.collectAsState()
     val colors = Palette.colors
+    val haptics = LocalKettuHaptics.current
 
     val hostStates = ui.hosts.associate { it.id to it.state.collectAsState().value }
 
@@ -445,7 +448,10 @@ fun NewSessionScreen(
                     .clip(CircleShape)
                     .background(colors.card)
                     .border(0.5.dp, colors.line, CircleShape)
-                    .clickable(onClick = onBack),
+                    .clickable {
+                        haptics.perform(KettuHaptic.Tick)
+                        onBack()
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 KettuIconView(icon = KettuIcon.Close, size = 17.dp, tint = colors.ink)
@@ -477,7 +483,10 @@ fun NewSessionScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (active) colors.card else Color.Transparent)
-                            .clickable { composeKind = kind }
+                            .clickable {
+                                if (composeKind != kind) haptics.perform(KettuHaptic.Tick)
+                                composeKind = kind
+                            }
                             .padding(horizontal = 11.dp, vertical = 5.dp),
                     ) {
                         Text(
@@ -495,8 +504,8 @@ fun NewSessionScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // Brand greeting header when starting a fresh session with an empty draft
             if (composeKind == ComposeKind.Session && draft.isBlank()) {
@@ -504,11 +513,11 @@ fun NewSessionScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 6.dp, bottom = 4.dp),
+                            .padding(top = 12.dp, bottom = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        KettuBrandIcon(size = 42.dp, elevated = true)
+                        KettuBrandIcon(size = 44.dp, elevated = true)
                         Text(
                             text = greetingForNow(accountStatus.accountOrNull?.profile?.name),
                             style = KettuType.proseGreeting,
@@ -576,19 +585,22 @@ fun NewSessionScreen(
             // 无电脑引导
             if (ui.hosts.isEmpty()) {
                 item(key = "no_hosts") {
-                    KettuCard(modifier = Modifier.fillMaxWidth()) {
+                    KettuCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        padding = PaddingValues(16.dp),
+                    ) {
                         Text(
                             text = KettuStrings.t("Pair a computer first"),
                             style = KettuType.rowTitle,
                             color = colors.ink,
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(6.dp))
                         Text(
                             text = KettuStrings.t("Sessions run on your computer. Add one to start working."),
                             style = KettuType.facts,
                             color = colors.ink3,
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(16.dp))
                         KettuButton(
                             text = KettuStrings.t("Add a computer"),
                             icon = KettuIcon.Plus,
@@ -788,7 +800,10 @@ fun NewSessionScreen(
                                                 AgentPickCard(
                                                     agent = agent,
                                                     selected = agent.id == selectedAgentId,
-                                                    onClick = { selectedAgentId = agent.id },
+                                                    onClick = {
+                                                        if (selectedAgentId != agent.id) haptics.perform(KettuHaptic.Tick)
+                                                        selectedAgentId = agent.id
+                                                    },
                                                     modifier = Modifier.weight(1f),
                                                 )
                                             }
@@ -871,7 +886,8 @@ fun NewSessionScreen(
             }
         }
 
-        // 底部 Composer 托盘（预填 draft / sharedFiles + 模型模式胶囊 + 发送按钮）
+        // 底部 Composer 托盘（仅在存在主机或携带分享草稿/文件时展示，避免无电脑时底部出现不可用空框）
+        if (ui.hosts.isNotEmpty() || draft.isNotBlank() || sharedFiles.isNotEmpty()) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
         Column(
             modifier = Modifier
@@ -1057,7 +1073,10 @@ fun NewSessionScreen(
                             .size(36.dp)
                             .clip(CircleShape)
                             .background(if (canSend) colors.inkFill else colors.subtle)
-                            .clickable(enabled = canSend, onClick = ::submit),
+                            .clickable(enabled = canSend) {
+                                haptics.perform(KettuHaptic.Confirm)
+                                submit()
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (submitting) {
@@ -1076,6 +1095,7 @@ fun NewSessionScreen(
                     }
                 }
             }
+        }
         }
     }
 
