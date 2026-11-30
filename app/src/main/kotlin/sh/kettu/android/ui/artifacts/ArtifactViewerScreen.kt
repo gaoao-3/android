@@ -587,7 +587,7 @@ fun ArtifactViewerScreen(
                     KettuIconView(icon = KettuIcon.Back, size = 18.dp, tint = colors.ink)
                 }
 
-                // 标题与版本号（点击弹出 Versions 版本历史 Sheet）
+                // 标题与版本号（左对齐避免 1 左 4 右按钮造成视觉偏心，点击弹出 Versions 版本历史 Sheet）
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -597,11 +597,11 @@ fun ArtifactViewerScreen(
                             activeSheet = ViewerSheetKind.VERSIONS
                         }
                         .padding(horizontal = 6.dp, vertical = 3.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    horizontalAlignment = Alignment.Start,
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Text(
                             text = titleText,
@@ -1272,7 +1272,7 @@ internal fun stripAuthorViewportMeta(html: String): String =
 internal fun buildArtifactViewportContent(desktopWidth: Int?, screenWidthDp: Float): String =
     if (desktopWidth != null) {
         val dynamicScale = (screenWidthDp.coerceAtLeast(320f) / desktopWidth.toFloat()).coerceIn(0.20f, 1.0f)
-        val scaleStr = String.format(java.util.Locale.US, "%.2f", dynamicScale)
+        val scaleStr = String.format(java.util.Locale.US, "%.4f", dynamicScale)
         "width=$desktopWidth, initial-scale=$scaleStr, minimum-scale=0.2, maximum-scale=5.0, user-scalable=yes"
     } else {
         "width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=5.0, user-scalable=yes"
@@ -1307,26 +1307,34 @@ private fun SandboxedArtifactWebView(
     val cleanEntryPath = entryPath.trimStart('/')
     val baseUrl = "https://$ARTIFACT_SANDBOX_HOST/_kettu/v/$version/$cleanEntryPath"
     val targetDesktopWidth = fixedViewportWidth?.takeIf { it > 520 } ?: if (desktopView) 1024 else null
-    val screenWidthPx = context.resources.displayMetrics.widthPixels
-    val screenDensity = context.resources.displayMetrics.density.takeIf { it > 0f } ?: 2f
-    val screenWidthDp = (screenWidthPx / screenDensity).coerceAtLeast(320f)
+
+    BoxWithConstraints(modifier = modifier.background(colors.app)) {
+    val screenWidthDp = maxWidth.value.takeIf { it >= 240f }
+        ?: (context.resources.displayMetrics.widthPixels / context.resources.displayMetrics.density.coerceAtLeast(1f)).coerceAtLeast(320f)
     val initialDesktopWidth = remember(version, cleanEntryPath, html) { targetDesktopWidth }
 
     fun viewportContentFor(desktopW: Int?): String = buildArtifactViewportContent(desktopW, screenWidthDp)
 
-    // 注入安全策略、可控缩放视口（剥离原页面禁止缩放的 viewport meta）、移动端防溢出兜底样式、源码偏移标与 page-runtime.js 桥接适配
+    // 注入安全策略、可控缩放视口（剥离原页面禁止缩放的 viewport meta）、防撑爆居中兜底样式、移动端流式样式、源码偏移标与 page-runtime.js 桥接适配
     // Viewport width and mobile fit CSS toggle live via DOM without reloading the page or losing JS state.
     val preparedHtml = remember(html, version, runtimeScript, mark, cleanEntryPath) {
         val stripped = stripAuthorViewportMeta(html)
         val marked = ArtifactSource.markSources(stripped, mark)
         val viewportMeta = """<meta id="kettu-viewport" name="viewport" content="${viewportContentFor(initialDesktopWidth)}">"""
+        val layoutGuardStyle = """
+            <style id="kettu-layout-guard">
+              html { -webkit-text-size-adjust: 100%; }
+              pre { max-width: 100%; box-sizing: border-box; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+              img, svg, video, canvas { max-width: 100%; }
+            </style>
+        """.trimIndent()
         val mobileFitMedia = if (initialDesktopWidth != null) """ media="not all"""" else ""
         val mobileFitStyle = """
             <style id="kettu-mobile-fit"$mobileFitMedia>
-              html { -webkit-text-size-adjust: 100%; overflow-x: clip; }
-              body { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-              img, svg, video, canvas { max-width: 100%; height: auto; }
-              pre { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+              html { overflow-x: clip; }
+              body { max-width: 100vw; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+              img, svg, video, canvas { height: auto; }
+              table { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
             </style>
         """.trimIndent()
         val escapedPath = cleanEntryPath.replace("'", "\\'")
@@ -1355,6 +1363,20 @@ private fun SandboxedArtifactWebView(
                 }
                 return origFetch(input, init);
               };
+              document.addEventListener('DOMContentLoaded', function() {
+                try {
+                  document.querySelectorAll('*').forEach(function(el) {
+                    var cs = getComputedStyle(el);
+                    if (cs.display === 'grid' || cs.display === 'inline-grid') {
+                      for (var i = 0; i < el.children.length; i++) {
+                        var child = el.children[i];
+                        if (!child.style.minWidth) child.style.minWidth = '0';
+                      }
+                    }
+                  });
+                  window.scrollTo(0, 0);
+                } catch (_) {}
+              }, { once: true });
               $runtimeScript
               if (typeof __kettuRuntime !== 'undefined' && __kettuRuntime.start) {
                 __kettuRuntime.start({ v: ${ArtifactRuntime.VERSION}, transport: 'fetch', path: '$escapedPath', mark: '$mark' });
@@ -1362,7 +1384,8 @@ private fun SandboxedArtifactWebView(
               document.currentScript && document.currentScript.remove();
             })();</script>
         """.trimIndent()
-        val withMobileCss = Artifacts.withHeadStart(marked, mobileFitStyle)
+        val withGuardCss = Artifacts.withHeadStart(marked, layoutGuardStyle)
+        val withMobileCss = Artifacts.withHeadStart(withGuardCss, mobileFitStyle)
         val withViewport = Artifacts.withHeadStart(withMobileCss, viewportMeta)
         Artifacts.withHeadStart(withViewport, bridgeShim)
     }
@@ -1372,6 +1395,7 @@ private fun SandboxedArtifactWebView(
     var lastViewportWidth by remember { mutableStateOf(initialDesktopWidth) }
     var baseScale by remember(version, cleanEntryPath) { mutableFloatStateOf(0f) }
     var currentScale by remember(version, cleanEntryPath) { mutableFloatStateOf(0f) }
+    var scaleSettled by remember(version, cleanEntryPath) { mutableStateOf(false) }
     val surfaceBgArgb = android.graphics.Color.argb(
         (colors.app.alpha * 255f).roundToInt(),
         (colors.app.red * 255f).roundToInt(),
@@ -1387,13 +1411,13 @@ private fun SandboxedArtifactWebView(
         } else {
             val nextContent = viewportContentFor(targetDesktopWidth)
             web.evaluateJavascript(
-                "(function(){var m=document.getElementById('kettu-viewport');if(m){m.setAttribute('content','$nextContent');}})();",
+                "(function(){var m=document.getElementById('kettu-viewport');if(m){m.setAttribute('content','$nextContent');}window.scrollTo(0,0);})();",
                 null,
             )
         }
     }
 
-    Box(modifier = modifier.background(colors.app)) {
+    Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -1450,16 +1474,27 @@ private fun SandboxedArtifactWebView(
                             reveal(view)
                             @Suppress("DEPRECATION")
                             val s = view?.scale ?: 0f
-                            if (s > 0f && baseScale <= 0f) {
+                            if (s > 0f && !scaleSettled) {
                                 baseScale = s
                                 currentScale = s
                             }
+                            view?.postDelayed({
+                                @Suppress("DEPRECATION")
+                                val settled = view.scale
+                                if (settled > 0f && !scaleSettled) {
+                                    baseScale = settled
+                                    currentScale = settled
+                                }
+                                scaleSettled = true
+                            }, 360L)
                         }
 
                         override fun onScaleChanged(view: WebView?, oldScale: Float, newScale: Float) {
                             super.onScaleChanged(view, oldScale, newScale)
                             if (newScale > 0f) {
-                                if (baseScale <= 0f) baseScale = newScale
+                                if (!scaleSettled || baseScale <= 0f) {
+                                    baseScale = newScale
+                                }
                                 currentScale = newScale
                             }
                         }
@@ -1504,6 +1539,7 @@ private fun SandboxedArtifactWebView(
                     lastViewportWidth = targetDesktopWidth
                     baseScale = 0f
                     currentScale = 0f
+                    scaleSettled = false
                     web.alpha = 0f
                     web.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
                     web.postDelayed({ if (web.alpha < 1f) web.alpha = 1f }, 280L)
@@ -1511,20 +1547,22 @@ private fun SandboxedArtifactWebView(
                     lastViewportWidth = targetDesktopWidth
                     baseScale = 0f
                     currentScale = 0f
+                    scaleSettled = false
                     val nextContent = viewportContentFor(targetDesktopWidth)
                     val nextMedia = if (targetDesktopWidth != null) "not all" else "all"
                     web.evaluateJavascript(
-                        "(function(){var m=document.getElementById('kettu-viewport')||document.querySelector('meta[name=\"viewport\"]');if(m){m.setAttribute('content','$nextContent');}var s=document.getElementById('kettu-mobile-fit');if(s){s.setAttribute('media','$nextMedia');}})();",
+                        "(function(){var m=document.getElementById('kettu-viewport')||document.querySelector('meta[name=\"viewport\"]');if(m){m.setAttribute('content','$nextContent');}var s=document.getElementById('kettu-mobile-fit');if(s){s.setAttribute('media','$nextMedia');}window.scrollTo(0,0);})();",
                         null,
                     )
                     web.postDelayed({
                         @Suppress("DEPRECATION")
                         val s = web.scale
-                        if (s > 0f && baseScale <= 0f) {
+                        if (s > 0f) {
                             baseScale = s
                             currentScale = s
                         }
-                    }, 180L)
+                        scaleSettled = true
+                    }, 360L)
                 }
             },
             onRelease = { web ->
@@ -1539,7 +1577,7 @@ private fun SandboxedArtifactWebView(
 
         // 右下角轻量悬浮缩放胶囊（仅独立页面模式显示，支持单手点击缩小/放大与一键恢复默认缩放）
         if (fixedViewportWidth == null) {
-            val zoomPct = if (baseScale > 0f && currentScale > 0f) {
+            val zoomPct = if (scaleSettled && baseScale > 0f && currentScale > 0f) {
                 ((currentScale / baseScale) * 100f).roundToInt().coerceIn(25, 500)
             } else {
                 100
@@ -1620,6 +1658,7 @@ private fun SandboxedArtifactWebView(
                 null,
             )
         }
+    }
     }
 }
 

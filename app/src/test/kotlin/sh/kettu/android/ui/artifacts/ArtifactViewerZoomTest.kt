@@ -30,7 +30,7 @@ class ArtifactViewerZoomTest {
         val content = buildArtifactViewportContent(desktopWidth = 1024, screenWidthDp = 412f)
 
         assertTrue(content.contains("width=1024"))
-        assertTrue(content.contains("initial-scale=0.40"))
+        assertTrue(content.contains("initial-scale=0.4023"))
         assertTrue(content.contains("minimum-scale=0.2"))
         assertTrue(content.contains("maximum-scale=5.0"))
         assertTrue(content.contains("user-scalable=yes"))
