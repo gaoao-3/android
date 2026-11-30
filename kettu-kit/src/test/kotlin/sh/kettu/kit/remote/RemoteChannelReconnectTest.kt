@@ -410,7 +410,8 @@ class RemoteChannelReconnectTest {
         val monoClock = AtomicLong(1_000L)
         val connectionCount = AtomicInteger(0)
         val answerPings = AtomicBoolean(true)
-        val firstPingReceived = CompletableDeferred<Unit>()
+        val conn2Welcomed = CompletableDeferred<Unit>()
+        val firstPingDropped = CompletableDeferred<Unit>()
         val serverJobs = Collections.synchronizedList(mutableListOf<kotlinx.coroutines.Job>())
 
         val channel = RemoteChannel(
@@ -437,11 +438,17 @@ class RemoteChannelReconnectTest {
                         val hello = ch.open(sMem.receive()) as NoiseChannel.Message.Json
                         val resumed = if (hello.value.obj("resume") != null) 0 else null
                         sendJson(sMem, ch, welcomeJson(resumeToken = "tok_$idx", resumedRequest = resumed))
+                        if (idx == 2) conn2Welcomed.complete(Unit)
                         while (true) {
                             val msg = ch.open(sMem.receive()) as NoiseChannel.Message.Json
                             if (msg.value.str("type") == "ping") {
-                                if (idx == 2) firstPingReceived.complete(Unit)
-                                if (answerPings.get()) sendJson(sMem, ch, pongMessage())
+                                if (answerPings.get()) {
+                                    sendJson(sMem, ch, pongMessage())
+                                } else if (idx == 2) {
+                                    // Signal only after deciding to drop this ping, avoiding a race
+                                    // with the test flipping answerPings back to true.
+                                    firstPingDropped.complete(Unit)
+                                }
                             }
                         }
                     } catch (_: Throwable) {
@@ -452,9 +459,21 @@ class RemoteChannelReconnectTest {
             },
         )
 
+        val welcomeCount = AtomicInteger(0)
+        val welcomeWatcher = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            channel.messages.collect { msg ->
+                if (msg is ChannelMessage.Host) {
+                    welcomeCount.incrementAndGet()
+                }
+            }
+        }
+
         try {
             channel.start()
-            withTimeout(3_000L) { channel.connectionState.first { it is ConnectionState.Online } }
+            withTimeout(3_000L) {
+                while (welcomeCount.get() < 1) delay(10L)
+                channel.connectionState.first { it is ConnectionState.Online }
+            }
             assertEquals(1, connectionCount.get())
 
             // Case A: Doze sleep exceeds hostSilenceMs (20s) -> returning to foreground closes
@@ -464,7 +483,8 @@ class RemoteChannelReconnectTest {
             channel.setForeground(true)
 
             withTimeout(3_000L) {
-                while (connectionCount.get() < 2) delay(15L)
+                conn2Welcomed.await()
+                while (welcomeCount.get() < 2) delay(10L)
                 channel.connectionState.first { it is ConnectionState.Online }
             }
 
@@ -476,14 +496,15 @@ class RemoteChannelReconnectTest {
             monoClock.addAndGet(5_000L)
             channel.setForeground(true)
 
-            withTimeout(2_000L) { firstPingReceived.await() }
+            withTimeout(2_000L) { firstPingDropped.await() }
             monoClock.addAndGet(300L)
             answerPings.set(true)
             withTimeout(3_000L) {
-                while (connectionCount.get() < 3) delay(15L)
+                while (connectionCount.get() < 3 || welcomeCount.get() < 3) delay(15L)
                 channel.connectionState.first { it is ConnectionState.Online }
             }
         } finally {
+            welcomeWatcher.cancel()
             channel.stop()
             serverJobs.forEach { it.cancel() }
         }
