@@ -85,7 +85,14 @@ jobs:
               "-Pandroid.injected.signing.key.password=android"
             )
           fi
-          ./gradlew :kettu-kit:test :app:testReleaseUnitTest :app:assembleRelease \
+          # Run :kettu-kit:test alone first so wall-clock debounce/reconnect tests do not
+          # contend with :app:compileReleaseKotlin on 4-vCPU GitHub runners.
+          ./gradlew :kettu-kit:test \
+            --no-daemon --no-parallel --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" \
+            -Dkotlin.daemon.jvmargs=-Xmx3072m \
+            -Pkotlin.daemon.jvmargs=-Xmx3072m
+          ./gradlew :app:testReleaseUnitTest :app:assembleRelease \
             --no-daemon --stacktrace \
             -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" \
             -Dkotlin.daemon.jvmargs=-Xmx3072m \
