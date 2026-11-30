@@ -1,5 +1,7 @@
 package sh.kettu.android.ui.common
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -7,6 +9,14 @@ import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,6 +30,7 @@ import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -55,6 +66,25 @@ object KettuMotion {
 
     fun spatialSpringIntOffset(): SpringSpec<IntOffset> =
         spring(dampingRatio = 0.90f, stiffness = 460f)
+
+    fun spatialSpringIntSize(): SpringSpec<IntSize> =
+        spring(dampingRatio = 0.90f, stiffness = 460f)
+
+    fun expandEnter(): EnterTransition =
+        expandVertically(animationSpec = spatialSpringIntSize()) + fadeIn(effectStandard())
+
+    fun shrinkExit(): ExitTransition =
+        shrinkVertically(animationSpec = tween(190, easing = StandardEasing)) + fadeOut(effectExit())
+
+    fun floatingPillEnter(): EnterTransition =
+        slideInVertically(animationSpec = spatialSpringIntOffset()) { it / 2 } +
+            scaleIn(animationSpec = snappySpringFloat(), initialScale = 0.88f) +
+            fadeIn(effectFast())
+
+    fun floatingPillExit(): ExitTransition =
+        slideOutVertically(animationSpec = tween(170, easing = StandardEasing)) { it / 2 } +
+            scaleOut(animationSpec = tween(150, easing = StandardEasing), targetScale = 0.88f) +
+            fadeOut(effectExit())
 
     fun snappySpringFloat(): SpringSpec<Float> =
         spring(dampingRatio = 0.85f, stiffness = 560f)

@@ -108,6 +108,7 @@ import sh.kettu.kit.account.AccountStatus
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.KettuMotion
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.PlanProgressRing
@@ -882,7 +883,7 @@ fun HomeScreen(
                                 }
                             }
                         }
-                        items(group.nodes, key = { "bp_${it.id}" }) { node ->
+                        items(group.nodes, key = { "bp_${it.id}" }, contentType = { "home_node" }) { node ->
                             HomeTreeNodeBlock(
                                 node = node,
                                 swipeKeyPrefix = "bp_${node.id}",
@@ -900,6 +901,11 @@ fun HomeScreen(
                                 onSwipeToggleUnread = { h, s -> h.markSessionUnread(s.id, !s.isUnread) },
                                 onSwipeArchive = { h, s, kids -> requestArchive(h, s, kids) },
                                 onSwipeDelete = { h, s -> deleteConfirmTarget = h to s },
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = KettuMotion.effectStandard(),
+                                    placementSpec = KettuMotion.spatialSpringIntOffset(),
+                                    fadeOutSpec = KettuMotion.effectExit(),
+                                ),
                             )
                         }
                     }
@@ -952,7 +958,7 @@ fun HomeScreen(
                 }
                 // 存在子会话的 NeedsYou 父节点紧随卡片下方展开，保留树形上下文
                 val parentNeedNodes = needsYouNodes.filter { it.children.isNotEmpty() }
-                items(parentNeedNodes, key = { "ny_${it.id}" }) { node ->
+                items(parentNeedNodes, key = { "ny_${it.id}" }, contentType = { "home_node" }) { node ->
                     HomeTreeNodeBlock(
                         node = node,
                         swipeKeyPrefix = "ny_${node.id}",
@@ -970,6 +976,11 @@ fun HomeScreen(
                         onSwipeToggleUnread = { h, s -> h.markSessionUnread(s.id, !s.isUnread) },
                         onSwipeArchive = { h, s, kids -> requestArchive(h, s, kids) },
                         onSwipeDelete = { h, s -> deleteConfirmTarget = h to s },
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = KettuMotion.effectStandard(),
+                            placementSpec = KettuMotion.spatialSpringIntOffset(),
+                            fadeOutSpec = KettuMotion.effectExit(),
+                        ),
                     )
                 }
             }
@@ -979,7 +990,7 @@ fun HomeScreen(
                     Spacer(Modifier.height(6.dp))
                     KettuSectionHeader(title = KettuStrings.t("Running"), count = runningNodes.size)
                 }
-                items(runningNodes, key = { "run_${it.id}" }) { node ->
+                items(runningNodes, key = { "run_${it.id}" }, contentType = { "home_node" }) { node ->
                     HomeTreeNodeBlock(
                         node = node,
                         swipeKeyPrefix = "run_${node.id}",
@@ -997,6 +1008,11 @@ fun HomeScreen(
                         onSwipeToggleUnread = { h, s -> h.markSessionUnread(s.id, !s.isUnread) },
                         onSwipeArchive = { h, s, kids -> requestArchive(h, s, kids) },
                         onSwipeDelete = { h, s -> deleteConfirmTarget = h to s },
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = KettuMotion.effectStandard(),
+                            placementSpec = KettuMotion.spatialSpringIntOffset(),
+                            fadeOutSpec = KettuMotion.effectExit(),
+                        ),
                     )
                 }
             }
@@ -1024,7 +1040,7 @@ fun HomeScreen(
                     },
                 )
             }
-            items(visibleRecent, key = { "rec_${it.id}" }) { node ->
+            items(visibleRecent, key = { "rec_${it.id}" }, contentType = { "home_node" }) { node ->
                 HomeTreeNodeBlock(
                     node = node,
                     swipeKeyPrefix = "rec_${node.id}",
@@ -1042,6 +1058,11 @@ fun HomeScreen(
                     onSwipeToggleUnread = { h, s -> h.markSessionUnread(s.id, !s.isUnread) },
                     onSwipeArchive = { h, s, kids -> requestArchive(h, s, kids) },
                     onSwipeDelete = { h, s -> deleteConfirmTarget = h to s },
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = KettuMotion.effectStandard(),
+                        placementSpec = KettuMotion.spatialSpringIntOffset(),
+                        fadeOutSpec = KettuMotion.effectExit(),
+                    ),
                 )
             }
         }
@@ -1788,8 +1809,8 @@ private fun NeedsYouItemRow(
         // 展开后的请求详情与就地操作按钮
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            enter = KettuMotion.expandEnter(),
+            exit = KettuMotion.shrinkExit(),
         ) {
             val online = item.hostState.linkVisual == HostLinkVisual.Online
             Column(
@@ -1877,13 +1898,14 @@ private fun HomeTreeNodeBlock(
     onSwipeToggleUnread: (HostModel, SessionSummary) -> Unit,
     onSwipeArchive: (HostModel, SessionSummary, Int) -> Unit,
     onSwipeDelete: (HostModel, SessionSummary) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
     val hasChildren = node.children.isNotEmpty()
     val offlineAlpha = if (node.hostState.linkVisual == HostLinkVisual.Offline) 0.55f else 1f
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .alpha(offlineAlpha),
     ) {
@@ -1977,8 +1999,8 @@ private fun HomeTreeNodeBlock(
         if (hasChildren) {
             AnimatedVisibility(
                 visible = expanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
+                enter = KettuMotion.expandEnter(),
+                exit = KettuMotion.shrinkExit(),
             ) {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     // 左侧连接父行图标的竖向树线

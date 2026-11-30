@@ -13,9 +13,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -135,12 +137,14 @@ import sh.kettu.android.ui.common.ImageViewerDialog
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuMarkdown
+import sh.kettu.android.ui.common.KettuMotion
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.PlanProgressRing
 import sh.kettu.android.ui.common.ViewerImage
+import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
 import sh.kettu.android.ui.common.shareImage
 import sh.kettu.android.ui.composer.ComposerTray
@@ -676,8 +680,8 @@ fun SessionScreen(
 
         AnimatedVisibility(
             visible = sessionState.findOpen,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            enter = KettuMotion.expandEnter(),
+            exit = KettuMotion.shrinkExit(),
         ) {
             SessionFindBar(
                 query = sessionState.findQuery,
@@ -899,6 +903,13 @@ fun SessionScreen(
                         key = { it.stableKey },
                         contentType = { it.contentType },
                     ) { item ->
+                        Box(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = KettuMotion.effectFast(),
+                                placementSpec = KettuMotion.spatialSpringIntOffset(),
+                                fadeOutSpec = KettuMotion.effectExit(),
+                            ),
+                        ) {
                         when (item) {
                             is SessionTimelineItem.WorkGroup -> {
                                 WorkGroupRow(
@@ -1168,6 +1179,7 @@ fun SessionScreen(
                                 }
                             }
                         }
+                        }
                     }
 
                     // 底部正在工作状态指示
@@ -1176,6 +1188,11 @@ fun SessionScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .animateItem(
+                                        fadeInSpec = KettuMotion.effectFast(),
+                                        placementSpec = KettuMotion.spatialSpringIntOffset(),
+                                        fadeOutSpec = KettuMotion.effectExit(),
+                                    )
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1215,21 +1232,28 @@ fun SessionScreen(
                 )
             }
 
-            // 远离底部时右下角浮显跳转到底部胶囊
+            // 远离底部时右下角浮显跳转到底部胶囊（弹簧缩放 + 上滑入场）
             androidx.compose.animation.AnimatedVisibility(
                 visible = !isNearBottom && timelineItems.isNotEmpty(),
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = KettuMotion.floatingPillEnter(),
+                exit = KettuMotion.floatingPillExit(),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 16.dp, bottom = 12.dp),
             ) {
+                val jumpInteraction = remember { MutableInteractionSource() }
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = if (pendingRequests.isNotEmpty()) colors.attDot else colors.raised,
                     border = if (pendingRequests.isNotEmpty()) null else BorderStroke(0.5.dp, colors.lineStrong),
                     shadowElevation = 4.dp,
-                    modifier = Modifier.clickable { scope.launch { listState.scrollToEnd(animated = true) } },
+                    modifier = Modifier
+                        .kettuPressScale(jumpInteraction, pressedScale = 0.93f)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(
+                            interactionSource = jumpInteraction,
+                            indication = LocalIndication.current,
+                        ) { scope.launch { listState.scrollToEnd(animated = true) } },
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1742,13 +1766,23 @@ private fun PlanBanner(plan: PlanEntry) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            val planChevronRotation = animateFloatAsState(
+                targetValue = if (expanded) 180f else 0f,
+                animationSpec = KettuMotion.microSpringFloat(),
+                label = "plan_banner_chevron",
+            )
             KettuIconView(
-                icon = if (expanded) KettuIcon.ChevronUp else KettuIcon.ChevronDown,
+                icon = KettuIcon.ChevronDown,
                 size = 14.dp,
                 tint = colors.ink3,
+                modifier = Modifier.graphicsLayer { rotationZ = planChevronRotation.value },
             )
         }
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = KettuMotion.expandEnter(),
+            exit = KettuMotion.shrinkExit(),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

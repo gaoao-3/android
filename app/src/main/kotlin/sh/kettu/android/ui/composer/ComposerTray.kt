@@ -6,16 +6,19 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -53,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -90,10 +94,12 @@ import sh.kettu.android.ui.common.ConnectionStatusDot
 import sh.kettu.android.ui.common.ContextPie
 import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.common.KettuMotion
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
+import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.rememberBottomCornerMetrics
 import sh.kettu.android.ui.session.formatRewoundTurnsLabel
 import sh.kettu.kit.client.files
@@ -307,8 +313,8 @@ fun ComposerTray(
         // 1. 「Reply instead」返回请求卡片提示条
         AnimatedVisibility(
             visible = sessionState.replyInsteadMode && sessionState.pendingRequests.isNotEmpty(),
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            enter = KettuMotion.expandEnter(),
+            exit = KettuMotion.shrinkExit(),
         ) {
             Row(
                 modifier = Modifier
@@ -339,8 +345,8 @@ fun ComposerTray(
         // 2. 离线待发队列条
         AnimatedVisibility(
             visible = sessionState.unsent.isNotEmpty(),
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            enter = KettuMotion.expandEnter(),
+            exit = KettuMotion.shrinkExit(),
         ) {
             UnsentMessagesStrip(
                 messages = sessionState.unsent,
@@ -355,8 +361,8 @@ fun ComposerTray(
         // 3. Message queue preview above the composer (default collapsed, expand on tap).
         AnimatedVisibility(
             visible = sessionState.queuedPrompts.isNotEmpty(),
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            enter = KettuMotion.expandEnter(),
+            exit = KettuMotion.shrinkExit(),
         ) {
             QueuedPromptsStrip(
                 prompts = sessionState.queuedPrompts,
@@ -380,8 +386,8 @@ fun ComposerTray(
         val switchTargetId = sessionState.pendingSwitchAgentId
         AnimatedVisibility(
             visible = switchTargetId != null,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            enter = KettuMotion.expandEnter(),
+            exit = KettuMotion.shrinkExit(),
         ) {
             if (switchTargetId != null) {
                 val targetName = hostState.agents.firstOrNull { it.id == switchTargetId }?.name ?: switchTargetId
@@ -399,8 +405,8 @@ fun ComposerTray(
         val rewound = sessionState.rewound
         AnimatedVisibility(
             visible = rewound != null,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            enter = KettuMotion.expandEnter(),
+            exit = KettuMotion.shrinkExit(),
         ) {
             if (rewound != null) {
                 RewoundBanner(
@@ -417,8 +423,8 @@ fun ComposerTray(
         // 5. 内联 `/` 斜杠命令补全浮层
         AnimatedVisibility(
             visible = inlineCommands.isNotEmpty(),
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            enter = KettuMotion.expandEnter(),
+            exit = KettuMotion.shrinkExit(),
         ) {
             InlineSlashCommandPopup(
                 commands = inlineCommands,
@@ -432,8 +438,8 @@ fun ComposerTray(
         // 6. 内联 `@` 文件模糊提及浮层
         AnimatedVisibility(
             visible = inlineAtToken != null && (inlineMentionFiles.isNotEmpty() || loadingProjectFiles),
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            enter = KettuMotion.expandEnter(),
+            exit = KettuMotion.shrinkExit(),
         ) {
             InlineMentionFilesPopup(
                 paths = inlineMentionFiles,
@@ -466,7 +472,11 @@ fun ComposerTray(
                 sessionState.pasted.isNotEmpty() ||
                 uploading
 
-            if (hasAttachmentsStrip) {
+            AnimatedVisibility(
+                visible = hasAttachmentsStrip,
+                enter = KettuMotion.expandEnter(),
+                exit = KettuMotion.shrinkExit(),
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -747,17 +757,22 @@ fun ComposerTray(
                         }
                     }
 
-                    // 红色停止按钮（随时可中断运行，48dp 触控热区 + 语义标签）
+                    // 红色停止按钮（随时可中断运行，48dp 触控热区 + 语义标签 + 弹簧按压反馈）
                     val stopLabel = KettuStrings.t("Stop")
+                    val stopInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .size(48.dp)
+                            .kettuPressScale(stopInteraction, pressedScale = 0.90f)
                             .semantics {
                                 contentDescription = stopLabel
                                 role = Role.Button
                             }
                             .clip(CircleShape)
-                            .clickable {
+                            .clickable(
+                                interactionSource = stopInteraction,
+                                indication = LocalIndication.current,
+                            ) {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 sessionModel.stopTurn()
                             },
@@ -779,18 +794,29 @@ fun ComposerTray(
                         }
                     }
                 } else {
-                    // 空闲态：主蓝发送圆钮（48dp 触控热区 + 语义标签）
+                    // 空闲态：主蓝发送圆钮（48dp 触控热区 + 语义标签 + 弹簧按压与 Draw 阶段平滑变色）
                     val sendEnabled = hasPayload && !isArchived && !uploading
                     val sendLabel = KettuStrings.t("Send")
+                    val sendInteraction = remember { MutableInteractionSource() }
+                    val sendBgState = animateColorAsState(
+                        targetValue = if (sendEnabled) colors.control else colors.subtle,
+                        animationSpec = KettuMotion.effectFast(),
+                        label = "send_btn_bg",
+                    )
                     Box(
                         modifier = Modifier
                             .size(48.dp)
+                            .kettuPressScale(sendInteraction, enabled = sendEnabled, pressedScale = 0.90f)
                             .semantics {
                                 contentDescription = sendLabel
                                 role = Role.Button
                             }
                             .clip(CircleShape)
-                            .clickable(enabled = sendEnabled) {
+                            .clickable(
+                                interactionSource = sendInteraction,
+                                indication = LocalIndication.current,
+                                enabled = sendEnabled,
+                            ) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 dispatchSend(steerNow = false)
                             },
@@ -800,7 +826,7 @@ fun ComposerTray(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(CircleShape)
-                                .background(if (sendEnabled) colors.control else colors.subtle),
+                                .drawBehind { drawRect(sendBgState.value) },
                             contentAlignment = Alignment.Center,
                         ) {
                             KettuIconView(

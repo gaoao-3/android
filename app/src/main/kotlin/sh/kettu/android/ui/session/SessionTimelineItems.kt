@@ -687,8 +687,8 @@ internal fun WorkGroupRow(
         // 展开后的连续轨道时间线（对齐 iOS TrackNode + StepRow：每步无外框，点击才原地抬升为详情卡）
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            enter = KettuMotion.expandEnter(),
+            exit = KettuMotion.shrinkExit(),
         ) {
             Column(
                 modifier = Modifier
@@ -954,7 +954,11 @@ private fun ThoughtStepItem(
                 KettuIconView(icon = KettuIcon.ChevronDown, size = 13.dp, tint = colors.threadFaint)
             }
         }
-        AnimatedVisibility(visible = showFull && hasBody) {
+        AnimatedVisibility(
+            visible = showFull && hasBody,
+            enter = KettuMotion.expandEnter(),
+            exit = KettuMotion.shrinkExit(),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1217,7 +1221,11 @@ internal fun ToolCallCard(
         }
 
         // 展开后的详细输入、输出、Diff、图片及摘要按需拉取按钮
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = KettuMotion.expandEnter(),
+            exit = KettuMotion.shrinkExit(),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2155,14 +2163,24 @@ internal fun CompactionCard(entry: CompactionEntry) {
                 modifier = Modifier.weight(1f),
             )
             if (entry.summary.isNotBlank()) {
+                val compactChevron = animateFloatAsState(
+                    targetValue = if (expanded) 90f else 0f,
+                    animationSpec = KettuMotion.microSpringFloat(),
+                    label = "compact_chevron",
+                )
                 KettuIconView(
-                    icon = if (expanded) KettuIcon.ChevronDown else KettuIcon.ChevronRight,
+                    icon = KettuIcon.ChevronRight,
                     size = 13.dp,
                     tint = colors.ink3,
+                    modifier = Modifier.graphicsLayer { rotationZ = compactChevron.value },
                 )
             }
         }
-        AnimatedVisibility(visible = expanded && entry.summary.isNotBlank()) {
+        AnimatedVisibility(
+            visible = expanded && entry.summary.isNotBlank(),
+            enter = KettuMotion.expandEnter(),
+            exit = KettuMotion.shrinkExit(),
+        ) {
             KettuMarkdown(markdown = entry.summary, modifier = Modifier.fillMaxWidth())
         }
     }
