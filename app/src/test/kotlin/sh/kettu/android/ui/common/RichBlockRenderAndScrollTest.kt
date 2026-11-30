@@ -149,9 +149,11 @@ class RichBlockRenderAndScrollTest {
         val withBgRect = """<svg viewBox="0 0 100 100"><rect width="100%" height="100%" fill="#18181B"/><path stroke="#111" d="M0 0"/></svg>"""
         val currentColor = """<svg viewBox="0 0 24 24"><path stroke="currentColor" d="M0 0"/></svg>"""
         val implicitBlack = """<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>"""
+        val fullViewBoxDarkCard = """<svg viewBox="0 0 720 270" width="720" height="270"><rect x="0" y="0" width="720" height="270" rx="20" fill="url(#cardBg)"/><text fill="#F3F4F6">Hi</text></svg>"""
         assertTrue(svgNeedsLightPaper(darkStrokes))
         assertFalse(svgNeedsLightPaper(withBgRect))
         assertFalse(svgNeedsLightPaper(currentColor))
         assertTrue(svgNeedsLightPaper(implicitBlack))
+        assertFalse(svgNeedsLightPaper(fullViewBoxDarkCard))
     }
 }

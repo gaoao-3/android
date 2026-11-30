@@ -880,6 +880,14 @@ private val SVG_BG_RECT_REGEX = Regex(
     """<rect\b[^>]*(?:width\s*=\s*["']100%["'][^>]*height\s*=\s*["']100%["']|height\s*=\s*["']100%["'][^>]*width\s*=\s*["']100%["'])[^>]*>""",
     RegexOption.IGNORE_CASE,
 )
+private val SVG_VIEWBOX_REGEX = Regex(
+    """viewBox\s*=\s*["']\s*[\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)\s*["']""",
+    RegexOption.IGNORE_CASE,
+)
+private val SVG_RECT_TAG_REGEX = Regex("""<rect\b[^>]*>""", RegexOption.IGNORE_CASE)
+private val SVG_ATTR_WIDTH_REGEX = Regex("""\bwidth\s*=\s*["']([\d.]+)(?:px)?["']""", RegexOption.IGNORE_CASE)
+private val SVG_ATTR_HEIGHT_REGEX = Regex("""\bheight\s*=\s*["']([\d.]+)(?:px)?["']""", RegexOption.IGNORE_CASE)
+private val SVG_HAS_FILL_REGEX = Regex("""\bfill\s*[:=]""", RegexOption.IGNORE_CASE)
 private val SVG_TRANSPARENT_FILL_REGEX = Regex(
     """fill\s*[:=]\s*["']?(?:none|transparent)\b""",
     RegexOption.IGNORE_CASE,
@@ -898,6 +906,25 @@ internal fun svgNeedsLightPaper(source: String): Boolean {
     val bgRect = SVG_BG_RECT_REGEX.find(source)?.value
     if (bgRect != null && !SVG_TRANSPARENT_FILL_REGEX.containsMatchIn(bgRect)) {
         return false
+    }
+    // Also detect full-bleed background rects sized to match the SVG's viewBox (e.g. dark cards with hex or gradient fills).
+    val vbMatch = SVG_VIEWBOX_REGEX.find(source)
+    if (vbMatch != null) {
+        val vbW = vbMatch.groupValues[1].toFloatOrNull() ?: 0f
+        val vbH = vbMatch.groupValues[2].toFloatOrNull() ?: 0f
+        if (vbW > 0f && vbH > 0f) {
+            for (rectMatch in SVG_RECT_TAG_REGEX.findAll(source)) {
+                val rect = rectMatch.value
+                val rw = SVG_ATTR_WIDTH_REGEX.find(rect)?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
+                val rh = SVG_ATTR_HEIGHT_REGEX.find(rect)?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
+                if (rw >= vbW * 0.9f && rh >= vbH * 0.9f &&
+                    SVG_HAS_FILL_REGEX.containsMatchIn(rect) &&
+                    !SVG_TRANSPARENT_FILL_REGEX.containsMatchIn(rect)
+                ) {
+                    return false
+                }
+            }
+        }
     }
     if (SVG_DARK_COLOR_REGEX.containsMatchIn(source)) {
         return true
@@ -1633,10 +1660,10 @@ private fun RichRenderedBlockBody(
                     ) {
                         val availWidth = maxWidth.value.coerceAtLeast(120f)
                         val rawFitScale = minOf(1f, availWidth / result.widthDp.coerceAtLeast(1f))
-                        // Prevent ultra-wide Mermaid/SVG diagrams from shrinking into unreadable ant-sized text
-                        // on narrow phone screens; allow smooth horizontal panning when wider than the viewport.
-                        val fitScale = if (result.widthDp > availWidth * 1.35f) {
-                            maxOf(0.65f, rawFitScale).coerceAtMost(1f)
+                        // Fit standard illustrations/cards completely inside the phone width (up to 2x),
+                        // and switch only truly ultra-wide Mermaid/SVG diagrams (> 2x) to readable horizontal pan.
+                        val fitScale = if (result.widthDp > availWidth * 2.0f) {
+                            maxOf(0.58f, rawFitScale).coerceAtMost(1f)
                         } else {
                             rawFitScale
                         }

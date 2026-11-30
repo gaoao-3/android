@@ -7,8 +7,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
@@ -29,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -438,7 +441,7 @@ internal object RichBlockRenderer {
             layoutWebView(view, MIN_STAGE_LAYOUT_PX, measureH)
         }
 
-        val jsInvocation = buildRenderInvocation(key)
+        val jsInvocation = buildRenderInvocation(key, density)
         val rawResponse = evaluateRenderAsync(view, jsInvocation)
             ?: return RichRenderResult.Failed(message = KettuStrings.t("Render timed out"))
 
@@ -457,7 +460,30 @@ internal object RichBlockRenderer {
         val baseline = parsed["baseline"]?.jsonPrimitive?.doubleOrNull?.toFloat() ?: cssHeight
         val title = parsed["title"]?.jsonPrimitive?.contentOrNull
         val svgXml = parsed["svgXml"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val pngBase64 = parsed["pngBase64"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
         val dpr = parsed["dpr"]?.jsonPrimitive?.doubleOrNull?.toFloat()?.takeIf { it > 0f } ?: density
+
+        // Fast path for SVG & Mermaid: decode exact <canvas>-rasterized PNG off the main thread.
+        // Completely avoids WebView resizing, viewport stretch, clipping, and software-layer blank frames.
+        if (pngBase64 != null && cssWidth > 0f && cssHeight > 0f) {
+            val decoded = withContext(Dispatchers.Default) {
+                runCatching {
+                    val bytes = Base64.decode(pngBase64, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }.getOrNull()
+            }
+            if (decoded != null) {
+                decoded.prepareToDraw()
+                return RichRenderResult.Drawn(
+                    bitmap = decoded.asImageBitmap(),
+                    widthDp = cssWidth,
+                    heightDp = cssHeight,
+                    baselineDp = baseline.coerceIn(0f, cssHeight),
+                    title = title,
+                    svgXml = svgXml,
+                )
+            }
+        }
 
         val geometry = computeRenderBitmapGeometry(
             cssWidth = cssWidth,
@@ -467,20 +493,22 @@ internal object RichBlockRenderer {
 
         val targetLayoutW = max(geometry.layoutWidthPx, MIN_STAGE_LAYOUT_PX)
         val targetLayoutH = max(geometry.layoutHeightPx, DEFAULT_STAGE_HEIGHT_PX)
-        if (view.width < targetLayoutW || view.height < targetLayoutH) {
+        val resized = view.width < targetLayoutW || view.height < targetLayoutH
+        if (resized) {
             layoutWebView(view, targetLayoutW, targetLayoutH)
+            delay(24L)
         }
         view.scrollTo(0, 0)
         awaitVisualState(view)
 
         var bitmap = captureStageBitmap(view, geometry)
-        // Cold-start software rasterization can occasionally flush one frame late; verify and retry
-        // only until the WebView has produced its first non-blank frame, avoiding per-block scans.
-        if (bitmap != null && !hasCapturedNonBlankFrame) {
+        // Cold-start or post-resize software rasterization can occasionally flush one frame late;
+        // verify non-blank pixels whenever this is the first frame or the WebView just resized.
+        if (bitmap != null && (!hasCapturedNonBlankFrame || resized)) {
             if (hasVisiblePixels(bitmap)) {
                 hasCapturedNonBlankFrame = true
             } else {
-                delay(48L)
+                delay(64L)
                 awaitVisualState(view)
                 val retry = captureStageBitmap(view, geometry)
                 if (retry != null && hasVisiblePixels(retry)) {
@@ -506,7 +534,7 @@ internal object RichBlockRenderer {
         )
     }
 
-    private fun buildRenderInvocation(key: RichRenderKey): String = when (key.kind) {
+    private fun buildRenderInvocation(key: RichRenderKey, density: Float): String = when (key.kind) {
         RichRenderKind.INLINE_MATH ->
             "window.kettuMath(${toJsStringLiteral(key.source)}, false, ${toJsStringLiteral(key.colorHex)}, ${key.fontSizeCss})"
         RichRenderKind.DISPLAY_MATH ->
@@ -516,10 +544,10 @@ internal object RichBlockRenderer {
                 prefix = "{",
                 postfix = "}",
             ) { (k, v) -> "${toJsStringLiteral(k)}:${toJsStringLiteral(v)}" }
-            "window.kettuMermaid(${toJsStringLiteral(key.source)}, $varsJson)"
+            "window.kettuMermaid(${toJsStringLiteral(key.source)}, $varsJson, $density, $MAX_RENDER_BITMAP_SIDE_PX)"
         }
         RichRenderKind.SVG ->
-            "window.kettuSvg(${toJsStringLiteral(key.source)})"
+            "window.kettuSvg(${toJsStringLiteral(key.source)}, $density, $MAX_RENDER_BITMAP_SIDE_PX)"
     }
 
     private suspend fun evaluateRenderAsync(view: WebView, callExpression: String): String? {
@@ -671,6 +699,8 @@ internal object RichBlockRenderer {
                     domStorageEnabled = false
                     blockNetworkLoads = true
                     textZoom = 100
+                    useWideViewPort = true
+                    loadWithOverviewMode = false
                     setSupportZoom(false)
                     builtInZoomControls = false
                     displayZoomControls = false
