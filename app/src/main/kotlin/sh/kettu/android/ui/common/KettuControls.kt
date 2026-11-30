@@ -59,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -91,6 +92,8 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.ui.glass.GlassBackdrop
 import sh.kettu.android.ui.glass.GlassSurfaceRole
+import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
+import sh.kettu.android.ui.glass.SurfaceMaterial
 import sh.kettu.android.ui.glass.kettuGlassSurface
 import kotlin.math.PI
 import kotlin.math.abs
@@ -803,19 +806,42 @@ fun <T> KettuSegmentedControl(
 ) {
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
+    val useGlass = LocalEffectiveSurfaceMaterial.current != SurfaceMaterial.Solid
     val selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
     val animatedIndex = animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
         animationSpec = KettuMotion.snappySpringFloat(),
         label = "segmented_pill",
     )
-    val raisedColor = colors.raised
+    val trackShape = RoundedCornerShape(if (useGlass) 12.dp else 10.dp)
+    val itemShape = RoundedCornerShape(if (useGlass) 9.dp else 8.dp)
+    val trackBg = if (useGlass) {
+        if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.055f)
+    } else {
+        colors.subtle
+    }
+    val pillFill = if (useGlass) {
+        if (colors.isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.94f)
+    } else {
+        colors.raised
+    }
+    val pillShadow = if (colors.isDark) Color.Black.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.08f)
+    val pillRimTop = Color.White.copy(alpha = if (colors.isDark) 0.24f else 0.95f)
+    val pillRimBottom = if (colors.isDark) Color.White.copy(alpha = 0.04f) else Color.Black.copy(alpha = 0.05f)
+    val trackBorder = if (colors.isDark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.04f)
     val count = options.size.coerceAtLeast(1)
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(colors.subtle)
+            .clip(trackShape)
+            .background(trackBg)
+            .then(
+                if (useGlass) {
+                    Modifier.border(0.5.dp, trackBorder, trackShape)
+                } else {
+                    Modifier
+                },
+            )
             .padding(3.dp)
             .drawBehind {
                 val gapPx = 2.dp.toPx()
@@ -827,13 +853,41 @@ fun <T> KettuSegmentedControl(
                 val pillWidth = (segWidth + stretch).coerceAtMost(size.width)
                 val left = (idx * (segWidth + gapPx) - stretch * 0.5f)
                     .coerceIn(0f, (size.width - pillWidth).coerceAtLeast(0f))
-                val cornerPx = 8.dp.toPx()
+                val cornerPx = (if (useGlass) 9.dp else 8.dp).toPx()
+                val cornerRadius = CornerRadius(cornerPx, cornerPx)
+                val pillSize = Size(pillWidth, size.height)
+                if (useGlass) {
+                    drawRoundRect(
+                        color = pillShadow,
+                        topLeft = Offset(left, 1.dp.toPx()),
+                        size = pillSize,
+                        cornerRadius = cornerRadius,
+                    )
+                }
                 drawRoundRect(
-                    color = raisedColor,
+                    color = pillFill,
                     topLeft = Offset(left, 0f),
-                    size = Size(pillWidth, size.height),
-                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                    size = pillSize,
+                    cornerRadius = cornerRadius,
                 )
+                if (useGlass) {
+                    val strokePx = 0.75.dp.toPx()
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            0f to pillRimTop,
+                            1f to pillRimBottom,
+                            startY = 0f,
+                            endY = size.height,
+                        ),
+                        topLeft = Offset(left + strokePx * 0.5f, strokePx * 0.5f),
+                        size = Size(
+                            (pillWidth - strokePx).coerceAtLeast(0f),
+                            (size.height - strokePx).coerceAtLeast(0f),
+                        ),
+                        cornerRadius = cornerRadius,
+                        style = Stroke(width = strokePx),
+                    )
+                }
             },
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -853,7 +907,7 @@ fun <T> KettuSegmentedControl(
                 modifier = Modifier
                     .weight(1f)
                     .height(32.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(itemShape)
                     .clickable {
                         if (!isSelected) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

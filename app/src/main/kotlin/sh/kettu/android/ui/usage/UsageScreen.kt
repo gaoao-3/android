@@ -8,12 +8,14 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,12 +57,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,6 +96,14 @@ import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.kettuPressScale
+import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
+import sh.kettu.android.ui.glass.SurfaceMaterial
+import sh.kettu.android.ui.glass.blur
+import sh.kettu.android.ui.glass.drawGlassBackdrop
+import sh.kettu.android.ui.glass.glassBackdropSource
+import sh.kettu.android.ui.glass.rememberGlassBackdrop
+import sh.kettu.android.ui.glass.vibrancy
 import sh.kettu.kit.client.refreshLimits
 import sh.kettu.kit.client.spendReset
 import sh.kettu.kit.client.syncUsage
@@ -642,137 +655,72 @@ fun UsageTabScreen(
         }
     }
 
-    Column(
+    val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
+    val useGlass = effectiveMaterial != SurfaceMaterial.Solid
+    val captureUsageBackdrop = effectiveMaterial.requiresBackdropCapture
+    val deskColor = colors.desk
+    val usageBackdrop = rememberGlassBackdrop {
+        drawRect(deskColor)
+        drawContent()
+    }
+    val density = LocalDensity.current
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val headerHeightDp = if (headerHeightPx > 0) with(density) { headerHeightPx.toDp() } else 58.dp
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.desk)
-            .then(if (onBack != null) Modifier.statusBarsPadding() else Modifier),
+            .background(colors.desk),
     ) {
-        // 顶部标题栏
-        Row(
+        // Scrollable content captured into `usageBackdrop` so cards smoothly blur beneath the top header.
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.app)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .fillMaxSize()
+                .glassBackdropSource(usageBackdrop, enabled = captureUsageBackdrop),
         ) {
-            if (onBack != null) {
+            if (allHosts.isEmpty()) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(colors.subtle)
-                        .clickable(onClick = onBack),
+                        .fillMaxSize()
+                        .padding(top = headerHeightDp)
+                        .padding(24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    KettuIconView(KettuIcon.Back, size = 18.dp, tint = colors.ink)
-                }
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = KettuStrings.t("Usage"),
-                    style = if (onBack != null) KettuType.navTitle else KettuType.pageTitle,
-                    color = colors.ink,
-                )
-                val subtitleText = buildUsageSubtitle(
-                    hosts = targetHosts,
-                    effectiveHostId = effectiveHostId,
-                    agentName = selectedAgentFilter?.let { agentNameMap[it] ?: it },
-                    scope = usageScope,
-                    isZh = isZh,
-                )
-                if (subtitleText.isNotBlank()) {
-                    Text(
-                        text = subtitleText,
-                        style = KettuType.facts,
-                        color = colors.ink3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            // 筛选按钮
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(if (activeFilterCount > 0) colors.primaryBg else colors.subtle)
-                    .clickable { showFilterSheet = true },
-                contentAlignment = Alignment.Center,
-            ) {
-                KettuIconView(
-                    KettuIcon.Filter,
-                    size = 17.dp,
-                    tint = if (activeFilterCount > 0) colors.primaryInk else colors.ink2,
-                )
-            }
-
-            // 手动同步按钮
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(colors.subtle)
-                    .clickable(enabled = !syncing && targetHosts.any { it.isOnline }) { triggerManualSync() },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (syncing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.control,
-                    )
-                } else {
-                    KettuIconView(KettuIcon.Refresh, size = 17.dp, tint = colors.ink2)
-                }
-            }
-        }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-
-        if (allHosts.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                KettuCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        KettuIconView(KettuIcon.Usage, size = 32.dp, tint = colors.ink3)
-                        Text(
-                            text = trU(isZh, "No computers connected", "尚未连接电脑"),
-                            style = KettuType.navTitle,
-                            color = colors.ink,
-                        )
-                        Text(
-                            text = trU(
-                                isZh,
-                                "Pair a computer to inspect plan limits, daily spend, token breakdowns, and activity heatmaps.",
-                                "配对连接电脑后，即可在此查看套餐限额、每日花费、Token 构成与全年活跃热力图。",
-                            ),
-                            style = KettuType.facts,
-                            color = colors.ink3,
-                        )
-                        KettuButton(
-                            text = trU(isZh, "Add computer", "添加电脑"),
-                            icon = KettuIcon.Plus,
-                            onClick = { onNavigate(AppRoute.AddComputer) },
-                        )
+                    KettuCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            KettuIconView(KettuIcon.Usage, size = 32.dp, tint = colors.ink3)
+                            Text(
+                                text = trU(isZh, "No computers connected", "尚未连接电脑"),
+                                style = KettuType.navTitle,
+                                color = colors.ink,
+                            )
+                            Text(
+                                text = trU(
+                                    isZh,
+                                    "Pair a computer to inspect plan limits, daily spend, token breakdowns, and activity heatmaps.",
+                                    "配对连接电脑后，即可在此查看套餐限额、每日花费、Token 构成与全年活跃热力图。",
+                                ),
+                                style = KettuType.facts,
+                                color = colors.ink3,
+                            )
+                            KettuButton(
+                                text = trU(isZh, "Add computer", "添加电脑"),
+                                icon = KettuIcon.Plus,
+                                onClick = { onNavigate(AppRoute.AddComputer) },
+                            )
+                        }
                     }
                 }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = headerHeightDp + 12.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
                 // 1. 顶部 Plan Limits 套餐限额区
                 if (planCards.isNotEmpty()) {
                     item(key = "plan_limits_section") {
@@ -1035,6 +983,175 @@ fun UsageTabScreen(
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                 }
+            }
+            }
+        }
+
+        // Top floating Gaussian-blur header overlaid above the scrolling usage cards.
+        val headerBgModifier = when {
+            captureUsageBackdrop -> {
+                val topAlpha = if (colors.isDark) 0.58f else 0.62f
+                val midAlpha = if (colors.isDark) 0.40f else 0.44f
+                val botAlpha = if (colors.isDark) 0.28f else 0.32f
+                val tintBrush = Brush.verticalGradient(
+                    0f to colors.app.copy(alpha = topAlpha),
+                    0.70f to colors.app.copy(alpha = midAlpha),
+                    1f to colors.app.copy(alpha = botAlpha),
+                )
+                val hairlineColor = if (colors.isDark) {
+                    Color.White.copy(alpha = 0.09f)
+                } else {
+                    Color.Black.copy(alpha = 0.055f)
+                }
+                Modifier.drawGlassBackdrop(
+                    backdrop = usageBackdrop,
+                    shape = { RectangleShape },
+                    effects = {
+                        vibrancy()
+                        blur(14.dp.toPx())
+                    },
+                    onDrawSurface = {
+                        drawRect(brush = tintBrush)
+                        val lineH = 0.5.dp.toPx()
+                        drawRect(
+                            color = hairlineColor,
+                            topLeft = Offset(0f, size.height - lineH),
+                            size = Size(size.width, lineH),
+                        )
+                    },
+                )
+            }
+            useGlass -> {
+                val tintBrush = Brush.verticalGradient(
+                    0f to colors.app.copy(alpha = 0.90f),
+                    1f to colors.app.copy(alpha = 0.80f),
+                )
+                Modifier.background(tintBrush)
+            }
+            else -> Modifier.background(colors.app)
+        }
+        val circleBtnBg = if (useGlass) {
+            if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.76f)
+        } else {
+            colors.subtle
+        }
+        val circleBtnRim = Brush.verticalGradient(
+            0f to Color.White.copy(alpha = if (colors.isDark) 0.20f else 0.92f),
+            1f to if (colors.isDark) Color.White.copy(alpha = 0.04f) else Color.Black.copy(alpha = 0.06f),
+        )
+        val filterInteraction = remember { MutableInteractionSource() }
+        val syncInteraction = remember { MutableInteractionSource() }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .onSizeChanged { headerHeightPx = it.height }
+                .then(headerBgModifier),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (onBack != null) Modifier.statusBarsPadding() else Modifier)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (onBack != null) {
+                    val backInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .then(if (useGlass) Modifier.kettuPressScale(backInteraction, pressedScale = 0.90f) else Modifier)
+                            .clip(CircleShape)
+                            .background(circleBtnBg)
+                            .then(if (useGlass) Modifier.border(0.75.dp, circleBtnRim, CircleShape) else Modifier)
+                            .clickable(
+                                interactionSource = backInteraction,
+                                indication = LocalIndication.current,
+                                onClick = onBack,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(KettuIcon.Back, size = 18.dp, tint = colors.ink)
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = KettuStrings.t("Usage"),
+                        style = if (onBack != null) KettuType.navTitle else KettuType.pageTitle,
+                        color = colors.ink,
+                    )
+                    val subtitleText = buildUsageSubtitle(
+                        hosts = targetHosts,
+                        effectiveHostId = effectiveHostId,
+                        agentName = selectedAgentFilter?.let { agentNameMap[it] ?: it },
+                        scope = usageScope,
+                        isZh = isZh,
+                    )
+                    if (subtitleText.isNotBlank()) {
+                        Text(
+                            text = subtitleText,
+                            style = KettuType.facts,
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                // 筛选按钮
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .then(if (useGlass) Modifier.kettuPressScale(filterInteraction, pressedScale = 0.90f) else Modifier)
+                        .clip(CircleShape)
+                        .background(if (activeFilterCount > 0) colors.primaryBg else circleBtnBg)
+                        .then(if (useGlass) Modifier.border(0.75.dp, circleBtnRim, CircleShape) else Modifier)
+                        .clickable(
+                            interactionSource = filterInteraction,
+                            indication = LocalIndication.current,
+                        ) { showFilterSheet = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KettuIconView(
+                        KettuIcon.Filter,
+                        size = 17.dp,
+                        tint = if (activeFilterCount > 0) colors.primaryInk else colors.ink2,
+                    )
+                }
+
+                // 手动同步按钮
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .then(if (useGlass) Modifier.kettuPressScale(syncInteraction, pressedScale = 0.90f) else Modifier)
+                        .clip(CircleShape)
+                        .background(circleBtnBg)
+                        .then(if (useGlass) Modifier.border(0.75.dp, circleBtnRim, CircleShape) else Modifier)
+                        .clickable(
+                            interactionSource = syncInteraction,
+                            indication = LocalIndication.current,
+                            enabled = !syncing && targetHosts.any { it.isOnline },
+                        ) { triggerManualSync() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (syncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.control,
+                        )
+                    } else {
+                        KettuIconView(KettuIcon.Refresh, size = 17.dp, tint = colors.ink2)
+                    }
+                }
+            }
+            if (!captureUsageBackdrop) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = if (useGlass) colors.line.copy(alpha = 0.45f) else colors.line,
+                )
             }
         }
     }

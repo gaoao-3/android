@@ -52,6 +52,7 @@ object KettuMotion {
     /** Emphatic decelerate curve matching Material 3 / fluid sheet settle. */
     val StandardEasing = FastOutSlowInEasing
     val DecelerateEasing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+    val AccelerateEasing = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
 
     /** Pre-allocated shapes reused inside Draw-phase predictive back layers (zero per-frame alloc). */
     val PredictiveBackCardShape = RoundedCornerShape(28.dp)
@@ -60,6 +61,27 @@ object KettuMotion {
     const val EFFECT_FAST_MS: Int = 140
     const val EFFECT_STANDARD_MS: Int = 180
     const val EFFECT_EXIT_MS: Int = 150
+
+    /** Critically-damped fluid page push spring (zero overshoot, silky deceleration across 60–144 Hz). */
+    fun pagePushSpringFloat(): SpringSpec<Float> =
+        spring(dampingRatio = 0.96f, stiffness = 360f)
+
+    fun pagePushSpringIntOffset(): SpringSpec<IntOffset> =
+        spring(dampingRatio = 0.96f, stiffness = 360f)
+
+    /** Slightly brisker critically-damped pop spring so returning feels immediate yet unhurried. */
+    fun pagePopSpringFloat(): SpringSpec<Float> =
+        spring(dampingRatio = 0.98f, stiffness = 410f)
+
+    fun pagePopSpringIntOffset(): SpringSpec<IntOffset> =
+        spring(dampingRatio = 0.98f, stiffness = 410f)
+
+    /** Airy directional glide for bottom-dock primary tab switches. */
+    fun tabSpringFloat(): SpringSpec<Float> =
+        spring(dampingRatio = 0.94f, stiffness = 420f)
+
+    fun tabSpringIntOffset(): SpringSpec<IntOffset> =
+        spring(dampingRatio = 0.94f, stiffness = 420f)
 
     fun spatialSpringFloat(): SpringSpec<Float> =
         spring(dampingRatio = 0.90f, stiffness = 460f)
@@ -98,7 +120,7 @@ object KettuMotion {
 
     /** Smooth exit continuation when the user commits a predictive-back swipe. */
     fun predictiveCommitSpring(): SpringSpec<Float> =
-        spring(dampingRatio = 0.95f, stiffness = 480f)
+        spring(dampingRatio = 0.96f, stiffness = 420f)
 
     fun <T> effectFast(): TweenSpec<T> =
         tween(durationMillis = EFFECT_FAST_MS, easing = StandardEasing)

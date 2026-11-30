@@ -698,7 +698,7 @@ fun SessionScreen(
         // 2. 顶部状态条组合：PlanBanner / FindBar / 已归档 / 主机离线 / 其他设备打开 / Worktree 状态卡
         val plan = sessionState.plan
         if (plan != null && plan.items.isNotEmpty()) {
-            PlanBanner(plan = plan)
+            PlanBanner(plan = plan, backdrop = chatBackdrop)
         }
 
         AnimatedVisibility(
@@ -715,6 +715,7 @@ fun SessionScreen(
                 onPrev = { jumpToFindMatch(findMatchIndex - 1) },
                 onNext = { jumpToFindMatch(findMatchIndex + 1) },
                 onClose = { sessionModel.toggleFind(false) },
+                backdrop = chatBackdrop,
             )
         }
 
@@ -726,17 +727,36 @@ fun SessionScreen(
                 fg = colors.ink2,
                 actionLabel = KettuStrings.t("Unarchive"),
                 onAction = { host.unarchiveSession(sessionRef.sessionId) },
+                backdrop = chatBackdrop,
             )
         }
 
         // D9/D10: Show Bot attribution strip and quick Detach action for bot_work sessions.
         val botSessionRef = summary?.bot ?: view?.bot
         if (summary?.isBotWork == true && botSessionRef != null) {
+            val botStripShape = RoundedCornerShape(18.dp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.subtle)
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                    .then(
+                        if (useGlassChrome) {
+                            Modifier
+                                .padding(horizontal = 12.dp)
+                                .padding(top = 2.dp, bottom = 6.dp)
+                                .kettuGlassSurface(
+                                    shape = botStripShape,
+                                    role = GlassSurfaceRole.ComposerCard,
+                                    backdrop = chatBackdrop,
+                                    solidColor = colors.subtle,
+                                )
+                                .clip(botStripShape)
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        } else {
+                            Modifier
+                                .background(colors.subtle)
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                        },
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -777,7 +797,9 @@ fun SessionScreen(
                     )
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+            if (!useGlassChrome) {
+                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+            }
         }
 
         if (!isOnline) {
@@ -809,6 +831,8 @@ fun SessionScreen(
                 actionLabel = if (showRetry) KettuStrings.t("Retry") else null,
                 onAction = if (showRetry) ({ host.remote?.retry() }) else null,
                 leading = { ConnectionStatusDot(state = hostState.linkVisual, size = 7.dp) },
+                backdrop = chatBackdrop,
+                glassAccentTint = colors.warning.copy(alpha = 0.14f),
             )
         }
 
@@ -822,6 +846,8 @@ fun SessionScreen(
                 message = KettuStrings.tf("Also open on %@", elsewhereNames.joinToString(", ")),
                 bg = colors.infoTint,
                 fg = colors.info,
+                backdrop = chatBackdrop,
+                glassAccentTint = colors.info.copy(alpha = 0.12f),
             )
         }
 
@@ -1738,9 +1764,9 @@ private fun SessionTopBar(
         val panelsHighlight = rememberInteractiveGlassHighlight()
         val isLiquid = effectiveMaterial == SurfaceMaterial.LiquidGlass
         val topScrim = Brush.verticalGradient(
-            0f to colors.app.copy(alpha = if (colors.isDark) 0.96f else 0.94f),
-            0.48f to colors.app.copy(alpha = if (colors.isDark) 0.68f else 0.58f),
-            0.82f to colors.app.copy(alpha = if (colors.isDark) 0.24f else 0.16f),
+            0f to colors.app.copy(alpha = 0.99f),
+            0.38f to colors.app.copy(alpha = if (colors.isDark) 0.94f else 0.92f),
+            0.66f to colors.app.copy(alpha = if (colors.isDark) 0.50f else 0.42f),
             1f to Color.Transparent,
         )
 
@@ -1986,24 +2012,56 @@ private fun SessionTopBar(
 // ============================================================================
 
 @Composable
-private fun PlanBanner(plan: PlanEntry) {
+private fun PlanBanner(
+    plan: PlanEntry,
+    backdrop: GlassBackdrop? = null,
+) {
     val colors = Palette.colors
+    val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
+    val useGlass = effectiveMaterial != SurfaceMaterial.Solid && backdrop != null
     var expanded by remember(plan.id) { mutableStateOf(false) }
     val done = plan.items.count { it.status == PlanItem.Status.COMPLETED }
     val total = plan.items.size
     val active = plan.items.firstOrNull { it.status == PlanItem.Status.IN_PROGRESS }
         ?: plan.items.firstOrNull { it.status == PlanItem.Status.PENDING }
 
+    val cardShape = RoundedCornerShape(20.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val highlight = rememberInteractiveGlassHighlight()
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.planPaper)
-            .clickable { expanded = !expanded },
+            .then(
+                if (useGlass) {
+                    Modifier
+                        .padding(horizontal = 12.dp)
+                        .padding(top = 2.dp, bottom = 6.dp)
+                        .kettuPressScale(interactionSource, pressedScale = 0.985f)
+                        .kettuGlassSurface(
+                            shape = cardShape,
+                            role = GlassSurfaceRole.ComposerCard,
+                            backdrop = backdrop,
+                            solidColor = colors.planPaper,
+                            interactiveHighlight = highlight,
+                        )
+                        .clip(cardShape)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = LocalIndication.current,
+                            onClick = { expanded = !expanded },
+                        )
+                } else {
+                    Modifier
+                        .background(colors.planPaper)
+                        .clickable { expanded = !expanded }
+                },
+            ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = if (useGlass) 9.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -2038,9 +2096,16 @@ private fun PlanBanner(plan: PlanEntry) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp)
-                    .padding(bottom = 10.dp),
+                    .padding(bottom = if (useGlass) 12.dp else 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (useGlass) {
+                    HorizontalDivider(
+                        color = colors.lineSubtle.copy(alpha = 0.55f),
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(bottom = 2.dp),
+                    )
+                }
                 plan.items.forEach { step ->
                     val (icon, tint) = when (step.status) {
                         PlanItem.Status.COMPLETED -> KettuIcon.CheckCircle to colors.ok
@@ -2062,7 +2127,9 @@ private fun PlanBanner(plan: PlanEntry) {
                 }
             }
         }
-        HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+        if (!useGlass) {
+            HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+        }
     }
 }
 
@@ -2076,9 +2143,32 @@ private fun SessionFindBar(
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onClose: () -> Unit,
+    backdrop: GlassBackdrop? = null,
 ) {
     val colors = Palette.colors
-    Column(modifier = Modifier.fillMaxWidth().background(colors.subtle)) {
+    val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
+    val useGlass = effectiveMaterial != SurfaceMaterial.Solid && backdrop != null
+    val barShape = RoundedCornerShape(20.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (useGlass) {
+                    Modifier
+                        .padding(horizontal = 12.dp)
+                        .padding(top = 2.dp, bottom = 6.dp)
+                        .kettuGlassSurface(
+                            shape = barShape,
+                            role = GlassSurfaceRole.ComposerCard,
+                            backdrop = backdrop,
+                            solidColor = colors.subtle,
+                        )
+                        .clip(barShape)
+                } else {
+                    Modifier.background(colors.subtle)
+                },
+            ),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2139,7 +2229,9 @@ private fun SessionFindBar(
                     .padding(4.dp),
             )
         }
-        HorizontalDivider(color = colors.line, thickness = 0.5.dp)
+        if (!useGlass) {
+            HorizontalDivider(color = colors.line, thickness = 0.5.dp)
+        }
     }
 }
 
@@ -2152,13 +2244,38 @@ private fun StatusStripBanner(
     leading: (@Composable () -> Unit)? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    backdrop: GlassBackdrop? = null,
+    glassAccentTint: Color? = null,
 ) {
     val colors = Palette.colors
-    Column(modifier = Modifier.fillMaxWidth().background(bg)) {
+    val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
+    val useGlass = effectiveMaterial != SurfaceMaterial.Solid && backdrop != null
+    val stripShape = RoundedCornerShape(18.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (useGlass) {
+                    Modifier
+                        .padding(horizontal = 12.dp)
+                        .padding(top = 2.dp, bottom = 6.dp)
+                        .kettuGlassSurface(
+                            shape = stripShape,
+                            role = GlassSurfaceRole.ComposerCard,
+                            backdrop = backdrop,
+                            solidColor = bg,
+                            accentTint = glassAccentTint,
+                        )
+                        .clip(stripShape)
+                } else {
+                    Modifier.background(bg)
+                },
+            ),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 7.dp),
+                .padding(horizontal = 14.dp, vertical = if (useGlass) 8.dp else 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -2187,7 +2304,9 @@ private fun StatusStripBanner(
                 )
             }
         }
-        HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+        if (!useGlass) {
+            HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+        }
     }
 }
 
@@ -2630,19 +2749,42 @@ private fun SessionPanelsGridSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(KettuStrings.t("Session panels"), style = KettuType.navTitle, color = colors.ink)
+            val useGlass = LocalEffectiveSurfaceMaterial.current != SurfaceMaterial.Solid
+            val tileShape = RoundedCornerShape(if (useGlass) 16.dp else 14.dp)
+            val tileBg = if (useGlass) {
+                if (colors.isDark) Color.White.copy(alpha = 0.075f) else Color.White.copy(alpha = 0.68f)
+            } else {
+                colors.subtle
+            }
+            val tileRim = Brush.verticalGradient(
+                0f to Color.White.copy(alpha = if (colors.isDark) 0.18f else 0.88f),
+                1f to if (colors.isDark) Color.White.copy(alpha = 0.04f) else Color.Black.copy(alpha = 0.05f),
+            )
             tiles.chunked(4).forEach { row ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     row.forEach { tile ->
+                        val interactionSource = remember { MutableInteractionSource() }
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(colors.subtle)
-                                .clickable { onSelect(tile.kind) }
-                                .padding(vertical = 12.dp, horizontal = 4.dp),
+                                .kettuPressScale(interactionSource, pressedScale = 0.94f)
+                                .clip(tileShape)
+                                .background(tileBg)
+                                .then(
+                                    if (useGlass) {
+                                        Modifier.border(0.75.dp, tileRim, tileShape)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = LocalIndication.current,
+                                ) { onSelect(tile.kind) }
+                                .padding(vertical = 13.dp, horizontal = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {

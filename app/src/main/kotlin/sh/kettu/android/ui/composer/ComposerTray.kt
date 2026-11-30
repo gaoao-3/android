@@ -2212,20 +2212,44 @@ private fun PlusSheetActionRow(
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
+    val useGlass = LocalEffectiveSurfaceMaterial.current != SurfaceMaterial.Solid
+    val interactionSource = remember { MutableInteractionSource() }
+    val badgeShape = RoundedCornerShape(if (useGlass) 11.dp else 10.dp)
+    val badgeBg = if (useGlass) {
+        if (colors.isDark) Color.White.copy(alpha = 0.085f) else Color.White.copy(alpha = 0.72f)
+    } else {
+        colors.subtle
+    }
+    val badgeRim = Brush.verticalGradient(
+        0f to Color.White.copy(alpha = if (colors.isDark) 0.18f else 0.90f),
+        1f to if (colors.isDark) Color.White.copy(alpha = 0.04f) else Color.Black.copy(alpha = 0.05f),
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .kettuPressScale(interactionSource, pressedScale = 0.975f)
+            .clip(RoundedCornerShape(if (useGlass) 14.dp else 12.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            )
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(colors.subtle),
+                .size(if (useGlass) 36.dp else 34.dp)
+                .clip(badgeShape)
+                .background(badgeBg)
+                .then(
+                    if (useGlass) {
+                        Modifier.border(0.75.dp, badgeRim, badgeShape)
+                    } else {
+                        Modifier
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             KettuIconView(icon = icon, size = 18.dp, tint = tint)

@@ -8,6 +8,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -70,6 +71,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -85,6 +87,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -394,63 +397,74 @@ fun KettuAppRoot(
             .fillMaxSize()
             .background(colors.app),
     ) {
-        if (ui.phase == AppPhase.Welcome) {
-            WelcomeScreen(app = app, activity = activity)
-        } else {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .glassBackdropSource(overlayBackdrop, enabled = captureOverlayBackdrop),
-            ) {
-                val isTablet = maxWidth >= 720.dp
-                val isWideSplit = maxWidth >= 1040.dp
+        AnimatedContent(
+            targetState = ui.phase,
+            modifier = Modifier.fillMaxSize(),
+            transitionSpec = {
+                (fadeIn(tween(260, easing = KettuMotion.DecelerateEasing)) +
+                    scaleIn(KettuMotion.pagePushSpringFloat(), initialScale = 0.975f))
+                    .togetherWith(fadeOut(tween(180, easing = KettuMotion.StandardEasing))) using null
+            },
+            label = "app_phase_transition",
+        ) { phase ->
+            if (phase == AppPhase.Welcome) {
+                WelcomeScreen(app = app, activity = activity)
+            } else {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .glassBackdropSource(overlayBackdrop, enabled = captureOverlayBackdrop),
+                ) {
+                    val isTablet = maxWidth >= 720.dp
+                    val isWideSplit = maxWidth >= 1040.dp
 
-                if (isTablet) {
-                    TabletMainShell(
-                        app = app,
-                        activity = activity,
-                        section = ui.section,
-                        hostFilter = ui.hostFilter,
-                        hostPairs = hostPairs,
-                        profile = accountStatus.accountOrNull?.profile,
-                        totalWaiting = totalWaiting,
-                        totalBotWaiting = totalBotWaiting,
-                        overviewAttention = overviewAttention,
-                        activeRoute = activeRoute,
-                        wideSplit = isWideSplit,
-                        onSelectSection = ::selectSection,
-                        onSelectHost = { app.setHostFilter(it) },
-                        onNavigate = ::pushRoute,
-                        onBack = ::popRoute,
-                    )
-                } else {
-                    PhoneMainShell(
-                        app = app,
-                        activity = activity,
-                        section = ui.section,
-                        hostFilter = ui.hostFilter,
-                        computerMenuOpen = ui.computerMenuOpen,
-                        showTabBarLabels = ui.showTabBarLabels,
-                        hostPairs = hostPairs,
-                        profile = accountStatus.accountOrNull?.profile,
-                        totalWaiting = totalWaiting,
-                        totalBotWaiting = totalBotWaiting,
-                        overviewAttention = overviewAttention,
-                        routeStack = currentStack,
-                        backProgressProvider = { backProgress.value },
-                        backSwipeEdgeProvider = { backSwipeEdge },
-                        backTouchYDeltaProvider = { backTouchYDelta.value },
-                        predictiveExitActive = predictiveExitActive,
-                        predictiveExitProgressProvider = { predictiveExitAnim.value },
-                        predictiveExitStartProgressProvider = { predictiveExitStartProgress },
-                        predictiveExitEdgeProvider = { predictiveExitEdge },
-                        predictiveExitYDeltaProvider = { predictiveExitYDelta },
-                        rootTabBackProgressProvider = { rootTabBackProgress.value },
-                        onSelectSection = ::selectSection,
-                        onOpenComputerMenu = { app.setComputerMenuOpen(true) },
-                        onNavigate = ::pushRoute,
-                        onBack = ::popRoute,
-                    )
+                    if (isTablet) {
+                        TabletMainShell(
+                            app = app,
+                            activity = activity,
+                            section = ui.section,
+                            hostFilter = ui.hostFilter,
+                            hostPairs = hostPairs,
+                            profile = accountStatus.accountOrNull?.profile,
+                            totalWaiting = totalWaiting,
+                            totalBotWaiting = totalBotWaiting,
+                            overviewAttention = overviewAttention,
+                            activeRoute = activeRoute,
+                            wideSplit = isWideSplit,
+                            onSelectSection = ::selectSection,
+                            onSelectHost = { app.setHostFilter(it) },
+                            onNavigate = ::pushRoute,
+                            onBack = ::popRoute,
+                        )
+                    } else {
+                        PhoneMainShell(
+                            app = app,
+                            activity = activity,
+                            section = ui.section,
+                            hostFilter = ui.hostFilter,
+                            computerMenuOpen = ui.computerMenuOpen,
+                            showTabBarLabels = ui.showTabBarLabels,
+                            hostPairs = hostPairs,
+                            profile = accountStatus.accountOrNull?.profile,
+                            totalWaiting = totalWaiting,
+                            totalBotWaiting = totalBotWaiting,
+                            overviewAttention = overviewAttention,
+                            routeStack = currentStack,
+                            backProgressProvider = { backProgress.value },
+                            backSwipeEdgeProvider = { backSwipeEdge },
+                            backTouchYDeltaProvider = { backTouchYDelta.value },
+                            predictiveExitActive = predictiveExitActive,
+                            predictiveExitProgressProvider = { predictiveExitAnim.value },
+                            predictiveExitStartProgressProvider = { predictiveExitStartProgress },
+                            predictiveExitEdgeProvider = { predictiveExitEdge },
+                            predictiveExitYDeltaProvider = { predictiveExitYDelta },
+                            rootTabBackProgressProvider = { rootTabBackProgress.value },
+                            onSelectSection = ::selectSection,
+                            onOpenComputerMenu = { app.setComputerMenuOpen(true) },
+                            onNavigate = ::pushRoute,
+                            onBack = ::popRoute,
+                        )
+                    }
                 }
             }
         }
@@ -606,49 +620,84 @@ private fun PhoneMainShell(
     val previousRoute = if (routeStack.size >= 2) routeStack[routeStack.size - 2] else null
     val hasActiveRoute = activeRoute != null
 
-    // Keep Layer 0 (root tabs) composed underneath so Predictive Back reveals the true previous
-    // screen with parallax & scrim, and scroll position on Sessions/Bots/Artifacts/Usage is preserved.
+    // Continuous parallax depth for Layer 0 (0f = root in foreground, 1f = covered by pushed route).
+    // Keeps Layer 0 and scrim moving in spring lockstep with Layer 2 during push, pop, and predictive back.
+    val routeOverlayDepth = remember { Animatable(if (hasActiveRoute) 1f else 0f) }
+    LaunchedEffect(hasActiveRoute, predictiveExitActive) {
+        when {
+            !hasActiveRoute && predictiveExitActive -> {
+                // Predictive back commit drives Layer 0 via `predictiveExitProgressProvider` -> snap
+                // underlying depth to 0f so releasing `predictiveExitActive` has zero discontinuity.
+                routeOverlayDepth.snapTo(0f)
+            }
+            hasActiveRoute -> {
+                routeOverlayDepth.animateTo(1f, KettuMotion.pagePushSpringFloat())
+            }
+            else -> {
+                routeOverlayDepth.animateTo(0f, KettuMotion.pagePopSpringFloat())
+            }
+        }
+    }
+
+    val rootFullyOccluded by remember(hasActiveRoute, previousRoute) {
+        derivedStateOf {
+            hasActiveRoute && (previousRoute != null || (routeOverlayDepth.value > 0.995f && backProgressProvider() < 0.001f))
+        }
+    }
+    val showScrim by remember(hasActiveRoute, predictiveExitActive) {
+        derivedStateOf {
+            hasActiveRoute || predictiveExitActive || routeOverlayDepth.value > 0.002f
+        }
+    }
+    val edgeShadowAlpha = if (colors.isDark) 0.38f else 0.14f
+    val maxScrimAlpha = if (colors.isDark) 0.34f else 0.18f
+
+    // Keep Layer 0 (root tabs) composed underneath so Predictive Back & push/pop transitions reveal
+    // the true previous screen with continuous parallax & scrim, preserving tab scroll positions.
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app),
     ) {
-        // Layer 0: Root tab shell with parallax + subtle dim underneath pushed routes, plus gentle
-        // predictive-back preview when swiping back from secondary root tabs to Sessions.
+        // Layer 0: Root tab shell with continuous spring parallax underneath pushed routes, plus
+        // gentle predictive-back preview when swiping back from secondary root tabs to Sessions.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (hasActiveRoute) Modifier.clearAndSetSemantics {} else Modifier)
                 .graphicsLayer {
                     if (hasActiveRoute && previousRoute != null) {
-                        // Fully occluded by opaque Layer 1 (previousRoute): skip drawing root tabs.
+                        // Fully occluded by stack depth >= 2: skip drawing root tabs.
                         alpha = 0f
-                    } else if (hasActiveRoute && previousRoute == null) {
-                        val p = backProgressProvider().coerceIn(0f, 1f)
-                        val eased = KettuMotion.predictiveBackEase(p)
-                        val underScale = 0.96f + 0.04f * eased
-                        scaleX = underScale
-                        scaleY = underScale
-                        translationX = -20.dp.toPx() * (1f - eased)
-                        alpha = 0.86f + 0.14f * eased
-                    } else if (!hasActiveRoute && predictiveExitActive) {
-                        val p = predictiveExitProgressProvider().coerceIn(0f, 1f)
-                        val eased = KettuMotion.predictiveBackEase(p)
-                        val underScale = 0.96f + 0.04f * eased
-                        scaleX = underScale
-                        scaleY = underScale
-                        translationX = -20.dp.toPx() * (1f - eased)
-                        alpha = 0.86f + 0.14f * eased
-                    } else if (!hasActiveRoute) {
-                        val tabP = rootTabBackProgressProvider().coerceIn(0f, 1f)
-                        if (tabP > 0.001f) {
-                            val eased = KettuMotion.predictiveBackEase(tabP)
-                            val s = 1f - eased * 0.045f
-                            scaleX = s
-                            scaleY = s
-                            translationX = eased * 18.dp.toPx()
-                            shape = KettuMotion.PredictiveTabBackShape
-                            clip = true
+                    } else {
+                        val depth = when {
+                            hasActiveRoute -> {
+                                val p = backProgressProvider().coerceIn(0f, 1f)
+                                (routeOverlayDepth.value * (1f - KettuMotion.predictiveBackEase(p))).coerceIn(0f, 1f)
+                            }
+                            predictiveExitActive -> {
+                                val p = predictiveExitProgressProvider().coerceIn(0f, 1f)
+                                (1f - KettuMotion.predictiveBackEase(p)).coerceIn(0f, 1f)
+                            }
+                            else -> routeOverlayDepth.value.coerceIn(0f, 1f)
+                        }
+                        if (depth > 0.001f) {
+                            val underScale = 1f - 0.045f * depth
+                            scaleX = underScale
+                            scaleY = underScale
+                            translationX = -26.dp.toPx() * depth
+                            alpha = 1f - 0.08f * depth
+                        } else if (!hasActiveRoute) {
+                            val tabP = rootTabBackProgressProvider().coerceIn(0f, 1f)
+                            if (tabP > 0.001f) {
+                                val eased = KettuMotion.predictiveBackEase(tabP)
+                                val s = 1f - eased * 0.045f
+                                scaleX = s
+                                scaleY = s
+                                translationX = eased * 18.dp.toPx()
+                                shape = KettuMotion.PredictiveTabBackShape
+                                clip = true
+                            }
                         }
                     }
                 },
@@ -658,7 +707,7 @@ private fun PhoneMainShell(
                 drawRect(dockBgColor)
                 drawContent()
             }
-            val captureDockBackdrop = LocalEffectiveSurfaceMaterial.current.requiresBackdropCapture && !hasActiveRoute
+            val captureDockBackdrop = LocalEffectiveSurfaceMaterial.current.requiresBackdropCapture && !rootFullyOccluded
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -678,16 +727,18 @@ private fun PhoneMainShell(
                 Box(modifier = Modifier.weight(1f)) {
                     AnimatedContent(
                         targetState = section,
+                        modifier = Modifier.fillMaxSize(),
                         transitionSpec = {
                             val forward = targetState.ordinal >= initialState.ordinal
                             val drift = if (forward) 1 else -1
-                            (fadeIn(KettuMotion.effectStandard()) +
-                                scaleIn(KettuMotion.spatialSpringFloat(), initialScale = 0.985f) +
-                                slideInHorizontally(KettuMotion.spatialSpringIntOffset()) { drift * (it / 18) })
+                            (fadeIn(tween(190, delayMillis = 35, easing = KettuMotion.DecelerateEasing)) +
+                                scaleIn(KettuMotion.tabSpringFloat(), initialScale = 0.984f) +
+                                slideInHorizontally(KettuMotion.tabSpringIntOffset()) { drift * (it / 14) })
                                 .togetherWith(
-                                    fadeOut(KettuMotion.effectFast()) +
-                                        slideOutHorizontally(tween(180, easing = KettuMotion.StandardEasing)) { -drift * (it / 22) },
-                                )
+                                    fadeOut(tween(95, easing = KettuMotion.StandardEasing)) +
+                                        scaleOut(tween(160, easing = KettuMotion.DecelerateEasing), targetScale = 0.988f) +
+                                        slideOutHorizontally(tween(160, easing = KettuMotion.DecelerateEasing)) { -drift * (it / 18) },
+                                ) using null
                         },
                         label = "primary_tab_switch",
                     ) { targetSection ->
@@ -716,7 +767,8 @@ private fun PhoneMainShell(
             )
         }
 
-        // Layer 1: Underlying previous route when stack depth >= 2 so Predictive Back reveals it smoothly.
+        // Layer 1: Underlying previous route when stack depth >= 2, kept composed for zero-hitch
+        // Predictive Back reveal and hidden (alpha = 0f) when not actively dragging to avoid double-draw.
         if (previousRoute != null) {
             Box(
                 modifier = Modifier
@@ -725,12 +777,17 @@ private fun PhoneMainShell(
                     .background(colors.desk)
                     .graphicsLayer {
                         val p = backProgressProvider().coerceIn(0f, 1f)
-                        val eased = KettuMotion.predictiveBackEase(p)
-                        val underScale = 0.96f + 0.04f * eased
-                        scaleX = underScale
-                        scaleY = underScale
-                        translationX = -20.dp.toPx() * (1f - eased)
-                        alpha = 0.86f + 0.14f * eased
+                        if (p > 0.001f) {
+                            val eased = KettuMotion.predictiveBackEase(p)
+                            val depth = 1f - eased
+                            val underScale = 1f - 0.045f * depth
+                            scaleX = underScale
+                            scaleY = underScale
+                            translationX = -26.dp.toPx() * depth
+                            alpha = 1f - 0.08f * depth
+                        } else {
+                            alpha = 0f
+                        }
                     },
             ) {
                 RouteDispatcher(
@@ -744,8 +801,8 @@ private fun PhoneMainShell(
         }
 
         // Scrim between background layer and foreground route card during transitions & predictive back.
-        // Consumes pointer events without adding an unlabeled CLICKABLE node to the accessibility tree.
-        if (hasActiveRoute || predictiveExitActive) {
+        // Consumes pointer events while an active route is present without adding accessibility noise.
+        if (showScrim) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -763,12 +820,18 @@ private fun PhoneMainShell(
                         },
                     )
                     .drawBehind {
-                        val p = if (hasActiveRoute) {
-                            backProgressProvider().coerceIn(0f, 1f)
-                        } else {
-                            predictiveExitProgressProvider().coerceIn(0f, 1f)
+                        val depth = when {
+                            hasActiveRoute -> {
+                                val p = backProgressProvider().coerceIn(0f, 1f)
+                                (routeOverlayDepth.value * (1f - KettuMotion.predictiveBackEase(p))).coerceIn(0f, 1f)
+                            }
+                            predictiveExitActive -> {
+                                val p = predictiveExitProgressProvider().coerceIn(0f, 1f)
+                                (1f - KettuMotion.predictiveBackEase(p)).coerceIn(0f, 1f)
+                            }
+                            else -> routeOverlayDepth.value.coerceIn(0f, 1f)
                         }
-                        val scrimAlpha = (0.20f * (1f - p)).coerceIn(0f, 0.25f)
+                        val scrimAlpha = (maxScrimAlpha * depth).coerceIn(0f, maxScrimAlpha)
                         if (scrimAlpha > 0.001f) {
                             drawRect(Color.Black.copy(alpha = scrimAlpha))
                         }
@@ -776,10 +839,11 @@ private fun PhoneMainShell(
             )
         }
 
-        // Layer 2: Active pushed route with modal vs hierarchical spring transitions and
-        // seamless Draw-phase Predictive Back (zero snap-back on release).
+        // Layer 2: Active pushed route with fluid physical spring transitions (hierarchical full-sheet
+        // slide vs modal lift) and seamless Draw-phase Predictive Back (zero snap-back on release).
         AnimatedContent(
             targetState = routeStack,
+            modifier = Modifier.fillMaxSize(),
             contentKey = { stack -> stack.size to stack.lastOrNull() },
             transitionSpec = {
                 val pushing = targetState.size > initialState.size
@@ -788,57 +852,87 @@ private fun PhoneMainShell(
                 val transform = when {
                     !pushing && predictiveExitActive -> {
                         EnterTransition.None.togetherWith(
-                            fadeOut(tween(185, easing = KettuMotion.StandardEasing)),
+                            fadeOut(tween(210, easing = KettuMotion.DecelerateEasing)),
                         )
                     }
                     pushing && KettuMotion.isModalRoute(targetRoute) -> {
                         (slideInVertically(
-                            animationSpec = KettuMotion.spatialSpringIntOffset(),
-                            initialOffsetY = { fullHeight -> (fullHeight * 0.14f).toInt() },
+                            animationSpec = KettuMotion.pagePushSpringIntOffset(),
+                            initialOffsetY = { fullHeight -> (fullHeight * 0.20f).toInt() },
                         ) + scaleIn(
-                            animationSpec = KettuMotion.spatialSpringFloat(),
-                            initialScale = 0.96f,
-                        ) + fadeIn(KettuMotion.effectStandard()))
-                            .togetherWith(fadeOut(KettuMotion.effectExit()))
+                            animationSpec = KettuMotion.pagePushSpringFloat(),
+                            initialScale = 0.955f,
+                        ) + fadeIn(tween(150, easing = KettuMotion.DecelerateEasing)))
+                            .togetherWith(
+                                if (initialRoute != null) {
+                                    scaleOut(
+                                        animationSpec = KettuMotion.pagePushSpringFloat(),
+                                        targetScale = 0.965f,
+                                    ) + fadeOut(tween(200, easing = KettuMotion.StandardEasing))
+                                } else {
+                                    ExitTransition.None
+                                },
+                            )
                     }
                     pushing -> {
-                        (slideInHorizontally(
-                            animationSpec = KettuMotion.spatialSpringIntOffset(),
-                            initialOffsetX = { fullWidth -> (fullWidth * 0.26f).toInt() },
-                        ) + fadeIn(KettuMotion.effectStandard()))
+                        slideInHorizontally(
+                            animationSpec = KettuMotion.pagePushSpringIntOffset(),
+                            initialOffsetX = { fullWidth -> fullWidth },
+                        )
                             .togetherWith(
-                                slideOutHorizontally(
-                                    animationSpec = tween(210, easing = KettuMotion.StandardEasing),
-                                    targetOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt() },
-                                ) + fadeOut(KettuMotion.effectFast()),
+                                if (initialRoute != null) {
+                                    slideOutHorizontally(
+                                        animationSpec = KettuMotion.pagePushSpringIntOffset(),
+                                        targetOffsetX = { fullWidth -> -(fullWidth * 0.22f).toInt() },
+                                    ) + scaleOut(
+                                        animationSpec = KettuMotion.pagePushSpringFloat(),
+                                        targetScale = 0.965f,
+                                    ) + fadeOut(tween(260, easing = KettuMotion.StandardEasing))
+                                } else {
+                                    ExitTransition.None
+                                },
                             )
                     }
                     KettuMotion.isModalRoute(initialRoute) -> {
-                        fadeIn(KettuMotion.effectFast())
+                        (if (targetRoute != null) {
+                            scaleIn(
+                                animationSpec = KettuMotion.pagePopSpringFloat(),
+                                initialScale = 0.965f,
+                            ) + fadeIn(tween(180, easing = KettuMotion.DecelerateEasing))
+                        } else {
+                            EnterTransition.None
+                        })
                             .togetherWith(
                                 slideOutVertically(
-                                    animationSpec = tween(200, easing = KettuMotion.StandardEasing),
-                                    targetOffsetY = { fullHeight -> (fullHeight * 0.14f).toInt() },
+                                    animationSpec = KettuMotion.pagePopSpringIntOffset(),
+                                    targetOffsetY = { fullHeight -> (fullHeight * 0.18f).toInt() },
                                 ) + scaleOut(
-                                    animationSpec = tween(190, easing = KettuMotion.StandardEasing),
-                                    targetScale = 0.96f,
-                                ) + fadeOut(KettuMotion.effectExit()),
+                                    animationSpec = KettuMotion.pagePopSpringFloat(),
+                                    targetScale = 0.955f,
+                                ) + fadeOut(tween(170, easing = KettuMotion.AccelerateEasing)),
                             )
                     }
                     else -> {
-                        (slideInHorizontally(
-                            animationSpec = tween(210, easing = KettuMotion.StandardEasing),
-                            initialOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt() },
-                        ) + fadeIn(KettuMotion.effectFast()))
+                        (if (targetRoute != null) {
+                            slideInHorizontally(
+                                animationSpec = KettuMotion.pagePopSpringIntOffset(),
+                                initialOffsetX = { fullWidth -> -(fullWidth * 0.22f).toInt() },
+                            ) + scaleIn(
+                                animationSpec = KettuMotion.pagePopSpringFloat(),
+                                initialScale = 0.965f,
+                            ) + fadeIn(tween(200, easing = KettuMotion.DecelerateEasing))
+                        } else {
+                            EnterTransition.None
+                        })
                             .togetherWith(
                                 slideOutHorizontally(
-                                    animationSpec = tween(210, easing = KettuMotion.StandardEasing),
-                                    targetOffsetX = { fullWidth -> (fullWidth * 0.26f).toInt() },
-                                ) + fadeOut(KettuMotion.effectExit()),
+                                    animationSpec = KettuMotion.pagePopSpringIntOffset(),
+                                    targetOffsetX = { fullWidth -> fullWidth },
+                                ),
                             )
                     }
                 }
-                transform.apply {
+                (transform using null).apply {
                     // Keep higher stack depth above lower stack depth during both Push and Pop.
                     targetContentZIndex = targetState.size.toFloat()
                 }
@@ -846,7 +940,10 @@ private fun PhoneMainShell(
             label = "route_stack_transition",
         ) { targetStack ->
             val targetRoute = targetStack.lastOrNull()
-            if (targetRoute != null) {
+            if (targetRoute == null) {
+                // Keep empty-stack state full-sized so AnimatedContent never clips from 0x0 on push/pop.
+                Spacer(modifier = Modifier.fillMaxSize())
+            } else {
                 val isCurrentTop = targetStack == routeStack
                 Box(
                     modifier = Modifier
@@ -863,22 +960,47 @@ private fun PhoneMainShell(
                                     translationX = edgeSign * eased * 34.dp.toPx()
                                     translationY = (backTouchYDeltaProvider() * 0.06f).coerceIn(-28.dp.toPx(), 28.dp.toPx())
                                     shape = KettuMotion.PredictiveBackCardShape
+                                    shadowElevation = 22.dp.toPx() * eased
                                     clip = true
+                                } else if (predictiveExitActive) {
+                                    // Stack depth 2 -> 1 predictive-back commit: glide revealed page
+                                    // smoothly from its Layer-1 parallax pose back to full scale.
+                                    val curP = predictiveExitProgressProvider().coerceIn(0f, 1f)
+                                    val depth = (1f - KettuMotion.predictiveBackEase(curP)).coerceIn(0f, 1f)
+                                    val underScale = 1f - 0.045f * depth
+                                    scaleX = underScale
+                                    scaleY = underScale
+                                    translationX = -26.dp.toPx() * depth
+                                    alpha = 1f - 0.08f * depth
                                 }
                             } else if (predictiveExitActive) {
                                 val startP = predictiveExitStartProgressProvider().coerceIn(0f, 1f)
                                 val curP = predictiveExitProgressProvider().coerceIn(startP, 1f)
                                 val startEased = KettuMotion.predictiveBackEase(startP)
                                 val extra = ((curP - startP) / (1f - startP).coerceAtLeast(0.05f)).coerceIn(0f, 1f)
-                                val scale = (1f - startEased * 0.11f) - extra * 0.055f
+                                val scale = (1f - startEased * 0.11f) - extra * 0.085f
                                 val edgeSign = if (predictiveExitEdgeProvider() == BackEventCompat.EDGE_RIGHT) -1f else 1f
                                 scaleX = scale
                                 scaleY = scale
-                                translationX = edgeSign * (startEased * 34.dp.toPx() + extra * 42.dp.toPx())
+                                translationX = edgeSign * (startEased * 34.dp.toPx() + extra * 92.dp.toPx())
                                 translationY = (predictiveExitYDeltaProvider() * 0.06f).coerceIn(-28.dp.toPx(), 28.dp.toPx())
                                 shape = KettuMotion.PredictiveBackCardShape
+                                shadowElevation = 22.dp.toPx() * (1f - extra * 0.5f)
                                 clip = true
                             }
+                        }
+                        .drawBehind {
+                            // Soft left-edge elevation shadow separating sliding sheet from receding page.
+                            val shadowW = 20.dp.toPx()
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = edgeShadowAlpha)),
+                                    startX = -shadowW,
+                                    endX = 0f,
+                                ),
+                                topLeft = Offset(-shadowW, 0f),
+                                size = Size(shadowW, size.height),
+                            )
                         }
                         .background(colors.desk),
                 ) {

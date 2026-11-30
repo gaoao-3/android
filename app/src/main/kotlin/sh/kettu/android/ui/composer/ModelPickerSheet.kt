@@ -75,9 +75,12 @@ import sh.kettu.android.ui.common.ConcentricLimitRings
 import sh.kettu.android.ui.common.ContextPie
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
+import sh.kettu.android.ui.common.KettuMotion
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
+import sh.kettu.android.ui.glass.SurfaceMaterial
 import sh.kettu.kit.client.autoCompact
 import sh.kettu.kit.client.context
 import sh.kettu.kit.client.contextEstimates
@@ -178,15 +181,6 @@ fun ModelPickerSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = colors.raised,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 10.dp, bottom = 6.dp)
-                    .size(width = 36.dp, height = 4.dp)
-                    .clip(CircleShape)
-                    .background(colors.lineStrong),
-            )
-        },
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
     ) {
         Box(
@@ -210,8 +204,14 @@ fun ModelPickerSheet(
                 targetState = level,
                 transitionSpec = {
                     val forward = targetState != ModelPickerLevel.Main
-                    (slideInHorizontally { if (forward) it / 3 else -it / 3 } + fadeIn(tween(180)))
-                        .togetherWith(slideOutHorizontally { if (forward) -it / 3 else it / 3 } + fadeOut(tween(150)))
+                    (slideInHorizontally(KettuMotion.spatialSpringIntOffset()) { if (forward) it / 3 else -it / 3 } +
+                        fadeIn(KettuMotion.effectStandard()))
+                        .togetherWith(
+                            slideOutHorizontally(
+                                tween(190, easing = KettuMotion.DecelerateEasing),
+                            ) { if (forward) -it / 4 else it / 4 } +
+                                fadeOut(KettuMotion.effectExit()),
+                        )
                 },
                 label = "modelPickerLevel",
             ) { currentLevel ->
@@ -792,15 +792,33 @@ private fun DesktopModelRow(
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
+    val useGlass = LocalEffectiveSurfaceMaterial.current != SurfaceMaterial.Solid
     val rating = remember(choice) { ModelRating.ofRow(choice) }
     val (shortName, subtitle) = remember(choice) { splitModelChoice(choice) }
+    val rowShape = RoundedCornerShape(15.dp)
+    val selectedBg = if (useGlass) {
+        if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.72f)
+    } else {
+        colors.selected
+    }
+    val selectedRim = Brush.verticalGradient(
+        0f to Color.White.copy(alpha = if (colors.isDark) 0.18f else 0.92f),
+        1f to if (colors.isDark) Color.White.copy(alpha = 0.04f) else Color.Black.copy(alpha = 0.05f),
+    )
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (locked) 0.45f else 1f)
-            .clip(RoundedCornerShape(15.dp))
-            .background(if (chosen) colors.selected else Color.Transparent)
+            .clip(rowShape)
+            .background(if (chosen) selectedBg else Color.Transparent)
+            .then(
+                if (chosen && useGlass) {
+                    Modifier.border(0.75.dp, selectedRim, rowShape)
+                } else {
+                    Modifier
+                },
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
