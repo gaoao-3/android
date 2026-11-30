@@ -117,6 +117,8 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionModel
 import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.system.KettuHaptic
+import sh.kettu.android.system.LocalKettuHaptics
 import sh.kettu.android.system.Traces
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
@@ -227,6 +229,7 @@ fun SessionScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
+    val haptics = LocalKettuHaptics.current
     val scope = rememberCoroutineScope()
 
     val sessionModel = remember(host.id, sessionRef.sessionId) { host.sessionModel(sessionRef.sessionId) }
@@ -1412,8 +1415,11 @@ fun SessionScreen(
                         replyInstead = sessionState.replyInsteadMode,
                         onToggleReplyInstead = { sessionModel.setReplyInstead(it) },
                         onAnswer = { req, decision, payload ->
+                            val isReject = decision.contains("reject", ignoreCase = true) ||
+                                decision.contains("deny", ignoreCase = true) ||
+                                decision.contains("cancel", ignoreCase = true)
                             sessionModel.answerRequest(req, decision, payload) {
-                                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                haptics.perform(if (isReject) KettuHaptic.Reject else KettuHaptic.Confirm)
                             }
                         },
                         failure = { req ->

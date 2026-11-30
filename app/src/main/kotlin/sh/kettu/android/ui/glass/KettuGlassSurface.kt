@@ -51,6 +51,8 @@ import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.system.KettuHaptic
+import sh.kettu.android.system.LocalKettuHaptics
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.Palette
@@ -441,7 +443,7 @@ fun SurfaceMaterialPreviewStage(
 ) {
     val colors = Palette.colors
     val isDark = colors.isDark
-    val haptic = LocalHapticFeedback.current
+    val haptics = LocalKettuHaptics.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
@@ -549,6 +551,7 @@ fun SurfaceMaterialPreviewStage(
                     .pointerInput(previewIcons.size) {
                         detectHorizontalDragGestures(
                             onDragStart = { offset ->
+                                haptics.perform(KettuHaptic.Threshold)
                                 scope.launch { dragLiftAnim.animateTo(1f, spring(0.62f, 440f)) }
                                 val innerW = (size.width - with(density) { 10.dp.toPx() }).coerceAtLeast(1f)
                                 val padStart = with(density) { 5.dp.toPx() }
@@ -560,7 +563,7 @@ fun SurfaceMaterialPreviewStage(
                                 val target = tabIndexAnim.value.roundToInt().fastCoerceIn(0, previewIcons.lastIndex)
                                 if (target != selectedIndex) {
                                     selectedIndex = target
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.perform(KettuHaptic.GlassDetent)
                                 }
                                 scope.launch {
                                     launch { dragLiftAnim.animateTo(0f, spring(0.70f, 420f)) }
@@ -581,7 +584,7 @@ fun SurfaceMaterialPreviewStage(
                             val hovered = raw.roundToInt().fastCoerceIn(0, previewIcons.lastIndex)
                             if (hovered != selectedIndex) {
                                 selectedIndex = hovered
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.perform(KettuHaptic.GlassDetent)
                             }
                             scope.launch { tabIndexAnim.snapTo(raw) }
                         }
@@ -682,7 +685,7 @@ fun SurfaceMaterialPreviewStage(
                                 ) {
                                     if (selectedIndex != idx) {
                                         selectedIndex = idx
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        haptics.perform(KettuHaptic.GlassDetent)
                                     }
                                 },
                             contentAlignment = Alignment.Center,
@@ -714,7 +717,7 @@ fun SurfaceMaterialPreviewStage(
                         indication = LocalIndication.current,
                     ) {
                         selectedIndex = (selectedIndex + 1) % previewIcons.size
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.perform(KettuHaptic.Tick)
                     },
                 contentAlignment = Alignment.Center,
             ) {

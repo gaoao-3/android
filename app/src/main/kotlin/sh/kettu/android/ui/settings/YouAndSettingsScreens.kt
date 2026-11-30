@@ -100,6 +100,9 @@ import sh.kettu.android.system.BiometricHelper
 import sh.kettu.android.system.DisplayFrameRateController
 import sh.kettu.android.system.FrameRateMode
 import sh.kettu.android.system.KettuAppIcon
+import sh.kettu.android.system.KettuHaptic
+import sh.kettu.android.system.LocalKettuHaptics
+import sh.kettu.android.system.rememberKettuHaptics
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.KettuBrandIcon
 import sh.kettu.android.theme.KettuColorTheme
@@ -1179,7 +1182,51 @@ fun YouScreen(
                 }
             }
 
-            // 6. About & Support 关于与支持
+            // 6. Experimental（实验性）
+            item(key = "you_experimental") {
+                val previewHaptics = rememberKettuHaptics(enabled = true)
+                val isZh = KettuStrings.isChinese()
+                val toggleHaptics: (Boolean) -> Unit = { enabled ->
+                    app.setHapticsEnabled(enabled)
+                    if (enabled) {
+                        previewHaptics.perform(KettuHaptic.SwitchOn)
+                    }
+                }
+                SettingsGroupSection(
+                    header = if (isZh) "实验性" else "Experimental",
+                    footer = if (isZh) {
+                        "包含正在打磨中的 Android 专属交互特性；触感反馈同时遵循系统触摸反馈设置，预测性返回需系统手势导航支持。"
+                    } else {
+                        "Early Android interaction enhancements under active tuning. Haptics follow system touch feedback settings; predictive back requires Android gesture navigation."
+                    },
+                ) {
+                    SettingsItemRow(
+                        title = if (isZh) "触感振动反馈" else "Haptic feedback",
+                        icon = KettuIcon.Activity,
+                        trailing = {
+                            KettuSwitch(
+                                checked = ui.hapticsEnabled,
+                                onCheckedChange = toggleHaptics,
+                            )
+                        },
+                        onClick = { toggleHaptics(!ui.hapticsEnabled) },
+                    )
+                    SettingsRowDivider()
+                    SettingsItemRow(
+                        title = if (isZh) "预测性返回动画" else "Predictive back animations",
+                        icon = KettuIcon.Back,
+                        trailing = {
+                            KettuSwitch(
+                                checked = ui.predictiveBackEnabled,
+                                onCheckedChange = { app.setPredictiveBackEnabled(it) },
+                            )
+                        },
+                        onClick = { app.setPredictiveBackEnabled(!ui.predictiveBackEnabled) },
+                    )
+                }
+            }
+
+            // 7. About & Support 关于与支持
             item(key = "you_about_support") {
                 SettingsGroupSection(
                     header = if (KettuStrings.isChinese()) "支持与关于" else "About & Support",
@@ -3230,6 +3277,7 @@ private fun AppearanceSettingsSubScreen(
     val _lang = LocalLanguageVersion.current
     val ui by app.state.collectAsState()
     val colors = Palette.colors
+    val haptics = LocalKettuHaptics.current
 
     // 7 档文字大小滑块位置（未手调时默认显示标准档 Large = index 3）
     val effectiveStepIndex = ui.textSizeStep?.index ?: TextSizeStep.Large.index
@@ -3266,7 +3314,10 @@ private fun AppearanceSettingsSubScreen(
                                 mode = mode,
                                 colorTheme = ui.colorTheme,
                                 selected = ui.appearance == mode,
-                                onClick = { app.setAppearance(mode) },
+                                onClick = {
+                                    if (ui.appearance != mode) haptics.perform(KettuHaptic.Tick)
+                                    app.setAppearance(mode)
+                                },
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -3310,7 +3361,10 @@ private fun AppearanceSettingsSubScreen(
                                 previewDark = previewDark,
                                 selected = ui.colorTheme == KettuColorTheme.Dynamic,
                                 isZh = isZh,
-                                onClick = { app.setColorTheme(KettuColorTheme.Dynamic) },
+                                onClick = {
+                                    if (ui.colorTheme != KettuColorTheme.Dynamic) haptics.perform(KettuHaptic.Tick)
+                                    app.setColorTheme(KettuColorTheme.Dynamic)
+                                },
                             )
                         }
                         rows.forEach { pair ->
@@ -3324,7 +3378,10 @@ private fun AppearanceSettingsSubScreen(
                                         previewDark = previewDark,
                                         selected = ui.colorTheme == theme,
                                         isZh = isZh,
-                                        onClick = { app.setColorTheme(theme) },
+                                        onClick = {
+                                            if (ui.colorTheme != theme) haptics.perform(KettuHaptic.Tick)
+                                            app.setColorTheme(theme)
+                                        },
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -3448,6 +3505,7 @@ private fun AppearanceSettingsSubScreen(
                                 sliderPos = next
                                 val snapped = TextSizeStep.fromIndex(next.roundToInt().coerceIn(0, 6))
                                 if (snapped != null && snapped != ui.textSizeStep) {
+                                    haptics.perform(KettuHaptic.GlassDetent)
                                     app.setTextSizeStep(snapped)
                                 }
                             },
@@ -4073,6 +4131,7 @@ private fun AppIconSettingsSubScreen(
     val _lang = LocalLanguageVersion.current
     val ui by app.state.collectAsState()
     val colors = Palette.colors
+    val haptics = LocalKettuHaptics.current
     val icons = KettuAppIcon.entries
 
     Column(
@@ -4111,7 +4170,10 @@ private fun AppIconSettingsSubScreen(
                                         icon = icon,
                                         selected = chosen,
                                         onClick = {
-                                            if (!chosen) app.setAppIcon(icon)
+                                            if (!chosen) {
+                                                haptics.perform(KettuHaptic.Confirm)
+                                                app.setAppIcon(icon)
+                                            }
                                         },
                                         modifier = Modifier.weight(1f),
                                     )

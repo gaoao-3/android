@@ -52,6 +52,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +61,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,8 +114,11 @@ import coil.request.ImageRequest
 import coil.size.Scale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.system.KettuHaptic
+import sh.kettu.android.system.LocalKettuHaptics
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
@@ -2076,9 +2081,31 @@ fun ImageViewerDialog(
     val current = images.getOrNull(pager.currentPage)
     var currentPageZoomed by remember { mutableStateOf(false) }
     var dismissProgress by remember { mutableFloatStateOf(0f) }
+    val haptics = LocalKettuHaptics.current
+    val viewerScope = rememberCoroutineScope()
+    val containerProgress = remember { Animatable(0f) }
+    var closing by remember { mutableStateOf(false) }
+    var lastHapticPage by remember { mutableIntStateOf(pager.currentPage) }
+
+    LaunchedEffect(Unit) {
+        containerProgress.animateTo(1f, KettuMotion.spatialSpringFloat())
+    }
+
+    fun dismissWithMotion() {
+        if (closing) return
+        closing = true
+        viewerScope.launch {
+            containerProgress.animateTo(0f, KettuMotion.effectExit())
+            onDismiss()
+        }
+    }
 
     // Keep only nearby pages in memory so swiping back is instant without risking OOM.
     LaunchedEffect(pager.currentPage, images.size) {
+        if (pager.currentPage != lastHapticPage) {
+            lastHapticPage = pager.currentPage
+            haptics.perform(KettuHaptic.GlassDetent)
+        }
         currentPageZoomed = false
         dismissProgress = 0f
         val kept = viewerPagesToKeep(pager.currentPage, images.size)
@@ -2086,13 +2113,14 @@ fun ImageViewerDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::dismissWithMotion,
         properties = FULL_SCREEN_VIEWER_DIALOG_PROPERTIES,
     ) {
         // 全屏看图期间允许手机端横屏查看，退出自动恢复竖屏锁定
         AllowLandscapeEffect()
         ConfigureFullScreenDarkDialogWindow()
-        val backdropAlpha = (1f - dismissProgress * 0.65f).coerceIn(0.35f, 1f)
+        val reveal = containerProgress.value.coerceIn(0f, 1f)
+        val backdropAlpha = ((1f - dismissProgress * 0.65f).coerceIn(0.35f, 1f) * reveal).coerceIn(0f, 1f)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2101,7 +2129,14 @@ fun ImageViewerDialog(
             HorizontalPager(
                 state = pager,
                 userScrollEnabled = !currentPageZoomed,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val s = 0.88f + 0.12f * reveal
+                        scaleX = s
+                        scaleY = s
+                        alpha = reveal
+                    },
             ) { page ->
                 val pageImage = images[page]
                 val isCurrentPage = page == pager.currentPage
@@ -2117,7 +2152,7 @@ fun ImageViewerDialog(
                     onDismissDragProgress = { progress ->
                         if (isCurrentPage) dismissProgress = progress
                     },
-                    onDismiss = onDismiss,
+                    onDismiss = ::dismissWithMotion,
                 )
             }
 
@@ -2184,7 +2219,7 @@ fun ImageViewerDialog(
                         .size(40.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.35f))
-                        .clickable(onClick = onDismiss),
+                        .clickable(onClick = ::dismissWithMotion),
                     contentAlignment = Alignment.Center,
                 ) {
                     KettuIconView(
@@ -2304,6 +2339,7 @@ private fun ZoomableImage(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val haptics = LocalKettuHaptics.current
     val dismissThresholdPx = with(density) { 120.dp.toPx() }
     val touchSlopPx = with(density) { 12.dp.toPx() }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -2343,6 +2379,7 @@ private fun ZoomableImage(
             .pointerInput(viewportSize) {
                 detectTapGestures(
                     onDoubleTap = { tapOffset ->
+                        haptics.perform(KettuHaptic.Tick)
                         val toggled = toggleViewerZoom(scale, tapOffset, viewportSize)
                         scale = toggled.scale
                         offset = toggled.offset
@@ -2355,6 +2392,7 @@ private fun ZoomableImage(
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     var verticalPullActive = false
+                    var thresholdHapticFired = false
                     var totalDx = 0f
                     var totalDy = 0f
                     do {
@@ -2362,6 +2400,7 @@ private fun ZoomableImage(
                         val pressedCount = event.changes.count { it.pressed }
                         if (pressedCount > 1 || scale > VIEWER_MIN_SCALE + 0.01f) {
                             verticalPullActive = false
+                            thresholdHapticFired = false
                             if (dismissDragY != 0f) {
                                 dismissDragY = 0f
                                 onDismissDragProgress(0f)
@@ -2380,6 +2419,10 @@ private fun ZoomableImage(
                             }
                             if (verticalPullActive) {
                                 dismissDragY = (dismissDragY + pan.y).coerceAtLeast(0f)
+                                if (!thresholdHapticFired && shouldDismissViewerDrag(dismissDragY, dismissThresholdPx)) {
+                                    thresholdHapticFired = true
+                                    haptics.perform(KettuHaptic.Threshold)
+                                }
                                 onDismissDragProgress((dismissDragY / dismissThresholdPx).coerceIn(0f, 1f))
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
                             }

@@ -1,6 +1,8 @@
 package sh.kettu.android.ui.composer
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -77,6 +79,7 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuMotion
 import sh.kettu.android.ui.common.KettuSegmentedControl
+import sh.kettu.android.ui.common.KettuSharedBoundsTransform
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
@@ -183,7 +186,8 @@ fun ModelPickerSheet(
         containerColor = colors.raised,
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
     ) {
-        Box(
+        @OptIn(ExperimentalSharedTransitionApi::class)
+        SharedTransitionLayout(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(
@@ -213,8 +217,18 @@ fun ModelPickerSheet(
                                 fadeOut(KettuMotion.effectExit()),
                         )
                 },
+                modifier = Modifier.fillMaxWidth(),
                 label = "modelPickerLevel",
             ) { currentLevel ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .sharedBounds(
+                            sharedContentState = rememberSharedContentState(key = "model_picker_sheet_container"),
+                            animatedVisibilityScope = this@AnimatedContent,
+                            boundsTransform = KettuSharedBoundsTransform,
+                        ),
+                ) {
                 when (currentLevel) {
                     ModelPickerLevel.Main -> {
                         val hasAnyRating = shownModels.any { ModelRating.ofRow(it) != null }
@@ -761,6 +775,7 @@ fun ModelPickerSheet(
                             )
                         }
                     }
+                }
                 }
             }
         }

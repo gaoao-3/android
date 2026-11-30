@@ -9,6 +9,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -84,6 +86,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -124,6 +127,8 @@ import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.system.BiometricHelper
+import sh.kettu.android.system.KettuHaptic
+import sh.kettu.android.system.LocalKettuHaptics
 import sh.kettu.android.theme.KettuBrandIcon
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -141,6 +146,8 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuMotion
 import sh.kettu.android.ui.common.KettuToastBar
+import sh.kettu.android.ui.common.LocalKettuAnimatedVisibilityScope
+import sh.kettu.android.ui.common.LocalKettuSharedTransitionScope
 import sh.kettu.android.ui.common.LocalMotionBoost
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
 import sh.kettu.android.ui.common.kettuPressScale
@@ -295,8 +302,22 @@ fun KettuAppRoot(
         }
     }
 
+    LaunchedEffect(ui.predictiveBackEnabled) {
+        if (!ui.predictiveBackEnabled) {
+            predictiveExitActive = false
+            backProgress.snapTo(0f)
+            backTouchYDelta.snapTo(0f)
+            menuBackProgress.snapTo(0f)
+            rootTabBackProgress.snapTo(0f)
+        }
+    }
+
+    val routeBackEnabled = ui.phase == AppPhase.Main && !ui.computerMenuOpen && currentStack.isNotEmpty()
+    val menuBackEnabled = ui.phase == AppPhase.Main && ui.computerMenuOpen
+    val rootTabBackEnabled = ui.phase == AppPhase.Main && !ui.computerMenuOpen && currentStack.isEmpty() && ui.section != AppSection.Sessions
+
     PredictiveBackHandler(
-        enabled = ui.phase == AppPhase.Main && !ui.computerMenuOpen && currentStack.isNotEmpty(),
+        enabled = ui.predictiveBackEnabled && routeBackEnabled,
     ) { progressFlow ->
         backTouchYStart = -1f
         backTouchYDelta.snapTo(0f)
@@ -342,10 +363,14 @@ fun KettuAppRoot(
             throw e
         }
     }
+    BackHandler(enabled = !ui.predictiveBackEnabled && routeBackEnabled) {
+        motionBoost()
+        popRoute()
+    }
 
     // Predictive Back for Computer Menu Overlay (smooth finger-following shrink & spring-back on cancel).
     PredictiveBackHandler(
-        enabled = ui.phase == AppPhase.Main && ui.computerMenuOpen,
+        enabled = ui.predictiveBackEnabled && menuBackEnabled,
     ) { progressFlow ->
         try {
             progressFlow.collect { event ->
@@ -361,10 +386,14 @@ fun KettuAppRoot(
             throw e
         }
     }
+    BackHandler(enabled = !ui.predictiveBackEnabled && menuBackEnabled) {
+        motionBoost()
+        app.setComputerMenuOpen(false)
+    }
 
     // Predictive Back on secondary root tabs (Bots / Artifacts / Usage -> Sessions).
     PredictiveBackHandler(
-        enabled = ui.phase == AppPhase.Main && !ui.computerMenuOpen && currentStack.isEmpty() && ui.section != AppSection.Sessions,
+        enabled = ui.predictiveBackEnabled && rootTabBackEnabled,
     ) { progressFlow ->
         try {
             progressFlow.collect { event ->
@@ -380,6 +409,10 @@ fun KettuAppRoot(
             }
             throw e
         }
+    }
+    BackHandler(enabled = !ui.predictiveBackEnabled && rootTabBackEnabled) {
+        motionBoost()
+        app.setSection(AppSection.Sessions)
     }
 
     // 采集全部主机状态，供顶栏、底栏角标、电脑菜单与错误弹窗复用
@@ -880,12 +913,15 @@ private fun PhoneMainShell(
         }
 
         // Layer 2: Active pushed route with fluid physical spring transitions (hierarchical full-sheet
-        // slide vs modal lift) and seamless Draw-phase Predictive Back (zero snap-back on release).
-        AnimatedContent(
-            targetState = routeStack,
-            modifier = Modifier.fillMaxSize(),
-            contentKey = { stack -> stack.size to stack.lastOrNull() },
-            transitionSpec = {
+        // slide vs modal lift), root SharedTransitionLayout scope, and seamless Draw-phase Predictive Back.
+        @OptIn(ExperimentalSharedTransitionApi::class)
+        SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+            CompositionLocalProvider(LocalKettuSharedTransitionScope provides this) {
+                AnimatedContent(
+                    targetState = routeStack,
+                    modifier = Modifier.fillMaxSize(),
+                    contentKey = { stack -> stack.size to stack.lastOrNull() },
+                    transitionSpec = {
                 val pushing = targetState.size > initialState.size
                 val targetRoute = targetState.lastOrNull()
                 val initialRoute = initialState.lastOrNull()
@@ -1044,14 +1080,20 @@ private fun PhoneMainShell(
                         }
                         .background(colors.desk),
                 ) {
-                    RouteDispatcher(
-                        app = app,
-                        route = targetRoute,
-                        activity = activity,
-                        onBack = onBack,
-                        onNavigate = onNavigate,
-                    )
+                    CompositionLocalProvider(
+                        LocalKettuAnimatedVisibilityScope provides this@AnimatedContent,
+                    ) {
+                        RouteDispatcher(
+                            app = app,
+                            route = targetRoute,
+                            activity = activity,
+                            onBack = onBack,
+                            onNavigate = onNavigate,
+                        )
+                    }
                 }
+            }
+        }
             }
         }
     }
@@ -1514,7 +1556,7 @@ private fun PhoneFloatingBottomBar(
     val colors = Palette.colors
     val isDark = colors.isDark
     val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
-    val haptic = LocalHapticFeedback.current
+    val haptics = LocalKettuHaptics.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val tabs = listOf(
@@ -1524,6 +1566,8 @@ private fun PhoneFloatingBottomBar(
         Triple(AppSection.Usage, KettuStrings.t("Usage"), KettuIcon.Usage),
     )
     val selectedTabIndex = tabs.indexOfFirst { it.first == section }.coerceAtLeast(0)
+    val latestSelectedTabIndex by rememberUpdatedState(selectedTabIndex)
+    val latestOnSelectSection by rememberUpdatedState(onSelectSection)
     val tabIndexAnim = remember { Animatable(selectedTabIndex.toFloat()) }
     val dragLiftAnim = remember { Animatable(0f) }
     var isDraggingTabs by remember { mutableStateOf(false) }
@@ -1576,9 +1620,12 @@ private fun PhoneFloatingBottomBar(
                 )
                 .pointerInput(tabs.size) {
                     val padPx = with(density) { 6.dp.toPx() }
+                    var lastHoveredIndex = -1
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
                             isDraggingTabs = true
+                            lastHoveredIndex = latestSelectedTabIndex
+                            haptics.perform(KettuHaptic.Threshold)
                             scope.launch { dragLiftAnim.animateTo(1f, spring(0.60f, 440f)) }
                             val innerW = (size.width - padPx * 2f).coerceAtLeast(1f)
                             val raw = ((offset.x - padPx) / (innerW / tabs.size) - 0.5f)
@@ -1588,9 +1635,10 @@ private fun PhoneFloatingBottomBar(
                         onDragEnd = {
                             val target = tabIndexAnim.value.roundToInt().fastCoerceIn(0, tabs.lastIndex)
                             isDraggingTabs = false
-                            if (tabs[target].first != section) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelectSection(tabs[target].first)
+                            if (target != lastHoveredIndex) {
+                                lastHoveredIndex = target
+                                haptics.perform(KettuHaptic.GlassDetent)
+                                latestOnSelectSection(tabs[target].first)
                             }
                             scope.launch {
                                 launch { dragLiftAnim.animateTo(0f, spring(0.68f, 420f)) }
@@ -1599,9 +1647,10 @@ private fun PhoneFloatingBottomBar(
                         },
                         onDragCancel = {
                             isDraggingTabs = false
+                            val settleTarget = latestSelectedTabIndex.toFloat()
                             scope.launch {
                                 launch { dragLiftAnim.animateTo(0f, spring(0.68f, 420f)) }
-                                launch { tabIndexAnim.animateTo(selectedTabIndex.toFloat(), spring(0.80f, 500f)) }
+                                launch { tabIndexAnim.animateTo(settleTarget, spring(0.80f, 500f)) }
                             }
                         },
                     ) { change, _ ->
@@ -1609,9 +1658,10 @@ private fun PhoneFloatingBottomBar(
                         val raw = ((change.position.x - padPx) / (innerW / tabs.size) - 0.5f)
                             .fastCoerceIn(0f, (tabs.size - 1).toFloat())
                         val hovered = raw.roundToInt().fastCoerceIn(0, tabs.lastIndex)
-                        if (tabs[hovered].first != section) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectSection(tabs[hovered].first)
+                        if (hovered != lastHoveredIndex) {
+                            lastHoveredIndex = hovered
+                            haptics.perform(KettuHaptic.GlassDetent)
+                            latestOnSelectSection(tabs[hovered].first)
                         }
                         scope.launch { tabIndexAnim.snapTo(raw) }
                     }
@@ -1750,7 +1800,7 @@ private fun PhoneFloatingBottomBar(
                                 indication = LocalIndication.current,
                             ) {
                                 if (!selected) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.perform(KettuHaptic.GlassDetent)
                                 }
                                 onSelectSection(tabSection)
                             },

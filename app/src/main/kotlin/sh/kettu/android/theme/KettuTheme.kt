@@ -11,9 +11,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -23,6 +26,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import sh.kettu.android.R
 import sh.kettu.android.system.KettuAppIcon
+import sh.kettu.android.system.LocalKettuHaptics
+import sh.kettu.android.system.rememberKettuHaptics
 
 /** 应用内外观模式（跟随系统、浅色、深色）。 */
 enum class AppearanceMode(val key: String) {
@@ -96,6 +101,7 @@ fun KettuTheme(
     textSizeStep: TextSizeStep? = null,
     languageVersion: Int = 0,
     appIcon: KettuAppIcon = KettuAppIcon.Default,
+    hapticsEnabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val isDark = when (appearance) {
@@ -123,18 +129,28 @@ fun KettuTheme(
         currentDensity
     }
 
+    val haptics = rememberKettuHaptics(enabled = hapticsEnabled)
+    val platformHapticFeedback = LocalHapticFeedback.current
+    val effectiveHapticFeedback = if (hapticsEnabled) platformHapticFeedback else NoOpComposeHapticFeedback
+
     CompositionLocalProvider(
         LocalKettuColors provides colors,
         LocalKettuColorTheme provides colorTheme,
         LocalDensity provides effectiveDensity,
         LocalLanguageVersion provides languageVersion,
         LocalKettuAppIcon provides appIcon,
+        LocalKettuHaptics provides haptics,
+        LocalHapticFeedback provides effectiveHapticFeedback,
     ) {
         MaterialTheme(
             colorScheme = m3Scheme,
             content = content,
         )
     }
+}
+
+private object NoOpComposeHapticFeedback : HapticFeedback {
+    override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Unit
 }
 
 /**

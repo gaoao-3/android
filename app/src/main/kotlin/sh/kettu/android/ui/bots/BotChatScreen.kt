@@ -74,6 +74,8 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionAnswers
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.waitingRequests
+import sh.kettu.android.system.KettuHaptic
+import sh.kettu.android.system.LocalKettuHaptics
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
@@ -166,6 +168,7 @@ fun BotChatScreen(
     val colors = Palette.colors
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val haptics = LocalKettuHaptics.current
     val scope = rememberCoroutineScope()
 
     val appState by app.state.collectAsState()
@@ -730,7 +733,7 @@ fun BotChatScreen(
                         val sid = currentItem.workSessionId
                         if (target != null && sid != null && req != null) {
                             target.answers.answer(sid, req, "allow_once") {
-                                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                haptics.perform(KettuHaptic.Confirm)
                             }
                         } else {
                             openWorkSession(currentItem.targetHost?.id, sid)
@@ -741,7 +744,7 @@ fun BotChatScreen(
                         val sid = currentItem.workSessionId
                         if (target != null && sid != null && req != null) {
                             target.answers.answer(sid, req, "reject_once") {
-                                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                haptics.perform(KettuHaptic.Reject)
                             }
                         } else {
                             openWorkSession(currentItem.targetHost?.id, sid)
@@ -770,8 +773,11 @@ fun BotChatScreen(
                     replyInstead = sessionState.replyInsteadMode,
                     onToggleReplyInstead = { sessionModel.setReplyInstead(it) },
                     onAnswer = { req, decision, payload ->
+                        val isReject = decision.contains("reject", ignoreCase = true) ||
+                            decision.contains("deny", ignoreCase = true) ||
+                            decision.contains("cancel", ignoreCase = true)
                         sessionModel.answerRequest(req, decision, payload) {
-                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                            haptics.perform(if (isReject) KettuHaptic.Reject else KettuHaptic.Confirm)
                         }
                     },
                     failure = { req -> sessionState.answers.failure(req) },

@@ -105,6 +105,7 @@ class ShareActivity : AppCompatActivity() {
                 textSizeStep = ui.textSizeStep,
                 languageVersion = ui.languageVersion,
                 appIcon = ui.appIcon,
+                hapticsEnabled = ui.hapticsEnabled,
             ) {
                 SystemBarsFollowTheme(this@ShareActivity)
                 AppLockGate(lock = app.lock, activity = this@ShareActivity) {

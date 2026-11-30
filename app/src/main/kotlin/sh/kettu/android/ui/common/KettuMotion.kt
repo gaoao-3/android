@@ -1,7 +1,11 @@
 package sh.kettu.android.ui.common
 
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -20,8 +24,10 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
@@ -41,6 +47,63 @@ import sh.kettu.android.app.AppRoute
  * gestures can hint [sh.kettu.android.system.DisplayFrameRateController] in Auto frame-rate mode.
  */
 val LocalMotionBoost = staticCompositionLocalOf<() -> Unit> { {} }
+
+/** Root [SharedTransitionScope] provided by [sh.kettu.android.ui.main.KettuAppRoot] for shared container transforms. */
+@OptIn(ExperimentalSharedTransitionApi::class)
+val LocalKettuSharedTransitionScope = staticCompositionLocalOf<SharedTransitionScope?> { null }
+
+/** Active [AnimatedVisibilityScope] for the current route/sheet container transition. */
+val LocalKettuAnimatedVisibilityScope = staticCompositionLocalOf<AnimatedVisibilityScope?> { null }
+
+/** Shared bounds spring matching Kettu's critically-damped fluid page physics. */
+@OptIn(ExperimentalSharedTransitionApi::class)
+val KettuSharedBoundsTransform = BoundsTransform { _, _ ->
+    spring<Rect>(dampingRatio = 0.92f, stiffness = 420f)
+}
+
+/**
+ * Opts this composable into a Compose [SharedTransitionScope.sharedBounds] container transform
+ * when rendered inside a [SharedTransitionLayout] + [AnimatedVisibilityScope]; safely no-ops otherwise.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun Modifier.kettuSharedBounds(
+    key: Any,
+    enabled: Boolean = true,
+): Modifier {
+    if (!enabled) return this
+    val sharedScope = LocalKettuSharedTransitionScope.current ?: return this
+    val visibilityScope = LocalKettuAnimatedVisibilityScope.current ?: return this
+    return with(sharedScope) {
+        this@kettuSharedBounds.sharedBounds(
+            sharedContentState = rememberSharedContentState(key = key),
+            animatedVisibilityScope = visibilityScope,
+            boundsTransform = KettuSharedBoundsTransform,
+        )
+    }
+}
+
+/**
+ * Opts this composable into a Compose [SharedTransitionScope.sharedElement] transition when rendered
+ * inside a [SharedTransitionLayout] + [AnimatedVisibilityScope]; safely no-ops otherwise.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun Modifier.kettuSharedElement(
+    key: Any,
+    enabled: Boolean = true,
+): Modifier {
+    if (!enabled) return this
+    val sharedScope = LocalKettuSharedTransitionScope.current ?: return this
+    val visibilityScope = LocalKettuAnimatedVisibilityScope.current ?: return this
+    return with(sharedScope) {
+        this@kettuSharedElement.sharedElement(
+            sharedContentState = rememberSharedContentState(key = key),
+            animatedVisibilityScope = visibilityScope,
+            boundsTransform = KettuSharedBoundsTransform,
+        )
+    }
+}
 
 /**
  * Centralized physics & easing tokens for Kettu Android.

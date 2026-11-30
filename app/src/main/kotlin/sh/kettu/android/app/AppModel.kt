@@ -109,6 +109,8 @@ data class AppUiState(
     val colorTheme: KettuColorTheme = KettuColorTheme.Default,
     val textSizeStep: TextSizeStep? = null,
     val showTabBarLabels: Boolean = true,
+    val hapticsEnabled: Boolean = true,
+    val predictiveBackEnabled: Boolean = true,
     val frameRateMode: FrameRateMode = FrameRateMode.Auto,
     val surfaceMaterial: SurfaceMaterial = SurfaceMaterial.defaultFor(),
     val language: String = "system",
@@ -252,6 +254,8 @@ class AppModel(val context: Context) {
             colorTheme = KettuColorTheme.fromKey(prefs.getString("colorTheme", KettuColorTheme.Default.key)),
             textSizeStep = if (prefs.contains("textSizeStep")) TextSizeStep.fromIndex(prefs.getInt("textSizeStep", 3)) else null,
             showTabBarLabels = prefs.getBoolean("showTabBarLabels", true),
+            hapticsEnabled = prefs.getBoolean("hapticsEnabled", true),
+            predictiveBackEnabled = prefs.getBoolean("predictiveBackEnabled", true),
             frameRateMode = FrameRateMode.fromKey(prefs.getString("frameRateMode", FrameRateMode.Auto.key)),
             surfaceMaterial = SurfaceMaterial.fromKey(prefs.getString("surfaceMaterial", null)),
             language = prefs.getString("language", "system") ?: "system",
@@ -723,6 +727,18 @@ class AppModel(val context: Context) {
     fun setShowTabBarLabels(show: Boolean) {
         prefs.edit().putBoolean("showTabBarLabels", show).apply()
         _state.update { it.copy(showTabBarLabels = show) }
+    }
+
+    /** Toggles in-app linear-motor tactile feedback across controls and gestures. */
+    fun setHapticsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("hapticsEnabled", enabled).apply()
+        _state.update { it.copy(hapticsEnabled = enabled) }
+    }
+
+    /** Toggles finger-following Predictive Back edge-swipe animations across routes and overlays. */
+    fun setPredictiveBackEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("predictiveBackEnabled", enabled).apply()
+        _state.update { it.copy(predictiveBackEnabled = enabled) }
     }
 
     /** 切换应用刷新率策略：自动（交互时自适应高刷、静置回落）或跟随系统。 */

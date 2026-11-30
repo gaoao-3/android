@@ -86,6 +86,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.system.KettuHaptic
+import sh.kettu.android.system.LocalKettuHaptics
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
@@ -112,7 +114,7 @@ fun KettuSwitch(
     enabled: Boolean = true,
 ) {
     val colors = Palette.colors
-    val haptic = LocalHapticFeedback.current
+    val haptics = LocalKettuHaptics.current
     val density = LocalDensity.current
     val trackW = 42.dp
     val trackH = 26.dp
@@ -154,8 +156,9 @@ fun KettuSwitch(
                     Modifier
                         .pointerInput(checked) {
                             detectTapGestures {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onCheckedChange(!checked)
+                                val next = !checked
+                                haptics.perform(if (next) KettuHaptic.SwitchOn else KettuHaptic.SwitchOff)
+                                onCheckedChange(next)
                             }
                         }
                         .pointerInput(checked) {
@@ -171,7 +174,7 @@ fun KettuSwitch(
                                     val next = dragOffsetPx >= maxOffsetPx / 2f
                                     dragging = false
                                     if (next != checked) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        haptics.perform(if (next) KettuHaptic.SwitchOn else KettuHaptic.SwitchOff)
                                         onCheckedChange(next)
                                     }
                                 },
@@ -805,7 +808,7 @@ fun <T> KettuSegmentedControl(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val haptic = LocalHapticFeedback.current
+    val haptics = LocalKettuHaptics.current
     val useGlass = LocalEffectiveSurfaceMaterial.current != SurfaceMaterial.Solid
     val selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
     val animatedIndex = animateFloatAsState(
@@ -910,7 +913,7 @@ fun <T> KettuSegmentedControl(
                     .clip(itemShape)
                     .clickable {
                         if (!isSelected) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            haptics.perform(KettuHaptic.Tick)
                         }
                         onSelect(value)
                     }
