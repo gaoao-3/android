@@ -127,6 +127,13 @@ import sh.kettu.android.ui.common.KettuToastBar
 import sh.kettu.android.ui.common.LocalMotionBoost
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
 import sh.kettu.android.ui.common.kettuPressScale
+import sh.kettu.android.ui.glass.GlassBackdrop
+import sh.kettu.android.ui.glass.GlassSurfaceRole
+import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
+import sh.kettu.android.ui.glass.SurfaceMaterial
+import sh.kettu.android.ui.glass.glassBackdropSource
+import sh.kettu.android.ui.glass.kettuGlassSurface
+import sh.kettu.android.ui.glass.rememberGlassBackdrop
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -359,6 +366,15 @@ fun KettuAppRoot(
         hostPairs.firstOrNull { !it.second.actionError.isNullOrBlank() }
     }
 
+    val effectiveSurfaceMaterial = LocalEffectiveSurfaceMaterial.current
+    val appBgColor = colors.app
+    val overlayBackdrop = rememberGlassBackdrop {
+        drawRect(appBgColor)
+        drawContent()
+    }
+    val captureOverlayBackdrop = effectiveSurfaceMaterial.requiresBackdropCapture &&
+        (ui.computerMenuOpen || ui.toast != null)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -367,7 +383,11 @@ fun KettuAppRoot(
         if (ui.phase == AppPhase.Welcome) {
             WelcomeScreen(app = app, activity = activity)
         } else {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .glassBackdropSource(overlayBackdrop, enabled = captureOverlayBackdrop),
+            ) {
                 val isTablet = maxWidth >= 720.dp
                 val isWideSplit = maxWidth >= 1040.dp
 
@@ -432,6 +452,7 @@ fun KettuAppRoot(
                 selectedHostId = ui.hostFilter,
                 regionSnapshot = regionSnapshot,
                 relayMain = app.regions.main,
+                backdrop = overlayBackdrop,
                 backProgressProvider = { menuBackProgress.value },
                 onSelectHost = { app.setHostFilter(it) },
                 onManageComputers = {
@@ -468,6 +489,7 @@ fun KettuAppRoot(
                     KettuToastBar(
                         toast = toast,
                         onDismiss = { app.dismissToast() },
+                        backdrop = overlayBackdrop,
                         modifier = Modifier.widthIn(max = 520.dp),
                     )
                 }
@@ -617,7 +639,17 @@ private fun PhoneMainShell(
                     }
                 },
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            val dockBgColor = colors.app
+            val dockBackdrop = rememberGlassBackdrop {
+                drawRect(dockBgColor)
+                drawContent()
+            }
+            val captureDockBackdrop = LocalEffectiveSurfaceMaterial.current.requiresBackdropCapture && !hasActiveRoute
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .glassBackdropSource(dockBackdrop, enabled = captureDockBackdrop),
+            ) {
                 PhoneUnifiedTopBar(
                     hostFilter = hostFilter,
                     computerMenuOpen = computerMenuOpen,
@@ -654,12 +686,13 @@ private fun PhoneMainShell(
                 }
             }
 
-            // Bottom floating frosted dock pill + circular `+` new session button.
+            // Bottom floating frosted/liquid glass dock pill + circular `+` new session button.
             PhoneFloatingBottomBar(
                 section = section,
                 waitingBadge = totalWaiting,
                 botWaitingBadge = totalBotWaiting,
                 showLabels = showTabBarLabels,
+                backdrop = dockBackdrop,
                 onSelectSection = onSelectSection,
                 onNewSession = { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = hostFilter))) },
                 modifier = Modifier
@@ -884,10 +917,8 @@ private fun PhoneUnifiedTopBar(
             modifier = Modifier
                 .kettuPressScale(scopePillInteraction, pressedScale = 0.96f)
                 .height(38.dp)
-                .shadow(elevation = 3.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.08f))
+                .kettuGlassSurface(shape = CircleShape, role = GlassSurfaceRole.TopBarPill)
                 .clip(CircleShape)
-                .background(colors.card.copy(alpha = 0.94f))
-                .border(0.5.dp, colors.line, CircleShape)
                 .clickable(
                     interactionSource = scopePillInteraction,
                     indication = LocalIndication.current,
@@ -966,10 +997,7 @@ private fun PhoneUnifiedTopBar(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .shadow(elevation = 3.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.08f))
-                        .clip(CircleShape)
-                        .background(colors.card.copy(alpha = 0.94f))
-                        .border(0.5.dp, colors.line, CircleShape),
+                        .kettuGlassSurface(shape = CircleShape, role = GlassSurfaceRole.TopBarPill),
                     contentAlignment = Alignment.Center,
                 ) {
                     KettuIconView(icon = KettuIcon.Overview, size = 17.dp, tint = colors.ink)
@@ -1006,10 +1034,7 @@ private fun PhoneUnifiedTopBar(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .shadow(elevation = 3.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.08f))
-                        .clip(CircleShape)
-                        .background(colors.card.copy(alpha = 0.94f))
-                        .border(0.5.dp, colors.line, CircleShape),
+                        .kettuGlassSurface(shape = CircleShape, role = GlassSurfaceRole.TopBarPill),
                     contentAlignment = Alignment.Center,
                 ) {
                     KettuIconView(icon = KettuIcon.Search, size = 17.dp, tint = colors.ink)
@@ -1073,18 +1098,20 @@ private fun UserAvatarButton(
     }
 }
 
-/** 底部悬浮毛玻璃 4-Tab 胶囊栏（默认纯图标，支持设置项开启文字）+ 右侧同材质圆形 `+` 新建按钮（1:1 复刻 iOS 浮动底栏）。 */
+/** 底部悬浮液态玻璃/毛玻璃 4-Tab 胶囊栏（默认显示文字，支持设置项切换）+ 右侧同材质圆形 `+` 新建按钮。 */
 @Composable
 private fun PhoneFloatingBottomBar(
     section: AppSection,
     waitingBadge: Int,
     botWaitingBadge: Int,
     showLabels: Boolean,
+    backdrop: GlassBackdrop?,
     onSelectSection: (AppSection) -> Unit,
     onNewSession: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
     val haptic = LocalHapticFeedback.current
     val tabs = listOf(
         Triple(AppSection.Sessions, KettuStrings.t("Sessions"), KettuIcon.Sessions),
@@ -1098,7 +1125,11 @@ private fun PhoneFloatingBottomBar(
         animationSpec = spring(dampingRatio = 0.84f, stiffness = 540f),
         label = "bottom_bar_pill",
     )
-    val pillColor = colors.subtle
+    val pillColor = when (effectiveMaterial) {
+        SurfaceMaterial.LiquidGlass, SurfaceMaterial.BackdropBlur ->
+            if (colors.isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)
+        else -> colors.subtle
+    }
     val dockHeight = if (showLabels) 58.dp else 54.dp
 
     Row(
@@ -1106,15 +1137,16 @@ private fun PhoneFloatingBottomBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 左侧 4-Tab 浅色半透毛玻璃感胶囊（Draw 阶段弹簧滑动高亮指示器）
-        Surface(
+        // 左侧 4-Tab 悬浮胶囊（Draw 阶段弹簧滑动高亮指示器 + 实时背景折射/模糊）
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .height(dockHeight)
-                .shadow(elevation = 10.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.12f))
-                .border(0.5.dp, colors.line, CircleShape),
-            shape = CircleShape,
-            color = colors.card.copy(alpha = 0.94f),
+                .kettuGlassSurface(
+                    shape = CircleShape,
+                    role = GlassSurfaceRole.FloatingBar,
+                    backdrop = backdrop,
+                ),
         ) {
             Row(
                 modifier = Modifier
@@ -1220,10 +1252,10 @@ private fun PhoneFloatingBottomBar(
             }
         }
 
-        // 右侧独立圆形新建会话 `+` 按钮：与左侧 Tab 胶囊保持完全一致的浅/深色半透玻璃材质
+        // 右侧独立圆形新建会话 `+` 按钮：与左侧 Tab 胶囊保持完全一致的液态玻璃/毛玻璃材质
         val newSessionLabel = KettuStrings.t("New session")
         val newSessionInteraction = remember { MutableInteractionSource() }
-        Surface(
+        Box(
             modifier = Modifier
                 .size(dockHeight)
                 .kettuPressScale(newSessionInteraction, pressedScale = 0.91f)
@@ -1231,20 +1263,20 @@ private fun PhoneFloatingBottomBar(
                     contentDescription = newSessionLabel
                     role = Role.Button
                 }
-                .shadow(elevation = 10.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.12f))
-                .border(0.5.dp, colors.line, CircleShape)
+                .kettuGlassSurface(
+                    shape = CircleShape,
+                    role = GlassSurfaceRole.FloatingBar,
+                    backdrop = backdrop,
+                )
                 .clip(CircleShape)
                 .clickable(
                     interactionSource = newSessionInteraction,
                     indication = LocalIndication.current,
                     onClick = onNewSession,
                 ),
-            shape = CircleShape,
-            color = colors.card.copy(alpha = 0.94f),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                KettuIconView(icon = KettuIcon.Plus, size = 23.dp, tint = colors.ink)
-            }
+            KettuIconView(icon = KettuIcon.Plus, size = 23.dp, tint = colors.ink)
         }
     }
 }
@@ -1542,6 +1574,7 @@ private fun AnimatedVisibilityScope.ComputerMenuOverlay(
     selectedHostId: String?,
     regionSnapshot: RelayRegionService.Snapshot,
     relayMain: String,
+    backdrop: GlassBackdrop?,
     backProgressProvider: () -> Float,
     onSelectHost: (String?) -> Unit,
     onManageComputers: () -> Unit,
@@ -1569,7 +1602,7 @@ private fun AnimatedVisibilityScope.ComputerMenuOverlay(
             .clickable(interactionSource = interaction, indication = null, onClick = onDismiss),
         contentAlignment = Alignment.TopStart,
     ) {
-        Surface(
+        Box(
             modifier = Modifier
                 .animateEnterExit(
                     enter = scaleIn(
@@ -1596,15 +1629,17 @@ private fun AnimatedVisibilityScope.ComputerMenuOverlay(
                     translationY = -p * 18.dp.toPx()
                     alpha = 1f - p * 0.55f
                 }
-                .shadow(elevation = 20.dp, shape = cardShape, ambientColor = Color.Black.copy(alpha = 0.2f))
-                .border(0.5.dp, colors.line, cardShape)
+                .kettuGlassSurface(
+                    shape = cardShape,
+                    role = GlassSurfaceRole.OverlayCard,
+                    backdrop = backdrop,
+                    solidColor = colors.raised,
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {},
                 ),
-            shape = cardShape,
-            color = colors.raised,
         ) {
             Column(
                 modifier = Modifier.padding(6.dp),

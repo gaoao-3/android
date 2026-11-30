@@ -89,6 +89,9 @@ import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.glass.GlassBackdrop
+import sh.kettu.android.ui.glass.GlassSurfaceRole
+import sh.kettu.android.ui.glass.kettuGlassSurface
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -959,14 +962,23 @@ data class KettuToast(
 fun KettuToastBar(
     toast: KettuToast,
     onDismiss: () -> Unit,
+    backdrop: GlassBackdrop? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
     var upwardDrag by remember(toast.id) { mutableFloatStateOf(0f) }
     val shape = RoundedCornerShape(16.dp)
-    Surface(
+    Box(
         modifier = modifier
             .padding(horizontal = 16.dp)
+            .kettuGlassSurface(
+                shape = shape,
+                role = GlassSurfaceRole.FloatingPill,
+                backdrop = backdrop,
+                solidColor = colors.toast,
+                accentTint = colors.toast,
+            )
+            .clip(shape)
             .draggable(
                 orientation = Orientation.Vertical,
                 state = rememberDraggableState { delta ->
@@ -980,10 +992,6 @@ fun KettuToastBar(
                 },
             )
             .clickable(onClick = onDismiss),
-        shape = shape,
-        color = colors.toast,
-        shadowElevation = 8.dp,
-        border = BorderStroke(0.5.dp, colors.toastInk.copy(alpha = 0.14f)),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),

@@ -128,6 +128,11 @@ import sh.kettu.android.ui.bots.BotHandoffRow
 import sh.kettu.android.ui.bots.BotWorkAttributionChip
 import sh.kettu.android.ui.bots.resolveBotSessionSourceLabel
 import sh.kettu.android.ui.common.AlertDialog
+import sh.kettu.android.ui.glass.GlassSurfaceRole
+import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
+import sh.kettu.android.ui.glass.glassBackdropSource
+import sh.kettu.android.ui.glass.kettuGlassSurface
+import sh.kettu.android.ui.glass.rememberGlassBackdrop
 import sh.kettu.android.ui.common.AttentionCountBadge
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.ConnectionStatusDot
@@ -837,6 +842,13 @@ fun SessionScreen(
 
         // 3. 中部对话流 + 右侧消息大纲快速滚动条 + 跳到底部浮钮
         val openFailure = sessionState.error?.takeIf { sessionState.thread == null }
+        val threadBgColor = colors.app
+        val threadBackdrop = rememberGlassBackdrop {
+            drawRect(threadBgColor)
+            drawContent()
+        }
+        val showJumpToBottom = !isNearBottom && timelineItems.isNotEmpty()
+        val captureThreadBackdrop = LocalEffectiveSurfaceMaterial.current.requiresBackdropCapture && showJumpToBottom
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -864,7 +876,11 @@ fun SessionScreen(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize().nestedScroll(readerScroll).testTag("thread"),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .glassBackdropSource(threadBackdrop, enabled = captureThreadBackdrop)
+                        .nestedScroll(readerScroll)
+                        .testTag("thread"),
                     contentPadding = PaddingValues(top = 8.dp, bottom = 18.dp),
                 ) {
                     // 顶部加载更早历史按钮
@@ -1232,9 +1248,9 @@ fun SessionScreen(
                 )
             }
 
-            // 远离底部时右下角浮显跳转到底部胶囊（弹簧缩放 + 上滑入场）
+            // 远离底部时右下角浮显跳转到底部胶囊（弹簧缩放 + 实时背景折射/模糊）
             androidx.compose.animation.AnimatedVisibility(
-                visible = !isNearBottom && timelineItems.isNotEmpty(),
+                visible = showJumpToBottom,
                 enter = KettuMotion.floatingPillEnter(),
                 exit = KettuMotion.floatingPillExit(),
                 modifier = Modifier
@@ -1242,14 +1258,18 @@ fun SessionScreen(
                     .padding(end = 16.dp, bottom = 12.dp),
             ) {
                 val jumpInteraction = remember { MutableInteractionSource() }
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (pendingRequests.isNotEmpty()) colors.attDot else colors.raised,
-                    border = if (pendingRequests.isNotEmpty()) null else BorderStroke(0.5.dp, colors.lineStrong),
-                    shadowElevation = 4.dp,
+                val jumpShape = CircleShape
+                Box(
                     modifier = Modifier
                         .kettuPressScale(jumpInteraction, pressedScale = 0.93f)
-                        .clip(RoundedCornerShape(999.dp))
+                        .kettuGlassSurface(
+                            shape = jumpShape,
+                            role = GlassSurfaceRole.FloatingPill,
+                            backdrop = threadBackdrop,
+                            solidColor = colors.raised,
+                            accentTint = if (pendingRequests.isNotEmpty()) colors.attDot else null,
+                        )
+                        .clip(jumpShape)
                         .clickable(
                             interactionSource = jumpInteraction,
                             indication = LocalIndication.current,

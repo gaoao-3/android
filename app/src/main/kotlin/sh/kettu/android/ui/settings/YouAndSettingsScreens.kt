@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -121,6 +122,11 @@ import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
+import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
+import sh.kettu.android.ui.glass.SurfaceMaterial
+import sh.kettu.android.ui.glass.SurfaceMaterialPreviewStage
+import sh.kettu.android.ui.glass.localizedDescription
+import sh.kettu.android.ui.glass.localizedLabel
 import sh.kettu.kit.account.AccountClient
 import sh.kettu.kit.account.AccountStatus
 import sh.kettu.kit.account.SignInFailure
@@ -3258,6 +3264,59 @@ private fun AppearanceSettingsSubScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // 1.5. 悬浮表面材质（液态玻璃 / 背景模糊 / 半透明 / 经典，带实时渲染预览）
+            item(key = "surface_material") {
+                val context = LocalContext.current
+                val isZh = KettuStrings.isChinese()
+                val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
+                val powerSaveActive = remember(context, effectiveMaterial) {
+                    context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
+                }
+                val badgeText = when {
+                    powerSaveActive && (ui.surfaceMaterial == SurfaceMaterial.LiquidGlass || ui.surfaceMaterial == SurfaceMaterial.BackdropBlur) ->
+                        if (isZh) "省电降级" else "Battery Saver"
+                    !ui.surfaceMaterial.isNativelySupported(Build.VERSION.SDK_INT) ->
+                        if (isZh) "自动回退 · ${effectiveMaterial.localizedLabel(true)}" else "Fallback · ${effectiveMaterial.localizedLabel(false)}"
+                    ui.surfaceMaterial == SurfaceMaterial.LiquidGlass -> "Android 13+"
+                    ui.surfaceMaterial == SurfaceMaterial.BackdropBlur -> "Android 12+"
+                    else -> null
+                }
+                SettingsGroupSection(
+                    header = if (isZh) "材质风格" else "Surface material",
+                    headerTrailing = badgeText?.let { text ->
+                        {
+                            Text(
+                                text = text,
+                                style = KettuType.facts,
+                                color = colors.ink3,
+                            )
+                        }
+                    },
+                    footer = ui.surfaceMaterial.localizedDescription(
+                        sdkInt = Build.VERSION.SDK_INT,
+                        isPowerSaveMode = powerSaveActive,
+                        isZh = isZh,
+                    ),
+                    contentPadding = PaddingValues(12.dp),
+                ) {
+                    SurfaceMaterialPreviewStage(
+                        effectiveMaterial = effectiveMaterial,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    KettuSegmentedControl(
+                        options = listOf(
+                            SurfaceMaterial.LiquidGlass to if (isZh) "液态玻璃" else "Liquid",
+                            SurfaceMaterial.BackdropBlur to if (isZh) "背景模糊" else "Blur",
+                            SurfaceMaterial.Translucent to if (isZh) "半透明" else "Frosted",
+                            SurfaceMaterial.Solid to if (isZh) "经典" else "Classic",
+                        ),
+                        selected = ui.surfaceMaterial,
+                        onSelect = { app.setSurfaceMaterial(it) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
 

@@ -47,6 +47,7 @@ import sh.kettu.kit.push.NotificationChoices
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.TextSizeStep
 import sh.kettu.android.ui.common.KettuToast
+import sh.kettu.android.ui.glass.SurfaceMaterial
 import sh.kettu.android.widget.WidgetPlanAccount
 import sh.kettu.android.widget.WidgetPlanSnapshot
 import sh.kettu.android.widget.WidgetSessionItem
@@ -106,6 +107,7 @@ data class AppUiState(
     val textSizeStep: TextSizeStep? = null,
     val showTabBarLabels: Boolean = true,
     val frameRateMode: FrameRateMode = FrameRateMode.Auto,
+    val surfaceMaterial: SurfaceMaterial = SurfaceMaterial.defaultFor(),
     val language: String = "system",
     val languageVersion: Int = 0,
     val appIcon: KettuAppIcon = KettuAppIcon.Default,
@@ -247,6 +249,7 @@ class AppModel(val context: Context) {
             textSizeStep = if (prefs.contains("textSizeStep")) TextSizeStep.fromIndex(prefs.getInt("textSizeStep", 3)) else null,
             showTabBarLabels = prefs.getBoolean("showTabBarLabels", true),
             frameRateMode = FrameRateMode.fromKey(prefs.getString("frameRateMode", FrameRateMode.Auto.key)),
+            surfaceMaterial = SurfaceMaterial.fromKey(prefs.getString("surfaceMaterial", null)),
             language = prefs.getString("language", "system") ?: "system",
             appIcon = AppIconSwitcher.current(context),
             chosenDeviceName = prefs.getString("chosenDeviceName", null),
@@ -715,6 +718,12 @@ class AppModel(val context: Context) {
     fun setFrameRateMode(mode: FrameRateMode) {
         prefs.edit().putString("frameRateMode", mode.key).apply()
         _state.update { it.copy(frameRateMode = mode) }
+    }
+
+    /** Switches floating surface material style (Liquid Glass, Backdrop Blur, Translucent, or Solid). */
+    fun setSurfaceMaterial(material: SurfaceMaterial) {
+        prefs.edit().putString("surfaceMaterial", material.key).apply()
+        _state.update { it.copy(surfaceMaterial = material) }
     }
 
     /** 切换语言（跟随系统 / English / 简体中文），当场触发全量 Compose 重组无需重启。 */

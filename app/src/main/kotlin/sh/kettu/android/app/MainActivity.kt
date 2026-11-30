@@ -1,8 +1,12 @@
 package sh.kettu.android.app
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.view.MotionEvent
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -24,9 +28,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -54,6 +63,8 @@ import sh.kettu.android.theme.SystemBarsFollowTheme
 import sh.kettu.android.ui.common.AppOrientationLock
 import sh.kettu.android.ui.common.LocalAppLocked
 import sh.kettu.android.ui.common.LocalMotionBoost
+import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
+import sh.kettu.android.ui.glass.LocalSurfaceMaterial
 import sh.kettu.android.ui.settings.createSecureScreenObserver
 
 /**
@@ -96,6 +107,33 @@ class MainActivity : AppCompatActivity() {
 
         setContent {
             val ui by appModel.state.collectAsState()
+            val powerManager = remember { getSystemService(PowerManager::class.java) }
+            var isPowerSaveMode by remember { mutableStateOf(powerManager?.isPowerSaveMode == true) }
+
+            DisposableEffect(powerManager) {
+                isPowerSaveMode = powerManager?.isPowerSaveMode == true
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context?, intent: Intent?) {
+                        isPowerSaveMode = powerManager?.isPowerSaveMode == true
+                    }
+                }
+                ContextCompat.registerReceiver(
+                    this@MainActivity,
+                    receiver,
+                    IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+                onDispose {
+                    runCatching { unregisterReceiver(receiver) }
+                }
+            }
+
+            val effectiveSurfaceMaterial = remember(ui.surfaceMaterial, isPowerSaveMode) {
+                ui.surfaceMaterial.effectiveFor(
+                    sdkInt = Build.VERSION.SDK_INT,
+                    isPowerSaveMode = isPowerSaveMode,
+                )
+            }
 
             LaunchedEffect(ui.frameRateMode) {
                 frameRateController.setMode(ui.frameRateMode)
@@ -110,6 +148,8 @@ class MainActivity : AppCompatActivity() {
                 SystemBarsFollowTheme(this@MainActivity)
                 CompositionLocalProvider(
                     LocalMotionBoost provides frameRateController::notifyMotionActive,
+                    LocalSurfaceMaterial provides ui.surfaceMaterial,
+                    LocalEffectiveSurfaceMaterial provides effectiveSurfaceMaterial,
                 ) {
                     // The benches find views by their test tags.
                     AppLockGate(
