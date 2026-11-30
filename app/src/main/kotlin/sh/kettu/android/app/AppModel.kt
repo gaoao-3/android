@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import sh.kettu.android.BuildConfig
 import sh.kettu.android.system.AndroidSecureStore
 import sh.kettu.android.system.AppIconSwitcher
+import sh.kettu.android.system.AppLocaleBridge
 import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.AppUpdateController
 import sh.kettu.android.system.CrashReports
@@ -242,6 +243,27 @@ class AppModel(val context: Context) {
             knownHostStore.hosts.isNotEmpty() ||
             // An onboarding left midway after signing in comes back to its step.
             (account.status.value is AccountStatus.SignedIn && !prefs.contains(ONBOARDING_STEPS))
+        val savedLanguage = AppLocaleBridge.normalizeLocaleCode(prefs.getString("language", "system"))
+        val systemLanguage = AppLocaleBridge.readSystemAppLocale(context)
+        val effectiveLanguage = when {
+            systemLanguage == null -> savedLanguage
+            !prefs.getBoolean("systemLocaleMigrated", false) -> {
+                prefs.edit().putBoolean("systemLocaleMigrated", true).apply()
+                if (systemLanguage == AppLocaleBridge.SYSTEM && savedLanguage != AppLocaleBridge.SYSTEM) {
+                    AppLocaleBridge.applySystemAppLocale(context, savedLanguage)
+                    savedLanguage
+                } else {
+                    prefs.edit().putString("language", systemLanguage).apply()
+                    systemLanguage
+                }
+            }
+            else -> {
+                if (systemLanguage != savedLanguage) {
+                    prefs.edit().putString("language", systemLanguage).apply()
+                }
+                systemLanguage
+            }
+        }
         return AppUiState(
             phase = if (welcomeDone) AppPhase.Main else AppPhase.Welcome,
             homeGroupMode = if (prefs.getString("homeGroupMode", "status") == "project") HomeGroupMode.Project else HomeGroupMode.Status,
@@ -258,7 +280,7 @@ class AppModel(val context: Context) {
             predictiveBackEnabled = prefs.getBoolean("predictiveBackEnabled", true),
             frameRateMode = FrameRateMode.fromKey(prefs.getString("frameRateMode", FrameRateMode.Auto.key)),
             surfaceMaterial = SurfaceMaterial.fromKey(prefs.getString("surfaceMaterial", null)),
-            language = prefs.getString("language", "system") ?: "system",
+            language = effectiveLanguage,
             appIcon = AppIconSwitcher.current(context),
             chosenDeviceName = prefs.getString("chosenDeviceName", null),
             starDismissed = prefs.getBoolean("starDismissed", false),
@@ -753,11 +775,32 @@ class AppModel(val context: Context) {
         _state.update { it.copy(surfaceMaterial = material) }
     }
 
-    /** 切换语言（跟随系统 / English / 简体中文），当场触发全量 Compose 重组无需重启。 */
+    /** Switches language (System / English / Simplified Chinese), syncing Android 13+ Per-App Language. */
     fun setLanguage(localeCode: String) {
-        KettuStrings.currentLocale = localeCode
-        prefs.edit().putString("language", localeCode).apply()
-        _state.update { it.copy(language = localeCode, languageVersion = it.languageVersion + 1) }
+        val normalized = AppLocaleBridge.normalizeLocaleCode(localeCode)
+        KettuStrings.currentLocale = normalized
+        prefs.edit()
+            .putString("language", normalized)
+            .putBoolean("systemLocaleMigrated", true)
+            .apply()
+        AppLocaleBridge.applySystemAppLocale(context, normalized)
+        _state.update { it.copy(language = normalized, languageVersion = it.languageVersion + 1) }
+        scope.launch { WidgetSnapshotStore.refreshWidgets(context) }
+    }
+
+    /** Reconciles in-app language with Android 13+ system Per-App Language after returning from Settings. */
+    fun syncLanguageFromSystem() {
+        val systemLocale = AppLocaleBridge.readSystemAppLocale(context) ?: return
+        val current = _state.value.language
+        if (systemLocale != current || KettuStrings.currentLocale != systemLocale) {
+            KettuStrings.currentLocale = systemLocale
+            prefs.edit()
+                .putString("language", systemLocale)
+                .putBoolean("systemLocaleMigrated", true)
+                .apply()
+            _state.update { it.copy(language = systemLocale, languageVersion = it.languageVersion + 1) }
+            scope.launch { WidgetSnapshotStore.refreshWidgets(context) }
+        }
     }
 
     fun setAppIcon(icon: KettuAppIcon) {

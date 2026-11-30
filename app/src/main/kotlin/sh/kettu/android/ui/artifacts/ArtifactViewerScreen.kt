@@ -297,12 +297,7 @@ fun ArtifactViewerScreen(
     var canvasPinCommentText by remember { mutableStateOf("") }
     var currentCanvasPage by remember { mutableStateOf<Pair<CommentAnchor.Page, String>?>(null) }
 
-    val fileCache = remember(host.id, artifactId) { ConcurrentHashMap<String, ByteArray>() }
-    val runtimeScript = remember(context) {
-        runCatching {
-            context.assets.open("page-runtime.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
-        }.getOrNull().orEmpty()
-    }
+    val runtimeScript = remember(context) { ArtifactAssetCache.runtimeScript(context) }
 
     val headVersion = max(summary?.version ?: 0, versions.maxOfOrNull { it.version } ?: 0).takeIf { it > 0 }
     val shownVersion = when (val p = payload) {
@@ -326,11 +321,10 @@ fun ArtifactViewerScreen(
     val publishedRecord = sharing?.page(artifactId)
 
     suspend fun fetchArtifactFile(version: Int, path: String): ByteArray {
-        val cacheKey = "$version\u0000$path"
-        fileCache[cacheKey]?.let { return it }
-        val bytes = host.client.artifactFile(artifactId, version, path)
-        fileCache[cacheKey] = bytes
-        return bytes
+        val cacheKey = ArtifactAssetCache.key(host.id, artifactId, version, path)
+        return ArtifactAssetCache.files.getOrFetch(cacheKey) {
+            host.client.artifactFile(artifactId, version, path)
+        }
     }
 
     suspend fun loadContent(version: Int?) {
@@ -1274,19 +1268,38 @@ private fun SandboxedArtifactWebView(
     fixedViewportWidth: Int? = null,
 ) {
     val context = LocalContext.current
+    val colors = Palette.colors
     val mark = remember(version, entryPath, html) { ArtifactSource.newMark() }
     val cleanEntryPath = entryPath.trimStart('/')
     val baseUrl = "https://$ARTIFACT_SANDBOX_HOST/_kettu/v/$version/$cleanEntryPath"
     val targetDesktopWidth = fixedViewportWidth?.takeIf { it > 520 } ?: if (desktopView) 1024 else null
+    val screenWidthPx = context.resources.displayMetrics.widthPixels
+    val screenDensity = context.resources.displayMetrics.density.takeIf { it > 0f } ?: 2f
+    val screenWidthDp = (screenWidthPx / screenDensity).coerceAtLeast(320f)
+    val initialDesktopWidth = remember(version, cleanEntryPath, html) { targetDesktopWidth }
 
-    // 注入安全策略、桌面/画框视口、源码偏移标与 page-runtime.js + @JavascriptInterface 桥接适配
-    val preparedHtml = remember(html, version, targetDesktopWidth, runtimeScript, mark, cleanEntryPath) {
+    fun viewportContentFor(desktopW: Int?): String = if (desktopW != null) {
+        val dynamicScale = (screenWidthDp / desktopW.toFloat()).coerceIn(0.20f, 1.0f)
+        val scaleStr = String.format(java.util.Locale.US, "%.2f", dynamicScale)
+        "width=$desktopW, initial-scale=$scaleStr, minimum-scale=0.2, maximum-scale=3.0, user-scalable=yes"
+    } else {
+        "width=device-width, initial-scale=1.0"
+    }
+
+    // 注入安全策略、桌面/画框视口、移动端防溢出兜底样式、源码偏移标与 page-runtime.js 桥接适配
+    // Viewport width and mobile fit CSS toggle live via DOM without reloading the page or losing JS state.
+    val preparedHtml = remember(html, version, runtimeScript, mark, cleanEntryPath) {
         val marked = ArtifactSource.markSources(html, mark)
-        val viewportMeta = if (targetDesktopWidth != null) {
-            """<meta name="viewport" content="width=$targetDesktopWidth, initial-scale=0.35, minimum-scale=0.2, maximum-scale=3.0, user-scalable=yes">"""
-        } else {
-            """<meta name="viewport" content="width=device-width, initial-scale=1.0">"""
-        }
+        val viewportMeta = """<meta id="kettu-viewport" name="viewport" content="${viewportContentFor(initialDesktopWidth)}">"""
+        val mobileFitMedia = if (initialDesktopWidth != null) """ media="not all"""" else ""
+        val mobileFitStyle = """
+            <style id="kettu-mobile-fit"$mobileFitMedia>
+              html { -webkit-text-size-adjust: 100%; overflow-x: clip; }
+              body { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+              img, svg, video, canvas { max-width: 100%; height: auto; }
+              pre { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+            </style>
+        """.trimIndent()
         val escapedPath = cleanEntryPath.replace("'", "\\'")
         val bridgeShim = """
             <script>(function(){
@@ -1320,22 +1333,31 @@ private fun SandboxedArtifactWebView(
               document.currentScript && document.currentScript.remove();
             })();</script>
         """.trimIndent()
-        val withViewport = Artifacts.withHeadStart(marked, viewportMeta)
+        val withMobileCss = Artifacts.withHeadStart(marked, mobileFitStyle)
+        val withViewport = Artifacts.withHeadStart(withMobileCss, viewportMeta)
         Artifacts.withHeadStart(withViewport, bridgeShim)
     }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var lastLoadedKey by remember { mutableStateOf("") }
-
-    val screenWidthPx = context.resources.displayMetrics.widthPixels
+    var lastViewportWidth by remember { mutableStateOf(initialDesktopWidth) }
+    val surfaceBgArgb = android.graphics.Color.argb(
+        (colors.app.alpha * 255f).roundToInt(),
+        (colors.app.red * 255f).roundToInt(),
+        (colors.app.green * 255f).roundToInt(),
+        (colors.app.blue * 255f).roundToInt(),
+    )
 
     AndroidView(
-        modifier = modifier.background(Color.White),
+        modifier = modifier.background(colors.app),
         factory = { ctx ->
             WebView(ctx).apply {
+                setBackgroundColor(surfaceBgArgb)
+                alpha = 0f
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
+                    offscreenPreRaster = false
                     // 严格禁用 file:// 与 content:// 本地文件读写访问，防止沙箱逃逸
                     allowFileAccess = false
                     allowContentAccess = false
@@ -1364,6 +1386,20 @@ private fun SandboxedArtifactWebView(
                     "KettuRuntimeBridge",
                 )
                 webViewClient = object : WebViewClient() {
+                    private fun reveal(view: WebView?) {
+                        if (view != null && view.alpha < 1f) {
+                            view.animate().alpha(1f).setDuration(140L).start()
+                        }
+                    }
+
+                    override fun onPageCommitVisible(view: WebView?, url: String?) {
+                        reveal(view)
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        reveal(view)
+                    }
+
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                         val url = request?.url?.toString() ?: return true
                         if (url.startsWith("https://$ARTIFACT_SANDBOX_HOST/")) return false
@@ -1403,11 +1439,30 @@ private fun SandboxedArtifactWebView(
             } else {
                 web.setInitialScale(0)
             }
-            val loadKey = "$version|$cleanEntryPath|$targetDesktopWidth|${preparedHtml.hashCode()}"
+            val loadKey = "$version|$cleanEntryPath|${preparedHtml.hashCode()}"
             if (lastLoadedKey != loadKey) {
                 lastLoadedKey = loadKey
+                lastViewportWidth = targetDesktopWidth
+                web.alpha = 0f
                 web.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
+                web.postDelayed({ if (web.alpha < 1f) web.alpha = 1f }, 280L)
+            } else if (lastViewportWidth != targetDesktopWidth) {
+                lastViewportWidth = targetDesktopWidth
+                val nextContent = viewportContentFor(targetDesktopWidth)
+                val nextMedia = if (targetDesktopWidth != null) "not all" else "all"
+                web.evaluateJavascript(
+                    "(function(){var m=document.getElementById('kettu-viewport')||document.querySelector('meta[name=\"viewport\"]');if(m){m.setAttribute('content','$nextContent');}var s=document.getElementById('kettu-mobile-fit');if(s){s.setAttribute('media','$nextMedia');}})();",
+                    null,
+                )
             }
+        },
+        onRelease = { web ->
+            web.animate().cancel()
+            web.stopLoading()
+            web.loadUrl("about:blank")
+            web.removeJavascriptInterface("KettuRuntimeBridge")
+            web.destroy()
+            if (webViewRef === web) webViewRef = null
         },
     )
 
@@ -1423,13 +1478,6 @@ private fun SandboxedArtifactWebView(
                 "window.postMessage({v:1,kind:'select-pins',pins:[$arr]}, '*');",
                 null,
             )
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewRef?.destroy()
-            webViewRef = null
         }
     }
 }
@@ -2493,6 +2541,22 @@ private fun CanvasFramePreviewWebView(
     }
     var loadedKey by remember { mutableStateOf("") }
     var lastScalePct by remember { mutableIntStateOf(-1) }
+    var webRef by remember { mutableStateOf<WebView?>(null) }
+    val targetScalePct = ((renderedWidthPx * 100f) / pageWidthCss.toFloat()).roundToInt().coerceIn(8, 300)
+
+    // Debounce Chromium scale updates during continuous pinch-zoom so up to 8 live canvas WebViews
+    // don't re-layout on every frame while fingers are moving.
+    LaunchedEffect(targetScalePct, webRef) {
+        val web = webRef ?: return@LaunchedEffect
+        if (lastScalePct < 0) {
+            lastScalePct = targetScalePct
+            web.setInitialScale(targetScalePct)
+        } else if (abs(targetScalePct - lastScalePct) >= 5) {
+            kotlinx.coroutines.delay(90L)
+            lastScalePct = targetScalePct
+            web.setInitialScale(targetScalePct)
+        }
+    }
 
     AndroidView(
         modifier = modifier,
@@ -2508,6 +2572,7 @@ private fun CanvasFramePreviewWebView(
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
+                    offscreenPreRaster = false
                     allowFileAccess = false
                     allowContentAccess = false
                     @Suppress("DEPRECATION")
@@ -2541,23 +2606,25 @@ private fun CanvasFramePreviewWebView(
                         return WebResourceResponse(mime, "UTF-8", ByteArrayInputStream(bytes))
                     }
                 }
+                webRef = this
             }
         },
         update = { web ->
-            val scalePct = ((renderedWidthPx * 100f) / pageWidthCss.toFloat()).roundToInt().coerceIn(8, 300)
-            if (abs(scalePct - lastScalePct) >= 2) {
-                lastScalePct = scalePct
-                web.setInitialScale(scalePct)
-            }
             val key = "$version|$cleanPath|${preparedHtml.hashCode()}"
             if (loadedKey != key) {
                 loadedKey = key
+                if (lastScalePct < 0) {
+                    lastScalePct = targetScalePct
+                    web.setInitialScale(targetScalePct)
+                }
                 web.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "UTF-8", null)
             }
         },
         onRelease = { web ->
             web.stopLoading()
+            web.loadUrl("about:blank")
             web.destroy()
+            if (webRef === web) webRef = null
         },
     )
 }

@@ -5,7 +5,9 @@
 
 // Mermaid leaves what it measures, and what it fails on, in the page; only the stage may be drawn.
 function stage(kind) {
-  for (const child of [...document.body.children]) if (child.id !== 'stage') child.remove()
+  if (document.body.children.length > 1) {
+    for (const child of [...document.body.children]) if (child.id !== 'stage') child.remove()
+  }
   const element = document.getElementById('stage')
   element.className = kind
   element.removeAttribute('style')
@@ -25,6 +27,10 @@ let fontsLoaded = null
 function loadFonts() {
   fontsLoaded ??= Promise.all([...document.fonts].map((face) => face.load().catch(() => null)))
   return fontsLoaded
+}
+
+window.kettuPrewarmFonts = function () {
+  return loadFonts().then(() => ({ ok: true }))
 }
 
 // Commands that reach outside the formula stay off, and nothing can grow without bound.
@@ -70,18 +76,23 @@ function loadMermaid() {
 }
 
 let drawn = 0
+let lastMermaidThemeKey = null
 
 window.kettuMermaid = async function (code, variables) {
   await loadMermaid()
-  mermaid.initialize({
-    startOnLoad: false,
-    securityLevel: 'strict',
-    suppressErrorRendering: true,
-    theme: 'base',
-    themeVariables: variables,
-    themeCSS: '.node rect, .node polygon { rx: 8px; ry: 8px; } .cluster rect { rx: 10px; ry: 10px; stroke-dasharray: 4 3; }',
-    flowchart: { htmlLabels: false, padding: 14 },
-  })
+  const themeKey = JSON.stringify(variables || {})
+  if (themeKey !== lastMermaidThemeKey) {
+    lastMermaidThemeKey = themeKey
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'strict',
+      suppressErrorRendering: true,
+      theme: 'base',
+      themeVariables: variables,
+      themeCSS: '.node rect, .node polygon { rx: 8px; ry: 8px; } .cluster rect { rx: 10px; ry: 10px; stroke-dasharray: 4 3; }',
+      flowchart: { htmlLabels: false, padding: 14 },
+    })
+  }
   let svg
   try {
     svg = (await mermaid.render('kettu-mermaid-' + ++drawn, code)).svg
@@ -121,5 +132,5 @@ async function picture(svg) {
   }
   element.appendChild(image)
   const title = svg.querySelector('title')
-  return { ok: true, ...size(element), title: title ? title.textContent.trim() : null }
+  return { ok: true, ...size(element), title: title ? title.textContent.trim() : null, svgXml: xml }
 }

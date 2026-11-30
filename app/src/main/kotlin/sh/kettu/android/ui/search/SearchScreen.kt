@@ -1426,6 +1426,16 @@ private fun buildSettingsIndex(
     )
     add(
         SettingIndexEntry(
+            id = "set/experimental",
+            title = if (KettuStrings.isChinese()) "实验性" else "Experimental",
+            subtitle = if (KettuStrings.isChinese()) "你 › 触感振动反馈与预测性返回动画" else "You › Haptics and predictive back animations",
+            keywords = listOf("experimental", "labs", "haptics", "vibration", "predictive", "back", "实验", "触感", "振动", "马达", "预测性"),
+            icon = KettuIcon.Flask,
+            route = AppRoute.YouPage(YouSubPage.Experimental),
+        ),
+    )
+    add(
+        SettingIndexEntry(
             id = "set/storage",
             title = KettuStrings.t("Storage"),
             subtitle = KettuStrings.t("You › Offline cache and local copies"),

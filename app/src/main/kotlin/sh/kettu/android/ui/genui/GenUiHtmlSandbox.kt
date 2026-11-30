@@ -89,12 +89,14 @@ fun GenUiHtmlSandbox(
     val currentOnSubmit by rememberUpdatedState(onSubmit)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
-    val initialStateJson = remember(entryId) { encodeGenUiState(state).toString() }
-    val documentHtml = remember(entryId, html, colors.isDark, readOnly) {
+    // Serialize state once per change and reuse the initial snapshot when assembling the HTML document.
+    val latestStateJson = remember(state) { encodeGenUiState(state).toString() }
+    val initialStateJson = remember(entryId) { latestStateJson }
+    val documentHtml = remember(entryId, html, colors.isDark, readOnly, initialStateJson) {
         buildSandboxedGenUiDocument(
             rawHtml = html,
             colors = colors,
-            initialStateJson = encodeGenUiState(currentState).toString(),
+            initialStateJson = initialStateJson,
             readOnly = readOnly,
         )
     }
@@ -103,7 +105,6 @@ fun GenUiHtmlSandbox(
     var lastLoadedKey by remember(entryId) { mutableStateOf("") }
 
     // Forward host-driven state patches to the live WebView without reloading the micro-app.
-    val latestStateJson = remember(state) { encodeGenUiState(state).toString() }
     LaunchedEffect(latestStateJson, readOnly, webViewRef) {
         val web = webViewRef ?: return@LaunchedEffect
         val safeState = latestStateJson
@@ -127,6 +128,7 @@ fun GenUiHtmlSandbox(
                 isHorizontalScrollBarEnabled = false
                 settings.apply {
                     javaScriptEnabled = true
+                    offscreenPreRaster = false
                     allowFileAccess = false
                     allowContentAccess = false
                     @Suppress("DEPRECATION")
@@ -218,18 +220,14 @@ fun GenUiHtmlSandbox(
                 web.loadDataWithBaseURL("about:blank", documentHtml, "text/html", "UTF-8", null)
             }
         },
+        onRelease = { web ->
+            web.stopLoading()
+            web.loadUrl("about:blank")
+            web.removeJavascriptInterface("KettuGenUiBridge")
+            web.destroy()
+            if (webViewRef === web) webViewRef = null
+        },
     )
-
-    DisposableEffect(entryId) {
-        onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                removeJavascriptInterface("KettuGenUiBridge")
-                destroy()
-            }
-            webViewRef = null
-        }
-    }
 }
 
 private fun forbiddenResponse(): WebResourceResponse = WebResourceResponse(

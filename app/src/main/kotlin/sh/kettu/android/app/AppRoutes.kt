@@ -57,6 +57,7 @@ enum class HostManagePage {
 enum class YouSubPage {
     Account,
     Connection,
+    Experimental,
     Notifications,
     Appearance,
     AppIcon,

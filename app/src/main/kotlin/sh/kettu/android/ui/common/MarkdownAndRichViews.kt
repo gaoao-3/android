@@ -649,13 +649,17 @@ private fun InlineMarkdownText(
         keys.toList()
     }
 
-    LaunchedEffect(inlineMathKeys) {
-        for (key in inlineMathKeys) {
-            RichBlockRenderer.request(context, key)
+    // Schedule non-suspending off-screen renders via SideEffect to avoid allocating a coroutine per paragraph.
+    SideEffect {
+        for (i in inlineMathKeys.indices) {
+            val key = inlineMathKeys[i]
+            if (RichBlockRenderer.peekCached(key) == null) {
+                RichBlockRenderer.request(context, key)
+            }
         }
     }
 
-    // Observe only the inline formulas present in this paragraph so unrelated renders never recompose it.
+    // Observe only the inline formulas present in this paragraph via per-key State slots.
     val renderedMath = inlineMathKeys.associateWith { RichBlockRenderer.peek(it) }
     val maxInlineWidthDp = (screenWidthDp - 48).coerceAtLeast(160).toFloat()
 
@@ -1388,8 +1392,9 @@ fun RichRenderCard(
         )
     }
 
-    LaunchedEffect(renderKey, showSource) {
-        if (!showSource) {
+    // Schedule off-screen render via SideEffect (request() is non-suspending) and observe only this key's slot.
+    SideEffect {
+        if (!showSource && RichBlockRenderer.peekCached(renderKey) == null) {
             RichBlockRenderer.request(context, renderKey)
         }
     }
@@ -1474,6 +1479,8 @@ fun RichRenderCard(
     }
 
     if (fullScreen) {
+        AllowLandscapeEffect()
+        val cachedSvgXml = (rendered as? RichRenderResult.Drawn)?.svgXml
         Dialog(
             onDismissRequest = { fullScreen = false },
             properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -1513,6 +1520,7 @@ fun RichRenderCard(
                     isDark = isDark,
                     svgPaper = useSvgPaper,
                     zoomable = true,
+                    cachedSvgXml = cachedSvgXml,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -1615,7 +1623,6 @@ private fun RichRenderedBlockBody(
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(onClick = onExpand)
                             .padding(
                                 top = 32.dp,
                                 start = if (useSvgPaper) 10.dp else 4.dp,
@@ -1625,15 +1632,37 @@ private fun RichRenderedBlockBody(
                         contentAlignment = Alignment.Center,
                     ) {
                         val availWidth = maxWidth.value.coerceAtLeast(120f)
-                        val fitScale = minOf(1f, availWidth / result.widthDp.coerceAtLeast(1f))
+                        val rawFitScale = minOf(1f, availWidth / result.widthDp.coerceAtLeast(1f))
+                        // Prevent ultra-wide Mermaid/SVG diagrams from shrinking into unreadable ant-sized text
+                        // on narrow phone screens; allow smooth horizontal panning when wider than the viewport.
+                        val fitScale = if (result.widthDp > availWidth * 1.35f) {
+                            maxOf(0.65f, rawFitScale).coerceAtMost(1f)
+                        } else {
+                            rawFitScale
+                        }
                         val displayW = (result.widthDp * fitScale).coerceAtLeast(24f)
-                        val displayH = (result.heightDp * fitScale).coerceIn(32f, 420f)
-                        Image(
-                            bitmap = result.bitmap,
-                            contentDescription = result.title ?: kind,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.size(width = displayW.dp, height = displayH.dp),
-                        )
+                        val displayH = (result.heightDp * fitScale).coerceIn(32f, 440f)
+                        val canScrollWide = displayW > availWidth + 1f
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (canScrollWide) {
+                                        Modifier.horizontalScroll(rememberScrollState())
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .clickable(onClick = onExpand),
+                            contentAlignment = if (canScrollWide) Alignment.CenterStart else Alignment.Center,
+                        ) {
+                            Image(
+                                bitmap = result.bitmap,
+                                contentDescription = result.title ?: kind,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.size(width = displayW.dp, height = displayH.dp),
+                            )
+                        }
                     }
                     Row(
                         modifier = Modifier
@@ -1801,6 +1830,7 @@ private fun RenderBundleWebView(
     modifier: Modifier = Modifier,
     svgPaper: Boolean = false,
     zoomable: Boolean = false,
+    cachedSvgXml: String? = null,
 ) {
     val bgHex = when {
         kind == "svg" && svgPaper -> "#ECECEF"
@@ -1808,23 +1838,44 @@ private fun RenderBundleWebView(
         else -> "#FFFFFF"
     }
     val fgHex = if (isDark) "#E9E9EA" else "#1F1F1F"
-    val escaped = remember(source) {
-        source.replace("\\", "\\\\").replace("`", "\\`").replace("\$", "\\\$")
+    val viewportMeta = if (zoomable) {
+        """<meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=0.5,maximum-scale=8.0,user-scalable=yes"/>"""
+    } else {
+        """<meta name="viewport" content="width=device-width,initial-scale=1"/>"""
     }
-    val mermaidVarsJson = remember(isDark) {
-        diagramThemeVariables(isDark).entries.joinToString(prefix = "{", postfix = "}") { (k, v) ->
-            "${toJsStringLiteral(k)}:${toJsStringLiteral(v)}"
+    val useCachedVector = (kind == "svg" || kind == "mermaid") && !cachedSvgXml.isNullOrBlank()
+    val escaped = remember(source, useCachedVector) {
+        if (useCachedVector) "" else source.replace("\\", "\\\\").replace("`", "\\`").replace("\$", "\\\$")
+    }
+    val mermaidVarsJson = remember(isDark, useCachedVector) {
+        if (useCachedVector) {
+            "{}"
+        } else {
+            diagramThemeVariables(isDark).entries.joinToString(prefix = "{", postfix = "}") { (k, v) ->
+                "${toJsStringLiteral(k)}:${toJsStringLiteral(v)}"
+            }
         }
     }
-    val html = remember(kind, escaped, isDark, svgPaper, mermaidVarsJson) {
-        when (kind) {
-            "svg" -> """
-                <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"/>
-                <style>body{margin:0;padding:16px;display:flex;justify-content:center;align-items:center;min-height:100vh;box-sizing:border-box;background:$bgHex;}
-                svg{max-width:100%;height:auto;}</style></head><body>$source</body></html>
+    val html = remember(kind, escaped, cachedSvgXml, isDark, svgPaper, mermaidVarsJson, viewportMeta) {
+        when {
+            // Fast path: reuse pre-rendered clean XML <svg> from RichBlockRenderer — 0ms instant open
+            // (skips reloading 3.5 MB mermaid.min.js) with strict script-free CSP and crisp 8x vector zoom.
+            useCachedVector -> """
+                <!doctype html><html><head>$viewportMeta
+                <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"/>
+                <style>html,body{margin:0;padding:0;background:$bgHex;}
+                body{padding:16px;display:flex;justify-content:center;align-items:center;min-height:100vh;box-sizing:border-box;}
+                svg{max-width:100%;height:auto;display:block;}</style></head><body>$cachedSvgXml</body></html>
             """.trimIndent()
-            "math" -> """
-                <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"/>
+            kind == "svg" -> """
+                <!doctype html><html><head>$viewportMeta
+                <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"/>
+                <style>html,body{margin:0;padding:0;background:$bgHex;}
+                body{padding:16px;display:flex;justify-content:center;align-items:center;min-height:100vh;box-sizing:border-box;}
+                svg{max-width:100%;height:auto;display:block;}</style></head><body>$source</body></html>
+            """.trimIndent()
+            kind == "math" -> """
+                <!doctype html><html><head>$viewportMeta
                 <link rel="stylesheet" href="file:///android_asset/render/katex/katex.min.css"/>
                 <script src="file:///android_asset/render/katex/katex.min.js"></script>
                 <style>body{margin:0;padding:16px;background:$bgHex;color:$fgHex;display:flex;align-items:center;justify-content:center;min-height:100vh;box-sizing:border-box;}</style>
@@ -1834,7 +1885,7 @@ private fun RenderBundleWebView(
                 </script></body></html>
             """.trimIndent()
             else -> """
-                <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"/>
+                <!doctype html><html><head>$viewportMeta
                 <script src="file:///android_asset/render/mermaid.min.js"></script>
                 <style>body{margin:0;padding:16px;background:$bgHex;color:$fgHex;display:flex;justify-content:center;align-items:center;min-height:100vh;box-sizing:border-box;}
                 svg{max-width:100%;height:auto;}</style>
@@ -1850,16 +1901,23 @@ private fun RenderBundleWebView(
     }
 
     var loadedHtml by remember { mutableStateOf<String?>(null) }
+    val bgArgb = remember(bgHex) { android.graphics.Color.parseColor(bgHex) }
 
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
             ThreadScrollSafeWebView(ctx).apply {
+                setBackgroundColor(bgArgb)
                 allowVerticalScroll = zoomable
-                settings.javaScriptEnabled = true
-                settings.allowFileAccess = true
+                settings.javaScriptEnabled = !useCachedVector
+                settings.allowFileAccess = !useCachedVector
                 @Suppress("DEPRECATION")
-                settings.allowFileAccessFromFileURLs = true
+                settings.allowFileAccessFromFileURLs = !useCachedVector
+                settings.allowContentAccess = false
+                settings.blockNetworkLoads = true
+                settings.offscreenPreRaster = false
+                settings.useWideViewPort = zoomable
+                settings.loadWithOverviewMode = zoomable
                 settings.builtInZoomControls = zoomable
                 settings.displayZoomControls = false
                 settings.setSupportZoom(zoomable)
@@ -1867,17 +1925,21 @@ private fun RenderBundleWebView(
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
                 }
                 loadedHtml = html
-                loadDataWithBaseURL("file:///android_asset/render/", html, "text/html", "UTF-8", null)
+                val baseUrl = if (useCachedVector) "about:blank" else "file:///android_asset/render/"
+                loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
             }
         },
         update = { web ->
             if (loadedHtml != html) {
                 loadedHtml = html
-                web.loadDataWithBaseURL("file:///android_asset/render/", html, "text/html", "UTF-8", null)
+                web.setBackgroundColor(bgArgb)
+                val baseUrl = if (useCachedVector) "about:blank" else "file:///android_asset/render/"
+                web.loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
             }
         },
         onRelease = { web ->
             web.stopLoading()
+            web.loadUrl("about:blank")
             web.destroy()
         },
     )

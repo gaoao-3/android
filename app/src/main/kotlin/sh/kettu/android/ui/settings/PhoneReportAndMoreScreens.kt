@@ -64,6 +64,9 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.YouSubPage
+import sh.kettu.android.system.AppLocaleBridge
+import sh.kettu.android.system.KettuHaptic
+import sh.kettu.android.system.LocalKettuHaptics
 import sh.kettu.android.system.AppUpdateState
 import sh.kettu.android.system.CrashReports
 import sh.kettu.android.theme.KettuBrandIcon
@@ -853,9 +856,10 @@ fun LanguageScreen(
     val ui by app.state.collectAsState()
     val colors = Palette.colors
     val context = LocalContext.current
+    val haptics = LocalKettuHaptics.current
 
-    val systemMatched = remember(langVersion) {
-        if (Locale.getDefault().language.startsWith("zh")) "简体中文" else "English"
+    val systemMatched = remember(langVersion, context) {
+        if (AppLocaleBridge.readDeviceSystemLocale(context).language.startsWith("zh")) "简体中文" else "English"
     }
 
     val choices = remember(langVersion, systemMatched) {
@@ -906,7 +910,10 @@ fun LanguageScreen(
                                     color = if (selected) colors.control else colors.line,
                                     shape = shape,
                                 )
-                                .clickable { app.setLanguage(code) }
+                                .clickable {
+                                    if (ui.language != code) haptics.perform(KettuHaptic.Tick)
+                                    app.setLanguage(code)
+                                }
                                 .padding(horizontal = 16.dp, vertical = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -968,22 +975,16 @@ fun LanguageScreen(
                     Spacer(Modifier.height(4.dp))
                     SettingsGroupSection(
                         footer = if (KettuStrings.isChinese()) {
-                            "也可以在 Android 系统设置中为 Kettu 单独指定应用语言。"
+                            "应用内与 Android 系统级应用语言已双向同步，在系统设置中修改也会自动生效。"
                         } else {
-                            "You can also choose a per-app language in Android system settings."
+                            "Synced both ways with Android per-app language settings. Changes made there take effect here automatically."
                         },
                     ) {
                         SettingsItemRow(
                             title = if (KettuStrings.isChinese()) "系统应用语言设置" else "Language in Android Settings",
                             icon = KettuIcon.Settings,
                             showExternal = true,
-                            onClick = {
-                                val intent = Intent(Settings.ACTION_APP_LOCALE_SETTINGS).apply {
-                                    data = Uri.fromParts("package", context.packageName, null)
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                runCatching { context.startActivity(intent) }
-                            },
+                            onClick = { AppLocaleBridge.openSystemAppLocaleSettings(context) },
                         )
                     }
                 }

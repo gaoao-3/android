@@ -1182,46 +1182,22 @@ fun YouScreen(
                 }
             }
 
-            // 6. Experimental（实验性）
+            // 6. Experimental（实验性入口 → 二级设置页）
             item(key = "you_experimental") {
-                val previewHaptics = rememberKettuHaptics(enabled = true)
                 val isZh = KettuStrings.isChinese()
-                val toggleHaptics: (Boolean) -> Unit = { enabled ->
-                    app.setHapticsEnabled(enabled)
-                    if (enabled) {
-                        previewHaptics.perform(KettuHaptic.SwitchOn)
-                    }
+                val enabledCount = (if (ui.hapticsEnabled) 1 else 0) + (if (ui.predictiveBackEnabled) 1 else 0)
+                val summaryValue = when {
+                    enabledCount == 0 -> if (isZh) "已关闭" else "Off"
+                    isZh -> "${enabledCount} 项已开启"
+                    else -> "$enabledCount on"
                 }
-                SettingsGroupSection(
-                    header = if (isZh) "实验性" else "Experimental",
-                    footer = if (isZh) {
-                        "包含正在打磨中的 Android 专属交互特性；触感反馈同时遵循系统触摸反馈设置，预测性返回需系统手势导航支持。"
-                    } else {
-                        "Early Android interaction enhancements under active tuning. Haptics follow system touch feedback settings; predictive back requires Android gesture navigation."
-                    },
-                ) {
+                SettingsGroupSection {
                     SettingsItemRow(
-                        title = if (isZh) "触感振动反馈" else "Haptic feedback",
-                        icon = KettuIcon.Activity,
-                        trailing = {
-                            KettuSwitch(
-                                checked = ui.hapticsEnabled,
-                                onCheckedChange = toggleHaptics,
-                            )
-                        },
-                        onClick = { toggleHaptics(!ui.hapticsEnabled) },
-                    )
-                    SettingsRowDivider()
-                    SettingsItemRow(
-                        title = if (isZh) "预测性返回动画" else "Predictive back animations",
-                        icon = KettuIcon.Back,
-                        trailing = {
-                            KettuSwitch(
-                                checked = ui.predictiveBackEnabled,
-                                onCheckedChange = { app.setPredictiveBackEnabled(it) },
-                            )
-                        },
-                        onClick = { app.setPredictiveBackEnabled(!ui.predictiveBackEnabled) },
+                        title = if (isZh) "实验性" else "Experimental",
+                        icon = KettuIcon.Flask,
+                        value = summaryValue,
+                        showChevron = true,
+                        onClick = { onNavigate(AppRoute.YouPage(YouSubPage.Experimental)) },
                     )
                 }
             }
@@ -1712,6 +1688,7 @@ fun YouSubPageScreen(
     when (page) {
         YouSubPage.Account -> AccountSettingsSubScreen(app = app, activity = activity, onBack = onBack)
         YouSubPage.Connection -> ConnectionSettingsSubScreen(app = app, onBack = onBack)
+        YouSubPage.Experimental -> ExperimentalSettingsSubScreen(app = app, onBack = onBack)
         YouSubPage.Notifications -> NotificationsSettingsSubScreen(
             app = app,
             activity = activity,
@@ -1725,6 +1702,92 @@ fun YouSubPageScreen(
         YouSubPage.Help -> HelpSettingsSubScreen(app = app, activity = activity, onBack = onBack, onNavigate = onNavigate)
         YouSubPage.WhatsNew -> WhatsNewSettingsSubScreen(app = app, activity = activity, onBack = onBack)
         YouSubPage.About -> AboutSettingsSubScreen(app = app, activity = activity, onBack = onBack)
+    }
+}
+
+// ============================================================================
+// Experimental Settings Sub-Screen (Android interaction enhancements)
+// ============================================================================
+
+@Composable
+private fun ExperimentalSettingsSubScreen(
+    app: AppModel,
+    onBack: () -> Unit,
+) {
+    val _lang = LocalLanguageVersion.current
+    val ui by app.state.collectAsState()
+    val colors = Palette.colors
+    val isZh = KettuStrings.isChinese()
+    val previewHaptics = rememberKettuHaptics(enabled = true)
+    val toggleHaptics: (Boolean) -> Unit = { enabled ->
+        app.setHapticsEnabled(enabled)
+        if (enabled) {
+            previewHaptics.perform(KettuHaptic.SwitchOn)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.desk)
+            .navigationBarsPadding(),
+    ) {
+        SettingsTopBar(
+            title = if (isZh) "实验性" else "Experimental",
+            onBack = onBack,
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            item(key = "exp_haptics") {
+                SettingsGroupSection(
+                    header = if (isZh) "触感反馈" else "Haptics",
+                    footer = if (isZh) {
+                        "在液态玻璃底栏拖拽、开关切换、主题选择与审批操作时播放线性马达微振波形，同时遵循系统触摸反馈设置。"
+                    } else {
+                        "Play linear-motor tactile waveforms on Liquid Glass dock drags, toggles, theme switches, and approvals. Follows system touch feedback settings."
+                    },
+                ) {
+                    SettingsItemRow(
+                        title = if (isZh) "触感振动反馈" else "Haptic feedback",
+                        icon = KettuIcon.Activity,
+                        trailing = {
+                            KettuSwitch(
+                                checked = ui.hapticsEnabled,
+                                onCheckedChange = toggleHaptics,
+                            )
+                        },
+                        onClick = { toggleHaptics(!ui.hapticsEnabled) },
+                    )
+                }
+            }
+
+            item(key = "exp_predictive_back") {
+                SettingsGroupSection(
+                    header = if (isZh) "手势与动效" else "Gestures & Motion",
+                    footer = if (isZh) {
+                        "边缘侧滑返回时实时呈现页面跟手缩放与圆角预览；关闭后仍保留常规返回行为，不显示跟手预览动画。"
+                    } else {
+                        "Preview the previous screen with finger-following scale and corner morphing during edge-swipe back. Turning off keeps standard back navigation."
+                    },
+                ) {
+                    SettingsItemRow(
+                        title = if (isZh) "预测性返回动画" else "Predictive back animations",
+                        icon = KettuIcon.Back,
+                        trailing = {
+                            KettuSwitch(
+                                checked = ui.predictiveBackEnabled,
+                                onCheckedChange = { app.setPredictiveBackEnabled(it) },
+                            )
+                        },
+                        onClick = { app.setPredictiveBackEnabled(!ui.predictiveBackEnabled) },
+                    )
+                }
+            }
+        }
     }
 }
 

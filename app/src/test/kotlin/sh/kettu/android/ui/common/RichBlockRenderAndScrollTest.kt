@@ -96,6 +96,34 @@ class RichBlockRenderAndScrollTest {
     }
 
     @Test
+    fun `lru cache enforces byte budget by evicting oldest bitmaps first`() {
+        val cache = RichRenderLruCache<String, Int>(
+            maxEntries = 10,
+            maxBytes = 100L,
+            sizeOf = { it.toLong() },
+        )
+        assertEquals(emptyList<String>(), cache.put("first", 40))
+        assertEquals(emptyList<String>(), cache.put("second", 40))
+        assertEquals(80L, cache.totalBytes)
+        // Touch "first" so "second" becomes LRU.
+        assertEquals(40, cache.get("first"))
+        val evicted = cache.put("third", 50)
+        assertEquals(listOf("second"), evicted)
+        assertTrue(cache.contains("first"))
+        assertFalse(cache.contains("second"))
+        assertTrue(cache.contains("third"))
+        assertEquals(90L, cache.totalBytes)
+
+        // Background trim keeps only the most recently used entries fitting inside the byte budget.
+        val trimmed = cache.trimToBytes(50L)
+        assertEquals(listOf("first"), trimmed)
+        assertEquals(50L, cache.totalBytes)
+        assertEquals(listOf("third"), cache.clear())
+        assertEquals(0L, cache.totalBytes)
+        assertEquals(0, cache.size)
+    }
+
+    @Test
     fun `js string literal escaping handles backslashes quotes and newlines safely`() {
         val raw = "\\frac{a}{b}\n\"quoted\" \u2028\t"
         val escaped = toJsStringLiteral(raw)

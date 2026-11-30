@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -64,6 +65,7 @@ import sh.kettu.android.theme.SystemBarsFollowTheme
 import sh.kettu.android.ui.common.AppOrientationLock
 import sh.kettu.android.ui.common.LocalAppLocked
 import sh.kettu.android.ui.common.LocalMotionBoost
+import sh.kettu.android.ui.common.RichBlockRenderer
 import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
 import sh.kettu.android.ui.glass.LocalSurfaceMaterial
 import sh.kettu.android.ui.settings.createSecureScreenObserver
@@ -140,6 +142,15 @@ class MainActivity : AppCompatActivity() {
                 frameRateController.setMode(ui.frameRateMode)
             }
 
+            // Pre-warm off-screen Chromium + KaTeX fonts once after startup settles so the first
+            // SVG, Mermaid diagram, or formula renders without cold-start WebView stalls.
+            LaunchedEffect(ui.phase) {
+                if (ui.phase == AppPhase.Main && !BuildConfig.BENCH) {
+                    kotlinx.coroutines.delay(1500L)
+                    RichBlockRenderer.prewarm(this@MainActivity)
+                }
+            }
+
             KettuTheme(
                 appearance = ui.appearance,
                 colorTheme = ui.colorTheme,
@@ -183,9 +194,23 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        appModel.syncLanguageFromSystem()
         secureScreen.sync()
         frameRateController.apply()
         appModel.onActivityResumed()
+        // Re-warm off-screen renderer smoothly if it was reclaimed while backgrounded.
+        if (appModel.state.value.phase == AppPhase.Main && !BuildConfig.BENCH) {
+            window.decorView.postDelayed({
+                if (!isFinishing && !isDestroyed) {
+                    RichBlockRenderer.prewarm(this)
+                }
+            }, 1200L)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        appModel.syncLanguageFromSystem()
     }
 
     override fun onUserLeaveHint() {
