@@ -114,5 +114,20 @@ class SurfaceMaterialTest {
             isZh = false,
         )
         assertTrue(powerSaveEn.contains("Battery Saver"))
+
+        val nativeZh = SurfaceMaterial.LiquidGlass.localizedDescription(
+            sdkInt = 35,
+            isPowerSaveMode = false,
+            isZh = true,
+        )
+        val nativeEn = SurfaceMaterial.LiquidGlass.localizedDescription(
+            sdkInt = 35,
+            isPowerSaveMode = false,
+            isZh = false,
+        )
+        assertFalse(nativeZh.contains("Kyant0"))
+        assertFalse(nativeZh.contains("AndroidLiquidGlass"))
+        assertFalse(nativeEn.contains("Kyant0"))
+        assertFalse(nativeEn.contains("AndroidLiquidGlass"))
     }
 }

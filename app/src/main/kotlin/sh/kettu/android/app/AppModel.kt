@@ -45,6 +45,7 @@ import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.push.NotificationChoices
 import sh.kettu.android.theme.AppearanceMode
+import sh.kettu.android.theme.KettuColorTheme
 import sh.kettu.android.theme.TextSizeStep
 import sh.kettu.android.ui.common.KettuToast
 import sh.kettu.android.ui.glass.SurfaceMaterial
@@ -104,6 +105,7 @@ data class AppUiState(
     val relayEnabled: Boolean = true,
     val preferredRelay: RelayPreference = RelayPreference.Automatic,
     val appearance: AppearanceMode = AppearanceMode.System,
+    val colorTheme: KettuColorTheme = KettuColorTheme.Default,
     val textSizeStep: TextSizeStep? = null,
     val showTabBarLabels: Boolean = true,
     val frameRateMode: FrameRateMode = FrameRateMode.Auto,
@@ -246,6 +248,7 @@ class AppModel(val context: Context) {
             relayEnabled = prefs.getBoolean("relayEnabled", true),
             preferredRelay = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null)),
             appearance = AppearanceMode.fromKey(prefs.getString("appearance", "system")),
+            colorTheme = KettuColorTheme.fromKey(prefs.getString("colorTheme", KettuColorTheme.Default.key)),
             textSizeStep = if (prefs.contains("textSizeStep")) TextSizeStep.fromIndex(prefs.getInt("textSizeStep", 3)) else null,
             showTabBarLabels = prefs.getBoolean("showTabBarLabels", true),
             frameRateMode = FrameRateMode.fromKey(prefs.getString("frameRateMode", FrameRateMode.Auto.key)),
@@ -699,6 +702,12 @@ class AppModel(val context: Context) {
     fun setAppearance(mode: AppearanceMode) {
         prefs.edit().putString("appearance", mode.key).apply()
         _state.update { it.copy(appearance = mode) }
+    }
+
+    /** Switches the active Kettu color palette theme (Default, Paper, Catppuccin, Gruvbox, Nord, Rosé Pine, Solarized, Tokyo Night). */
+    fun setColorTheme(theme: KettuColorTheme) {
+        prefs.edit().putString("colorTheme", theme.key).apply()
+        _state.update { it.copy(colorTheme = theme) }
     }
 
     fun setTextSizeStep(step: TextSizeStep?) {

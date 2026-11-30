@@ -85,9 +85,13 @@ val LocalLanguageVersion = staticCompositionLocalOf { 0 }
 /** Active user-selected app icon propagated to brand icon surfaces. */
 val LocalKettuAppIcon = staticCompositionLocalOf { KettuAppIcon.Default }
 
+/** Active user-selected color palette theme. */
+val LocalKettuColorTheme = staticCompositionLocalOf { KettuColorTheme.Default }
+
 @Composable
 fun KettuTheme(
     appearance: AppearanceMode = AppearanceMode.System,
+    colorTheme: KettuColorTheme = KettuColorTheme.Default,
     textSizeStep: TextSizeStep? = null,
     languageVersion: Int = 0,
     appIcon: KettuAppIcon = KettuAppIcon.Default,
@@ -98,7 +102,7 @@ fun KettuTheme(
         AppearanceMode.Light -> false
         AppearanceMode.Dark -> true
     }
-    val colors = if (isDark) DarkKettuColors else LightKettuColors
+    val colors = colorTheme.colors(isDark)
     val m3Scheme = if (isDark) {
         darkColorScheme(
             primary = colors.control,
@@ -140,6 +144,7 @@ fun KettuTheme(
 
     CompositionLocalProvider(
         LocalKettuColors provides colors,
+        LocalKettuColorTheme provides colorTheme,
         LocalDensity provides effectiveDensity,
         LocalLanguageVersion provides languageVersion,
         LocalKettuAppIcon provides appIcon,

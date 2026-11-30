@@ -464,9 +464,9 @@ fun SurfaceMaterialPreviewStage(
     }
 
     val stageShape = RoundedCornerShape(16.dp)
-    val blobA = if (isDark) Color(0xFFDF5C26).copy(alpha = 0.70f) else Color(0xFFFF7B3D).copy(alpha = 0.76f)
-    val blobB = if (isDark) Color(0xFF3E6BE8).copy(alpha = 0.64f) else Color(0xFF4C8DFF).copy(alpha = 0.66f)
-    val blobC = if (isDark) Color(0xFF2CB587).copy(alpha = 0.56f) else Color(0xFF2ECC95).copy(alpha = 0.58f)
+    val blobA = colors.fox.copy(alpha = if (isDark) 0.68f else 0.72f)
+    val blobB = colors.control.copy(alpha = if (isDark) 0.62f else 0.64f)
+    val blobC = colors.ok.copy(alpha = if (isDark) 0.54f else 0.56f)
 
     Box(
         modifier = modifier
@@ -795,9 +795,9 @@ fun SurfaceMaterial.localizedDescription(
     }
     return when (this) {
         SurfaceMaterial.LiquidGlass -> if (isZh) {
-            "悬浮底栏、浮钮与菜单启用 AGSL 实时透镜折射、边缘色散、立体内阴影与触控光晕（拖动上方预览胶囊即可体验，致谢 @Kyant0/AndroidLiquidGlass）。"
+            "悬浮底栏、浮钮与菜单启用 AGSL 实时透镜折射、边缘色散、立体内阴影与触控光晕，拖动上方预览胶囊即可体验。"
         } else {
-            "Real-time AGSL lens refraction, chromatic dispersion, depth inner shadow, and fingertip bloom on floating chrome — drag the preview pill above to try it (inspired by @Kyant0/AndroidLiquidGlass, Apache-2.0)."
+            "Real-time AGSL lens refraction, chromatic dispersion, depth inner shadow, and fingertip bloom on floating chrome — drag the preview pill above to try it."
         }
         SurfaceMaterial.BackdropBlur -> if (isZh) {
             "仅对悬浮底栏、浮钮与菜单启用实时背景毛玻璃模糊，通透柔和且无边缘折射变形。"

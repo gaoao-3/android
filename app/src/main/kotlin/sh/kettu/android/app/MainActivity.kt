@@ -141,6 +141,7 @@ class MainActivity : AppCompatActivity() {
 
             KettuTheme(
                 appearance = ui.appearance,
+                colorTheme = ui.colorTheme,
                 textSizeStep = ui.textSizeStep,
                 languageVersion = ui.languageVersion,
                 appIcon = ui.appIcon,

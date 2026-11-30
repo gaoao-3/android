@@ -99,6 +99,7 @@ class ShareActivity : AppCompatActivity() {
             val shared by copies.copies.collectAsState()
             KettuTheme(
                 appearance = ui.appearance,
+                colorTheme = ui.colorTheme,
                 textSizeStep = ui.textSizeStep,
                 languageVersion = ui.languageVersion,
                 appIcon = ui.appIcon,

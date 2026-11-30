@@ -27,9 +27,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -536,7 +538,7 @@ internal fun AboutSettingsSubScreen(
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
         appendLine("OS: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         appendLine("ABI: ${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
-        appendLine("Language: ${ui.language} | Appearance: ${ui.appearance.key}")
+        appendLine("Language: ${ui.language} | Appearance: ${ui.appearance.key} | Theme: ${ui.colorTheme.key}")
         appendLine("Local mode: ${ui.localMode} | Relay enabled: ${ui.relayEnabled}")
         appendLine("Signed in: ${accountStatus is AccountStatus.SignedIn}")
         appendLine("Paired computers: ${ui.hosts.size}" + if (hostVersions.isNotEmpty()) " (host versions: ${hostVersions.joinToString(", ")})" else "")
@@ -765,6 +767,8 @@ internal fun AboutSettingsSubScreen(
             "OkHttp" to "Apache-2.0",
             "Coil" to "Apache-2.0",
             "ZXing" to "Apache-2.0",
+            "AndroidLiquidGlass (Kyant0)" to "Apache-2.0",
+            "Kettu Themes (Catppuccin, Gruvbox, Nord, Rosé Pine, Solarized, Tokyo Night)" to "MIT",
             "Mermaid & KaTeX" to "MIT",
             "JetBrains Mono & Source Serif 4" to "OFL-1.1",
             "Hugeicons" to "MIT",
@@ -780,7 +784,10 @@ internal fun AboutSettingsSubScreen(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     licenses.forEach { (lib, license) ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),

@@ -102,6 +102,8 @@ import sh.kettu.android.system.FrameRateMode
 import sh.kettu.android.system.KettuAppIcon
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.KettuBrandIcon
+import sh.kettu.android.theme.KettuColorTheme
+import sh.kettu.android.theme.KettuColors
 import sh.kettu.android.theme.previewDrawableRes
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -1090,7 +1092,11 @@ fun YouScreen(
                     SettingsItemRow(
                         title = KettuStrings.t("Appearance"),
                         icon = KettuIcon.Appearance,
-                        value = ui.appearance.localizedName(),
+                        value = if (ui.colorTheme == KettuColorTheme.Default) {
+                            ui.appearance.localizedName()
+                        } else {
+                            "${ui.colorTheme.localizedName()} · ${ui.appearance.localizedName()}"
+                        },
                         showChevron = true,
                         onClick = { onNavigate(AppRoute.YouPage(YouSubPage.Appearance)) },
                     )
@@ -3258,10 +3264,57 @@ private fun AppearanceSettingsSubScreen(
                         AppearanceMode.entries.forEach { mode ->
                             AppearancePreviewCard(
                                 mode = mode,
+                                colorTheme = ui.colorTheme,
                                 selected = ui.appearance == mode,
                                 onClick = { app.setAppearance(mode) },
                                 modifier = Modifier.weight(1f),
                             )
+                        }
+                    }
+                }
+            }
+
+            // 1.25. 主题配色（默认 + KettuAI/themes 7 套官方双极性主题）
+            item(key = "app_color_theme") {
+                val isZh = KettuStrings.isChinese()
+                val previewDark = colors.isDark
+                SettingsGroupSection(
+                    header = if (isZh) "主题配色" else "Color theme",
+                    headerTrailing = {
+                        Text(
+                            text = ui.colorTheme.localizedName(isZh),
+                            style = KettuType.facts,
+                            color = colors.ink3,
+                        )
+                    },
+                    footer = if (isZh) {
+                        "每套配色均包含成对的浅色与深色方案，会随上方颜色模式自动切换。"
+                    } else {
+                        "Every theme ships paired light and dark palettes that follow your color mode above."
+                    },
+                    contentPadding = PaddingValues(12.dp),
+                ) {
+                    val rows = remember { KettuColorTheme.entries.chunked(2) }
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        rows.forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                pair.forEach { theme ->
+                                    ColorThemePreviewCard(
+                                        theme = theme,
+                                        previewDark = previewDark,
+                                        selected = ui.colorTheme == theme,
+                                        isZh = isZh,
+                                        onClick = { app.setColorTheme(theme) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
                         }
                     }
                 }
@@ -3521,15 +3574,124 @@ private fun AppearanceSettingsSubScreen(
     }
 }
 
-/** 迷你外观预览卡片：System 对角斜切浅色与深色，Light 纯白，Dark 纯炭黑。 */
+/** 主题配色预览卡片：以当前明暗极性实时预览每套 KettuAI/themes 色板的底色、卡片与语义强调色。 */
+@Composable
+private fun ColorThemePreviewCard(
+    theme: KettuColorTheme,
+    previewDark: Boolean,
+    selected: Boolean,
+    isZh: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeColors = Palette.colors
+    val preview = remember(theme, previewDark) { theme.colors(isDark = previewDark) }
+    val outerShape = RoundedCornerShape(13.dp)
+    val swatchShape = RoundedCornerShape(9.dp)
+
+    Column(
+        modifier = modifier
+            .clip(outerShape)
+            .background(if (selected) activeColors.controlTint else activeColors.subtle.copy(alpha = 0.55f))
+            .border(
+                width = if (selected) 1.5.dp else 0.5.dp,
+                color = if (selected) activeColors.control else activeColors.line,
+                shape = outerShape,
+            )
+            .clickable(onClick = onClick)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        // Mini themed UI card swatch
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clip(swatchShape)
+                .background(preview.desk)
+                .border(0.5.dp, preview.lineStrong, swatchShape)
+                .padding(6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(preview.card)
+                    .border(0.5.dp, preview.line, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(preview.fox),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.78f)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(preview.ink.copy(alpha = 0.85f)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.54f)
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(preview.ink3.copy(alpha = 0.65f)),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(preview.control))
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(preview.ok))
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(preview.merged))
+                }
+            }
+        }
+
+        // Theme title + active check indicator
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = theme.localizedName(isZh),
+                style = KettuType.facts.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = if (selected) activeColors.ink else activeColors.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected) {
+                KettuIconView(icon = KettuIcon.Check, size = 14.dp, tint = activeColors.control)
+            }
+        }
+    }
+}
+
+/** 迷你外观预览卡片：System 对角斜切浅色与深色，Light 纯浅色，Dark 纯深色，实时映射所选配色主题。 */
 @Composable
 private fun AppearancePreviewCard(
     mode: AppearanceMode,
+    colorTheme: KettuColorTheme,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val lightPreview = remember(colorTheme) { colorTheme.colors(isDark = false) }
+    val darkPreview = remember(colorTheme) { colorTheme.colors(isDark = true) }
     val cardShape = RoundedCornerShape(14.dp)
     val diagonalBottomRight = remember {
         GenericShape { size, _ ->
@@ -3566,13 +3728,13 @@ private fun AppearancePreviewCard(
         ) {
             when (mode) {
                 AppearanceMode.System -> {
-                    MiniPhoneSkeleton(dark = false)
+                    MiniPhoneSkeleton(palette = lightPreview)
                     Box(modifier = Modifier.fillMaxSize().clip(diagonalBottomRight)) {
-                        MiniPhoneSkeleton(dark = true)
+                        MiniPhoneSkeleton(palette = darkPreview)
                     }
                 }
-                AppearanceMode.Light -> MiniPhoneSkeleton(dark = false)
-                AppearanceMode.Dark -> MiniPhoneSkeleton(dark = true)
+                AppearanceMode.Light -> MiniPhoneSkeleton(palette = lightPreview)
+                AppearanceMode.Dark -> MiniPhoneSkeleton(palette = darkPreview)
             }
         }
 
@@ -3598,14 +3760,14 @@ private fun AppearancePreviewCard(
 
 /** 绘制迷你版 Kettu 首页轮廓（顶栏、问候条、3 条会话行含狐狸橙状态点、悬浮底栏与新建圆钮）。 */
 @Composable
-private fun MiniPhoneSkeleton(dark: Boolean) {
-    val bg = if (dark) Color(0xFF141416) else Color(0xFFFFFFFF)
-    val ink = if (dark) Color.White.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.78f)
-    val line = if (dark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.14f)
-    val sub = if (dark) Color(0xFF2A2A2D) else Color(0xFFEEEEF0)
-    val bar = if (dark) Color(0xFF343438).copy(alpha = 0.92f) else Color.White.copy(alpha = 0.92f)
-    val edge = if (dark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.10f)
-    val fox = Color(0xFFF2581B)
+private fun MiniPhoneSkeleton(palette: KettuColors) {
+    val bg = palette.app
+    val ink = palette.ink.copy(alpha = 0.85f)
+    val line = palette.ink2.copy(alpha = 0.28f)
+    val sub = palette.subtle
+    val bar = palette.card.copy(alpha = 0.94f)
+    val edge = palette.lineStrong
+    val fox = palette.fox
 
     Box(
         modifier = Modifier
