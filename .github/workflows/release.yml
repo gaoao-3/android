@@ -2,13 +2,16 @@ name: Release
 
 on:
   push:
-    tags: ['v*']
+    tags:
+      - 'v*'
+      - '!*-fluid*'
 
 permissions:
   contents: write
 
 jobs:
   release:
+    if: github.repository == 'KettuAI/android'
     name: Release
     runs-on: ubuntu-latest
     timeout-minutes: 30
