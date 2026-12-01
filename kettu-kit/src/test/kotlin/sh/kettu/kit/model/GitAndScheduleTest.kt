@@ -194,9 +194,32 @@ class GitAndScheduleTest {
 
         val dayTotals = cal.dayTotals(summary, starts, agent = null)
         val figs = cal.figures(dayTotals, range, UsageMetric.TOKENS, UsageScope.COMPUTER)
-        assertEquals(7000, figs.tokens)
+        assertEquals(7000L, figs.tokens)
         assertEquals(3, figs.activeDays)
         assertEquals(3, cal.streaks(dayTotals, range, today).current)
+
+        // Verify 64-bit Long token counts do not overflow past Int.MAX_VALUE (2.14B)
+        val hugeSummary = UsageSummary(
+            days = listOf(
+                DayUsage(
+                    day = 4,
+                    agentId = "antigravity",
+                    parts = TokenParts(input = 200_000_000L, output = 50_000_000L, cacheRead = 1_500_000_000L, cost = 310.0, cacheSaved = 1400.0, requests = 6000),
+                ),
+                DayUsage(
+                    day = 5,
+                    agentId = "antigravity",
+                    parts = TokenParts(input = 250_000_000L, output = 60_000_000L, cacheRead = 1_600_000_000L, cost = 313.9, cacheSaved = 1530.0, requests = 7771),
+                ),
+            ),
+            agents = listOf("antigravity"),
+        )
+        val hugeDayTotals = cal.dayTotals(hugeSummary, starts, agent = null)
+        val hugeFigs = cal.figures(hugeDayTotals, range, UsageMetric.COST, UsageScope.COMPUTER)
+        assertEquals(3_660_000_000L, hugeFigs.tokens)
+        assertEquals(3_660_000_000L, hugeFigs.parts.total)
+        assertNotNull(hugeFigs.cacheShare)
+        assertTrue(hugeFigs.cacheShare!! > 0.85)
 
         val trend = cal.trend(dayTotals, range)
         assertEquals(TrendUnit.DAY, trend.unit)

@@ -151,6 +151,7 @@ import sh.kettu.kit.model.listedAgents
 import sh.kettu.kit.model.planName
 import sh.kettu.kit.model.planTier
 import sh.kettu.kit.model.resetsSoon
+import sh.kettu.kit.model.scope
 import sh.kettu.kit.model.total
 import java.time.DayOfWeek
 import java.time.Instant
@@ -343,12 +344,12 @@ private fun mergeUsageSummaries(summaries: List<UsageSummary>): UsageSummary {
 /** 合并多台主机的 UsageTotal。 */
 private fun mergeUsageTotals(totals: List<UsageTotal>): UsageTotal {
     if (totals.isEmpty()) return UsageTotal()
-    val byAgent = LinkedHashMap<String, Int>()
-    var total = 0
+    val byAgent = LinkedHashMap<String, Long>()
+    var total = 0L
     var requests = 0
     var turns = 0
     var cost: Double? = null
-    var unpriced = 0
+    var unpriced = 0L
     var saved = 0.0
     for (t in totals) {
         total += t.total
@@ -358,7 +359,7 @@ private fun mergeUsageTotals(totals: List<UsageTotal>): UsageTotal {
         unpriced += t.unpricedTokens
         saved += t.cacheSaved
         for ((k, v) in t.byAgent) {
-            byAgent[k] = (byAgent[k] ?: 0) + v
+            byAgent[k] = (byAgent[k] ?: 0L) + v
         }
     }
     return UsageTotal(
@@ -372,9 +373,9 @@ private fun mergeUsageTotals(totals: List<UsageTotal>): UsageTotal {
     )
 }
 
-/** Top time-range segmented control presets (1D / 7D / 30D / 90D / Year / Custom). */
+/** Top time-range segmented control presets (1D / 7D / 30D / 90D / Custom; Past year lives in Custom). */
 private enum class UsageRangeSegment {
-    D1, D7, D30, D90, YEAR, CUSTOM
+    D1, D7, D30, D90, CUSTOM
 }
 
 private const val USAGE_PREFS_NAME = "kettu_usage_prefs"
@@ -626,7 +627,6 @@ fun UsageTabScreen(
         UsageRange.Days(7) -> UsageRangeSegment.D7
         UsageRange.Days(30) -> UsageRangeSegment.D30
         UsageRange.Days(90) -> UsageRangeSegment.D90
-        UsageRange.Days(365) -> UsageRangeSegment.YEAR
         else -> UsageRangeSegment.CUSTOM
     }
 
@@ -732,6 +732,13 @@ fun UsageTabScreen(
                             KettuSectionHeader(
                                 title = trU(isZh, "Plan limits", "套餐限额"),
                                 count = planCards.size,
+                                trailing = {
+                                    Text(
+                                        text = trU(isZh, "Quota used", "已用占比"),
+                                        style = KettuType.tag,
+                                        color = colors.ink3,
+                                    )
+                                },
                             )
                             PlanLimitsGrid(
                                 cards = planCards,
@@ -746,7 +753,7 @@ fun UsageTabScreen(
                     }
                 }
 
-                // 2. 时间范围分段条（1D / 7D / 30D / 90D / Year / Custom）+ 当前区间标签
+                // 2. 时间范围分段条（1D / 7D / 30D / 90D / Custom，全年移入自定义弹窗）+ 当前区间标签
                 item(key = "range_controls", contentType = "range_controls") {
                     Column(
                         modifier = Modifier
@@ -760,8 +767,7 @@ fun UsageTabScreen(
                                 UsageRangeSegment.D7 to "7D",
                                 UsageRangeSegment.D30 to "30D",
                                 UsageRangeSegment.D90 to "90D",
-                                UsageRangeSegment.YEAR to trU(isZh, "Year", "全年"),
-                                UsageRangeSegment.CUSTOM to trU(isZh, "Custom", "自定"),
+                                UsageRangeSegment.CUSTOM to trU(isZh, "Custom", "自定义"),
                             ),
                             selected = activeSegment,
                             onSelect = { seg ->
@@ -781,10 +787,6 @@ fun UsageTabScreen(
                                     }
                                     UsageRangeSegment.D90 -> {
                                         usageRange = UsageRange.Days(90)
-                                        saveUsageRangePreset(app.context, usageRange)
-                                    }
-                                    UsageRangeSegment.YEAR -> {
-                                        usageRange = UsageRange.Days(365)
                                         saveUsageRangePreset(app.context, usageRange)
                                     }
                                     UsageRangeSegment.CUSTOM -> showCustomRangeSheet = true
@@ -883,7 +885,7 @@ fun UsageTabScreen(
                         rangeTotal = rangeTotal,
                         scope = usageScope,
                         isOneDay = isOneDay,
-                        loading = loading && figures.tokens == 0,
+                        loading = loading && figures.tokens == 0L,
                         isZh = isZh,
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
@@ -1179,8 +1181,10 @@ fun UsageTabScreen(
             cal = cal,
             todayMs = todayMs,
             currentRange = activeDayRange,
+            currentUsageRange = usageRange,
             isZh = isZh,
             onApply = { chosen ->
+                selectedTrendIndex = null
                 usageRange = chosen
                 saveUsageRangePreset(app.context, chosen)
                 showCustomRangeSheet = false
@@ -1321,11 +1325,6 @@ private fun PlanLimitCardView(
 ) {
     val colors = Palette.colors
     val groups = remember(card.limits, nowMs) { card.limits.cardGroups(nowMs) }
-    val primaryGroup = groups.firstOrNull()
-    val extraGroups = groups.drop(1)
-    val ratios = remember(primaryGroup) {
-        primaryGroup?.windows?.map { it.percent / 100f }.orEmpty()
-    }
     val hasReached = remember(groups) { groups.any { g -> g.windows.any { it.reached } } }
 
     KettuCard(
@@ -1369,67 +1368,69 @@ private fun PlanLimitCardView(
                 }
             }
 
-            // 中部限额环与窗口行
-            if (primaryGroup != null) {
-                if (isWide && extraGroups.isNotEmpty()) {
-                    // 通栏多模型分组：左半主套餐 + 右半单模型窗口
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            ConcentricLimitRings(ratios = ratios, size = 44.dp, strokeWidth = 4.5.dp)
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                primaryGroup.windows.forEach { w ->
-                                    CompactWindowLine(w, nowMs, isZh)
-                                }
+            // 中部限额环与窗口行（每组保留自己的模型分组标题与独立同心环）
+            if (groups.isNotEmpty()) {
+                val showGroupHeaders = groups.size > 1 || groups.first().scope != null
+                if (isWide && groups.size > 1) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        groups.chunked(2).forEachIndexed { rowIdx, pair ->
+                            if (rowIdx > 0) {
+                                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                             }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .width(0.5.dp)
-                                .height(46.dp)
-                                .background(colors.line),
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            extraGroups.take(2).forEach { grp ->
-                                grp.windows.take(2).forEach { w ->
-                                    CompactWindowLine(w, nowMs, isZh, prefix = grp.scope)
+                            if (pair.size == 2) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    PlanLimitGroupBlock(
+                                        group = pair[0],
+                                        nowMs = nowMs,
+                                        isZh = isZh,
+                                        showHeader = showGroupHeaders,
+                                        ringSize = 38.dp,
+                                        strokeWidth = 4.dp,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(0.5.dp)
+                                            .height(54.dp)
+                                            .background(colors.line),
+                                    )
+                                    PlanLimitGroupBlock(
+                                        group = pair[1],
+                                        nowMs = nowMs,
+                                        isZh = isZh,
+                                        showHeader = showGroupHeaders,
+                                        ringSize = 38.dp,
+                                        strokeWidth = 4.dp,
+                                        modifier = Modifier.weight(1f),
+                                    )
                                 }
+                            } else {
+                                PlanLimitGroupBlock(
+                                    group = pair[0],
+                                    nowMs = nowMs,
+                                    isZh = isZh,
+                                    showHeader = showGroupHeaders,
+                                    ringSize = 42.dp,
+                                    strokeWidth = 4.2.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                         }
                     }
                 } else {
-                    Row(
+                    PlanLimitGroupBlock(
+                        group = groups.first(),
+                        nowMs = nowMs,
+                        isZh = isZh,
+                        showHeader = showGroupHeaders,
+                        ringSize = if (isWide) 46.dp else 38.dp,
+                        strokeWidth = if (isWide) 4.5.dp else 3.8.dp,
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        ConcentricLimitRings(
-                            ratios = ratios,
-                            size = if (isWide) 46.dp else 38.dp,
-                            strokeWidth = if (isWide) 4.5.dp else 3.8.dp,
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            primaryGroup.windows.take(2).forEach { w ->
-                                CompactWindowLine(w, nowMs, isZh)
-                            }
-                        }
-                    }
+                    )
                 }
             }
 
@@ -1489,11 +1490,59 @@ private fun PlanLimitCardView(
 }
 
 @Composable
+private fun PlanLimitGroupBlock(
+    group: CardGroup,
+    nowMs: Double,
+    isZh: Boolean,
+    showHeader: Boolean,
+    ringSize: androidx.compose.ui.unit.Dp,
+    strokeWidth: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val shownWindows = remember(group.windows) { group.windows.take(2) }
+    val ratios = remember(shownWindows) { shownWindows.map { it.percent / 100f } }
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (showHeader) {
+            Text(
+                text = group.scope ?: trU(isZh, "All models", "全部模型"),
+                style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ConcentricLimitRings(
+                ratios = ratios,
+                size = ringSize,
+                strokeWidth = strokeWidth,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                shownWindows.forEach { w ->
+                    CompactWindowLine(w, nowMs, isZh)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun CompactWindowLine(
     window: CardWindow,
     nowMs: Double,
     isZh: Boolean,
-    prefix: String? = null,
 ) {
     val colors = Palette.colors
     val pctColor = when (window.level) {
@@ -1501,8 +1550,13 @@ private fun CompactWindowLine(
         PlanLimitLevel.WARN -> colors.planWarnText
         PlanLimitLevel.OK -> colors.ink
     }
-    val shortTitle = prefix ?: shortWindowLabel(window.limit, isZh)
+    val shortTitle = shortWindowLabel(window.limit, isZh)
     val resetText = window.limit.resetsAt?.let { formatResetShort(it, nowMs, isZh) }
+    val valueText = if (window.reached) {
+        trU(isZh, "Limit", "已用尽")
+    } else {
+        "${window.percent}%"
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
         Row(
@@ -1519,7 +1573,7 @@ private fun CompactWindowLine(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "${window.percent}%",
+                text = valueText,
                 style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
                 color = pctColor,
             )
@@ -1528,7 +1582,7 @@ private fun CompactWindowLine(
             Text(
                 text = resetText,
                 style = KettuType.tag.copy(fontSize = 10.sp),
-                color = colors.faint,
+                color = colors.ink3,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1664,7 +1718,7 @@ private fun OverviewMetricsCard(
                         horizontalArrangement = Arrangement.spacedBy(1.5.dp),
                     ) {
                         segments.forEach { seg ->
-                            val weight = (seg.tokens.toFloat() / totalForBar.toFloat()).coerceAtLeast(0.015f)
+                            val weight = (seg.tokens.toDouble() / totalForBar.toDouble()).toFloat().coerceAtLeast(0.015f)
                             Box(
                                 modifier = Modifier
                                     .weight(weight)
@@ -1718,7 +1772,7 @@ private fun OverviewMetricsCard(
 
 private data class TokenSegment(
     val label: String,
-    val tokens: Int,
+    val tokens: Long,
     val color: Color,
 )
 
@@ -3368,7 +3422,7 @@ private fun PlanWindowDetailRow(
                 modifier = Modifier.weight(1f),
             ) {
                 Text(
-                    text = window.limit.label.ifBlank { shortWindowLabel(window.limit, isZh) },
+                    text = localizedDetailWindowLabel(window.limit, isZh),
                     style = KettuType.rowTitle,
                     color = colors.ink,
                     maxLines = 1,
@@ -3381,7 +3435,7 @@ private fun PlanWindowDetailRow(
                 }
             }
             Text(
-                text = "${window.percent}%",
+                text = trU(isZh, "${window.percent}% used", "已用 ${window.percent}%"),
                 style = KettuType.mono.copy(fontWeight = FontWeight.SemiBold),
                 color = pctTextColor,
             )
@@ -3435,6 +3489,7 @@ private fun CustomDateRangeSheet(
     cal: UsageCalendar,
     todayMs: Double,
     currentRange: DayRange,
+    currentUsageRange: UsageRange,
     isZh: Boolean,
     onApply: (UsageRange) -> Unit,
     onDismiss: () -> Unit,
@@ -3475,7 +3530,7 @@ private fun CustomDateRangeSheet(
                 color = colors.ink,
             )
 
-            // 快捷预设胶囊（今天 / 全部时间 / 昨天 / 本周 / 上周 / 本月 / 上月 / 今年）
+            // 快捷预设胶囊（过去一年 / 全部时间 / 今天 / 昨天 / 本周 / 上周 / 本月 / 上月 / 今年）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3483,14 +3538,19 @@ private fun CustomDateRangeSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 SmallOptionPill(
-                    label = trU(isZh, "Today", "今天"),
-                    selected = false,
-                    onClick = { onApply(UsageRange.Days(1)) },
+                    label = trU(isZh, "Past year", "全年"),
+                    selected = currentUsageRange == UsageRange.Days(365),
+                    onClick = { onApply(UsageRange.Days(365)) },
                 )
                 SmallOptionPill(
                     label = trU(isZh, "All time", "全部时间"),
-                    selected = false,
+                    selected = currentUsageRange == UsageRange.All,
                     onClick = { onApply(UsageRange.All) },
+                )
+                SmallOptionPill(
+                    label = trU(isZh, "Today", "今天"),
+                    selected = currentUsageRange == UsageRange.Days(1),
+                    onClick = { onApply(UsageRange.Days(1)) },
                 )
                 presets.forEach { preset ->
                     val label = when (preset.period) {
@@ -3501,9 +3561,12 @@ private fun CustomDateRangeSheet(
                         UsagePreset.Period.LAST_MONTH -> trU(isZh, "Last month", "上月")
                         UsagePreset.Period.THIS_YEAR -> trU(isZh, "This year", "今年")
                     }
+                    val isPresetSelected = currentUsageRange is UsageRange.Custom &&
+                        currentUsageRange.from == preset.from &&
+                        currentUsageRange.to == preset.to
                     SmallOptionPill(
                         label = label,
-                        selected = false,
+                        selected = isPresetSelected,
                         onClick = { onApply(UsageRange.Custom(preset.from, preset.to)) },
                     )
                 }
@@ -4116,12 +4179,44 @@ private fun formatMetricValue(value: Double, metric: UsageMetric, scope: UsageSc
         UsageMetric.Kind.REQUESTS, UsageMetric.Kind.TURNS -> formatInteger(value.roundToInt())
     }
 
-private fun shortWindowLabel(limit: PlanLimit, isZh: Boolean): String = when (limit.window) {
-    "five_hour", "rolling" -> trU(isZh, "5-hour", "5 小时")
-    "seven_day", "weekly" -> trU(isZh, "7-day", "7 天")
-    "monthly" -> trU(isZh, "Monthly", "月度")
-    "annual" -> trU(isZh, "Annual", "年度")
-    else -> limit.label.substringBefore(" · ").ifBlank { limit.window }
+private val COUNTED_WINDOW_REGEX = Regex("""^(\d+)_(minute|hour|day)(?:_.*)?$""")
+
+private fun shortWindowLabel(limit: PlanLimit, isZh: Boolean): String {
+    val w = limit.window
+    return when {
+        w == "five_hour" || w == "rolling" || w.startsWith("five_hour_") ->
+            trU(isZh, "5-hour", "5 小时")
+        w == "seven_day" || w == "weekly" || w.startsWith("seven_day_") ->
+            trU(isZh, "7-day", "7 天")
+        w == "monthly" || w.startsWith("monthly_") ->
+            trU(isZh, "Monthly", "月度")
+        w == "annual" || w.startsWith("annual_") ->
+            trU(isZh, "Annual", "年度")
+        else -> {
+            val counted = COUNTED_WINDOW_REGEX.find(w)
+            if (counted != null) {
+                val n = counted.groupValues[1]
+                when (counted.groupValues[2]) {
+                    "minute" -> trU(isZh, "${n}m", "$n 分钟")
+                    "hour" -> trU(isZh, "${n}h", "$n 小时")
+                    "day" -> trU(isZh, "${n}d", "$n 天")
+                    else -> limit.label.substringBefore(" · ").ifBlank { w }
+                }
+            } else {
+                limit.label.substringBefore(" · ").ifBlank { w }
+            }
+        }
+    }
+}
+
+private fun localizedDetailWindowLabel(limit: PlanLimit, isZh: Boolean): String {
+    val period = shortWindowLabel(limit, isZh)
+    val suffix = limit.label.substringAfter(" · ", missingDelimiterValue = "").trim()
+    return if (suffix.isNotEmpty() && limit.scope == null) {
+        "$period · $suffix"
+    } else {
+        period
+    }
 }
 
 private fun formatResetShort(resetsAtMs: Double, nowMs: Double, isZh: Boolean): String {
