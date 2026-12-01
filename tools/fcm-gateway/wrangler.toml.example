@@ -1,0 +1,7 @@
+name = "kettu-fcm-gateway"
+main = "worker.mjs"
+compatibility_date = "2025-05-01"
+
+[vars]
+# Set this to your custom domain (required for direct access from China):
+# PUBLIC_ORIGIN = "https://push.yourdomain.com"

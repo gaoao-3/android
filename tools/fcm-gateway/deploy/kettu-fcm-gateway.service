@@ -1,0 +1,28 @@
+[Unit]
+Description=Kettu End-to-End Encrypted FCM Push Gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kettu-push
+Group=kettu-push
+WorkingDirectory=/opt/kettu-fcm-gateway
+ExecStart=/usr/bin/node /opt/kettu-fcm-gateway/server.mjs
+Restart=always
+RestartSec=3
+
+Environment=HOST=127.0.0.1
+Environment=PORT=8787
+Environment=PUBLIC_ORIGIN=https://push.yourdomain.com
+Environment=FIREBASE_SERVICE_ACCOUNT_PATH=/etc/kettu-fcm-gateway/firebase-adminsdk.json
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/etc/kettu-fcm-gateway
+
+[Install]
+WantedBy=multi-user.target
