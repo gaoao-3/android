@@ -138,12 +138,11 @@ jobs:
           VERSION_CODE=$(sed -n 's/^ *versionCode *= *\([0-9]*\).*$/\1/p' app/build.gradle.kts)
           CUSTOM_TAG="${{ inputs.release_tag }}"
           TAG="${CUSTOM_TAG:-v${VERSION_NAME}}"
-          APK_NAME="Kettu-${VERSION_NAME}-release.apk"
+          APK_NAME="Kettu.apk"
 
           mkdir -p build/fluid-release
           cp app/build/outputs/apk/release/app-release.apk "build/fluid-release/${APK_NAME}"
-          cp app/build/outputs/apk/release/app-release.apk "build/fluid-release/Kettu.apk"
-          (cd build/fluid-release && sha256sum "${APK_NAME}" Kettu.apk > SHA256SUMS.txt)
+          (cd build/fluid-release && sha256sum "${APK_NAME}" > SHA256SUMS.txt)
           SHA256=$(awk -v f="${APK_NAME}" '$2 == f {print $1; exit}' build/fluid-release/SHA256SUMS.txt)
           SIZE_BYTES=$(stat -c%s "build/fluid-release/${APK_NAME}")
           PUBLISHED_AT_MS=$(($(date +%s) * 1000))
@@ -157,7 +156,7 @@ jobs:
           - **Commit**: \`${SHORT_SHA}\`
           - **Version**: \`${VERSION_NAME}\` (\`versionCode ${VERSION_CODE}\`)
           - **Package**: \`sh.kettu.android\`
-          - **APK**: \`${APK_NAME}\` (alias: \`Kettu.apk\`)
+          - **APK**: \`${APK_NAME}\`
           - **SHA-256**: \`${SHA256}\`
 
           ### Recent Changes
@@ -197,7 +196,6 @@ jobs:
         with:
           name: Kettu-${{ steps.meta.outputs.version_name }}-release
           path: |
-            build/fluid-release/${{ steps.meta.outputs.apk_name }}
             build/fluid-release/Kettu.apk
             build/fluid-release/latest.json
             build/fluid-release/SHA256SUMS.txt
@@ -212,7 +210,7 @@ jobs:
           set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
           VERSION_NAME="${{ steps.meta.outputs.version_name }}"
-          APK_NAME="${{ steps.meta.outputs.apk_name }}"
+          LEGACY_APK="Kettu-${VERSION_NAME}-release.apk"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" \
@@ -221,14 +219,13 @@ jobs:
               --prerelease=false \
               --latest
             gh release upload "$TAG" \
-              "build/fluid-release/${APK_NAME}" \
               build/fluid-release/Kettu.apk \
               build/fluid-release/latest.json \
               build/fluid-release/SHA256SUMS.txt \
               --clobber
+            gh release delete-asset "$TAG" "$LEGACY_APK" --yes >/dev/null 2>&1 || true
           else
             gh release create "$TAG" \
-              "build/fluid-release/${APK_NAME}" \
               build/fluid-release/Kettu.apk \
               build/fluid-release/latest.json \
               build/fluid-release/SHA256SUMS.txt \
