@@ -69,12 +69,15 @@ Kettu Android 版开源免费，内置应用内在线更新。局域网或 VPN �
 
 需配合电脑端 [Kettu 桌面应用](https://github.com/KettuAI/Kettu/releases/latest)（macOS、Windows、Linux）或服务器无头 Daemon 使用。在电脑端打开 **设置 › 远程访问 › 添加设备**，手机扫码即可快速配对。
 
-### 开启离线 FCM 推送（无头 Daemon 一键同步）
+### 配套无头 Daemon 增强版与离线 FCM 推送
 
-如需在关闭 App / 杀后台时接收端到端加密的 FCM 离线推送，在运行**无头版 Kettu Daemon** 的电脑上执行一行脚本，即可接入自动跟进上游构建的 [`gaoao-3/Kettu` (`fcm-daemon-latest`)](https://github.com/gaoao-3/Kettu/releases/tag/fcm-daemon-latest)：
+本 Fork 的远程 Daemon 检查更新与一键升级已直接对接 [`gaoao-3/Kettu`](https://github.com/gaoao-3/Kettu/releases/latest)（全量无头 Daemon 包，含端到端加密 Android FCM 离线推送，每日自动同步上游）：
 
 ```sh
-# Linux / macOS — 安装补丁并开启后台监听（官方 Kettu 升级后自动重新打补丁）
+# Linux / macOS（推荐）— 安装全量 Fork 无头 Daemon（自动校验 SHA-256、备份原版并保留 node-pty）
+curl -fsSL https://github.com/gaoao-3/Kettu/releases/latest/download/install-fork-daemon.sh | bash
+
+# 或仅热补丁 remote-host.cjs（不中断当前运行中的 Agent 会话，并安装升级监听）
 curl -fsSL https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install-fcm-daemon.sh | bash -s -- --install-watcher
 ```
 
@@ -83,7 +86,7 @@ curl -fsSL https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/
 irm https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install-fcm-daemon.ps1 | iex
 ```
 
-> 仅针对无头 Daemon（`versions/<版本>/daemon/remote-host.cjs`）生效，首次替换会自动备份原版且不打断当前运行中的 Agent 会话。一加 ColorOS / 澎湃 OS / OriginOS 用户请在 App 内 **你 › 通知 › 后台唤醒与耗电权限** 中开启允许自启动、关联启动与完全后台行为。
+> 首次部署会自动备份原版并支持 `--restore` 一键回滚。一加 ColorOS / 澎湃 OS / OriginOS 用户请在 App 内 **你 › 通知 › 后台唤醒与耗电权限** 中开启允许自启动、关联启动与完全后台行为。
 
 ## 核心体验
 

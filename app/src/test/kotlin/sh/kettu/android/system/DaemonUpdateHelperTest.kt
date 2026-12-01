@@ -23,19 +23,46 @@ class DaemonUpdateHelperTest {
     }
 
     @Test
+    fun parsesForkLatestJsonPayload() {
+        val payload = """
+            {
+              "version": "0.1.42-fluid1",
+              "tag": "v0.1.42-fluid1",
+              "releaseUrl": "https://github.com/gaoao-3/Kettu/releases/tag/v0.1.42-fluid1",
+              "notes": "- Full headless daemon bundle\n- Android E2EE FCM push"
+            }
+        """.trimIndent()
+        val parsed = DaemonUpdateHelper.parseLatestJson(payload, nowMs = 5678L)
+        assertNotNull(parsed)
+        assertEquals("0.1.42-fluid1", parsed!!.latestVersion)
+        assertEquals("https://github.com/gaoao-3/Kettu/releases/tag/v0.1.42-fluid1", parsed.releaseUrl)
+        assertTrue(parsed.releaseNotes!!.contains("Full headless daemon bundle"))
+        assertEquals(5678L, parsed.checkedAtMs)
+    }
+
+    @Test
     fun parsesGitHubReleaseJsonPayload() {
         val payload = """
             {
-              "tag_name": "v0.1.37",
-              "html_url": "https://github.com/KettuAI/Kettu/releases/tag/v0.1.37",
+              "tag_name": "v0.1.42-fluid1",
+              "html_url": "https://github.com/gaoao-3/Kettu/releases/tag/v0.1.42-fluid1",
               "body": "### What's Changed\n- Fix web boot order"
             }
         """.trimIndent()
         val parsed = DaemonUpdateHelper.parseGitHubReleaseJson(payload, nowMs = 1234L)
         assertNotNull(parsed)
-        assertEquals("0.1.37", parsed!!.latestVersion)
-        assertEquals("https://github.com/KettuAI/Kettu/releases/tag/v0.1.37", parsed.releaseUrl)
+        assertEquals("0.1.42-fluid1", parsed!!.latestVersion)
+        assertEquals("https://github.com/gaoao-3/Kettu/releases/tag/v0.1.42-fluid1", parsed.releaseUrl)
         assertTrue(parsed.releaseNotes!!.contains("Fix web boot order"))
+    }
+
+    @Test
+    fun buildsForkInstallShellCommandWithMarkerAndTempFile() {
+        val cmd = DaemonUpdateHelper.buildUpdateShellCommand()
+        assertTrue(cmd.contains(DaemonUpdateHelper.OUTPUT_START_MARKER))
+        assertTrue(cmd.contains(DaemonUpdateHelper.FORK_INSTALL_SCRIPT_URL))
+        assertTrue(cmd.contains("mktemp"))
+        assertTrue(cmd.contains("kettu update"))
     }
 
     @Test
@@ -49,13 +76,15 @@ class DaemonUpdateHelperTest {
     fun detectsAvailableUpdateOnlyWhenLatestIsNewer() {
         val state = DaemonUpdateState(
             latest = DaemonReleaseCheck(
-                latestVersion = "0.1.37",
-                releaseUrl = "https://github.com/KettuAI/Kettu/releases/tag/v0.1.37",
+                latestVersion = "0.1.42-fluid2",
+                releaseUrl = "https://github.com/gaoao-3/Kettu/releases/tag/v0.1.42-fluid2",
             ),
         )
-        assertTrue(state.hasUpdateFor("0.1.36"))
-        assertFalse(state.hasUpdateFor("0.1.37"))
-        assertFalse(state.hasUpdateFor("0.1.38"))
+        assertTrue(state.hasUpdateFor("0.1.40"))
+        assertTrue(state.hasUpdateFor("0.1.42-fluid1"))
+        assertFalse(state.hasUpdateFor("0.1.42-fluid2"))
+        assertFalse(state.hasUpdateFor("0.1.42-fluid10"))
+        assertFalse(state.hasUpdateFor("0.1.43"))
     }
 
     @Test

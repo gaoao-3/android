@@ -69,12 +69,15 @@ Kettu for Android is free and open source, with built-in in-app updates. Everyth
 
 Requires [Kettu on your computer](https://github.com/KettuAI/Kettu/releases/latest) (macOS, Windows, Linux desktop app, or headless daemon on a server). Open **Settings › Remote access › Add device** on your computer and scan the QR code to pair.
 
-### Enabling Offline FCM Push (Headless Daemon)
+### Companion Fork Headless Daemon & Offline FCM Push
 
-To receive end-to-end encrypted FCM offline notifications while Kettu is closed, patch your installed **headless Kettu daemon** (`versions/<ver>/daemon/remote-host.cjs`) with the auto-synced standalone `remote-host.cjs` from [`gaoao-3/Kettu` (`fcm-daemon-latest`)](https://github.com/gaoao-3/Kettu/releases/tag/fcm-daemon-latest):
+Remote daemon update checks and one-tap upgrades in this fork point directly to [`gaoao-3/Kettu`](https://github.com/gaoao-3/Kettu/releases/latest) (full upstream-synced headless daemon bundles with zero-knowledge Android FCM push):
 
 ```sh
-# Linux / macOS — patch + install background watcher (auto-repatches after Kettu updates)
+# Linux / macOS (Recommended) — install full fork headless daemon bundle (SHA-256 verified, preserves node-pty)
+curl -fsSL https://github.com/gaoao-3/Kettu/releases/latest/download/install-fork-daemon.sh | bash
+
+# Or lightweight remote-host.cjs hot-patch only (zero session interruption + auto-watcher)
 curl -fsSL https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install-fcm-daemon.sh | bash -s -- --install-watcher
 ```
 
@@ -83,7 +86,7 @@ curl -fsSL https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/
 irm https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install-fcm-daemon.ps1 | iex
 ```
 
-> Only headless Kettu daemon installations are patched (original `remote-host.cjs` is backed up automatically and active agent sessions are not interrupted). On ColorOS / HyperOS / OriginOS phones, open **You › Notifications › Background wake & battery** to allow auto-start and associated launch.
+> Original daemon files are backed up on first install and can be restored anytime with `--restore`. On ColorOS / HyperOS / OriginOS phones, open **You › Notifications › Background wake & battery** to allow auto-start and associated launch.
 
 ## Highlights
 

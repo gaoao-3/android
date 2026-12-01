@@ -35,14 +35,15 @@ data class DaemonUpdateState(
 }
 
 /**
- * Checks Kettu daemon releases from the same official sources as `kettu update`
- * (`https://download.kettu.sh/latest` + GitHub Releases API fallback) and prepares
+ * Checks Kettu fork headless daemon releases from `gaoao-3/Kettu`
+ * (`latest.json` release asset with GitHub Releases API fallback) and prepares
  * safe shell commands + ANSI log cleaning for remote daemon upgrades.
  */
 object DaemonUpdateHelper {
-    const val DOWNLOADS_LATEST_URL = "https://download.kettu.sh/latest"
-    const val GITHUB_LATEST_API_URL = "https://api.github.com/repos/KettuAI/Kettu/releases/latest"
-    const val GITHUB_RELEASES_BASE_URL = "https://github.com/KettuAI/Kettu/releases/tag/v"
+    const val FORK_LATEST_JSON_URL = "https://github.com/gaoao-3/Kettu/releases/latest/download/latest.json"
+    const val FORK_INSTALL_SCRIPT_URL = "https://github.com/gaoao-3/Kettu/releases/latest/download/install-fork-daemon.sh"
+    const val GITHUB_LATEST_API_URL = "https://api.github.com/repos/gaoao-3/Kettu/releases/latest"
+    const val GITHUB_RELEASES_BASE_URL = "https://github.com/gaoao-3/Kettu/releases/tag/v"
     const val MAX_LOG_LINES = 80
     const val OUTPUT_START_MARKER = "__KETTU_UPDATE_BEGIN__"
 
@@ -51,15 +52,6 @@ object DaemonUpdateHelper {
     private val CONTROL_CHAR_REGEX = Regex("""[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]""")
 
     private val json = Json { ignoreUnknownKeys = true }
-
-    private val noRedirectClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
-    }
 
     private val apiClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -115,27 +107,40 @@ object DaemonUpdateHelper {
         }
     }
 
-    /** POSIX-safe shell command that emits [OUTPUT_START_MARKER] then invokes `kettu update`. */
+    /**
+     * POSIX-safe shell command that emits [OUTPUT_START_MARKER] then downloads and executes
+     * this fork's full daemon installer (`install-fork-daemon.sh`) via a temporary file so
+     * download errors propagate cleanly without `pipefail`. Falls back to `kettu update`
+     * only if neither `curl` nor `wget` is installed.
+     */
     fun buildUpdateShellCommand(): String =
         "printf '%s\\n' '$OUTPUT_START_MARKER'; " +
-            "if command -v kettu >/dev/null 2>&1; then kettu update; rc=\$?; " +
+            "if command -v curl >/dev/null 2>&1; then " +
+            "tmp=\$(mktemp) && curl -fsSL '$FORK_INSTALL_SCRIPT_URL' -o \"\$tmp\" && bash \"\$tmp\"; rc=\$?; rm -f \"\$tmp\"; " +
+            "elif command -v wget >/dev/null 2>&1; then " +
+            "tmp=\$(mktemp) && wget -qO \"\$tmp\" '$FORK_INSTALL_SCRIPT_URL' && bash \"\$tmp\"; rc=\$?; rm -f \"\$tmp\"; " +
+            "elif command -v kettu >/dev/null 2>&1; then kettu update; rc=\$?; " +
             "elif [ -x \"\$HOME/.local/bin/kettu\" ]; then \"\$HOME/.local/bin/kettu\" update; rc=\$?; " +
-            "else echo \"kettu binary not found in PATH or ~/.local/bin\"; rc=127; fi; exit \$rc"
+            "else echo \"curl, wget, and kettu binary not found in PATH or ~/.local/bin\"; rc=127; fi; exit \$rc"
 
-    /** Fetches the latest Kettu daemon release metadata from download.kettu.sh and/or GitHub API. */
+    /** Fetches the latest Kettu fork daemon release metadata from `latest.json` or GitHub API. */
     fun fetchLatestRelease(nowMs: Long = System.currentTimeMillis()): DaemonReleaseCheck {
-        var redirectVersion: String? = null
         var firstError: Throwable? = null
 
-        runCatching {
+        val manifestRelease = runCatching {
             val req = Request.Builder()
-                .url(DOWNLOADS_LATEST_URL)
+                .url(FORK_LATEST_JSON_URL)
+                .header("Accept", "application/json")
                 .header("User-Agent", "Kettu-Android/daemon-update-check")
                 .build()
-            noRedirectClient.newCall(req).execute().use { resp ->
-                redirectVersion = extractReleaseVersionFromLocation(resp.header("Location"))
+            apiClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val body = resp.body?.string().orEmpty()
+                parseLatestJson(body, nowMs)
             }
-        }.onFailure { firstError = it }
+        }.onFailure { firstError = it }.getOrNull()
+
+        if (manifestRelease != null) return manifestRelease
 
         val ghRelease = runCatching {
             val req = Request.Builder()
@@ -150,20 +155,24 @@ object DaemonUpdateHelper {
             }
         }.onFailure { if (firstError == null) firstError = it }.getOrNull()
 
-        if (redirectVersion != null) {
-            val ver = redirectVersion!!
-            val matchingNotes = if (ghRelease?.latestVersion == ver) ghRelease.releaseNotes else null
-            val url = if (ghRelease?.latestVersion == ver) ghRelease.releaseUrl else "$GITHUB_RELEASES_BASE_URL$ver"
-            return DaemonReleaseCheck(
-                latestVersion = ver,
-                releaseUrl = url,
-                releaseNotes = matchingNotes,
-                checkedAtMs = nowMs,
-            )
-        }
-
         if (ghRelease != null) return ghRelease
         throw IllegalStateException(firstError?.message ?: "Could not check latest Kettu daemon release")
+    }
+
+    internal fun parseLatestJson(body: String, nowMs: Long = System.currentTimeMillis()): DaemonReleaseCheck? {
+        val obj = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return null
+        val rawVersion = obj["version"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val version = rawVersion.removePrefix("v").removePrefix("V")
+        if (version.isBlank()) return null
+        val releaseUrl = obj["releaseUrl"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+            ?: "$GITHUB_RELEASES_BASE_URL$version"
+        val notes = obj["notes"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        return DaemonReleaseCheck(
+            latestVersion = version,
+            releaseUrl = releaseUrl,
+            releaseNotes = notes,
+            checkedAtMs = nowMs,
+        )
     }
 
     internal fun parseGitHubReleaseJson(body: String, nowMs: Long = System.currentTimeMillis()): DaemonReleaseCheck? {

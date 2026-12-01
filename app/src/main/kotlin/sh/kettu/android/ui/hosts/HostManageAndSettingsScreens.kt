@@ -3533,7 +3533,7 @@ private fun HostUpdateBaseStateSection(
                     )
                 } else {
                     val url = st.downloadUrl?.takeIf { it.isNotBlank() }
-                        ?: "https://github.com/KettuAI/Kettu/releases/tag/v${st.version}"
+                        ?: "https://github.com/gaoao-3/Kettu/releases/tag/v${st.version}"
                     KettuButton(
                         text = KettuStrings.t("Open download page"),
                         icon = KettuIcon.External,
