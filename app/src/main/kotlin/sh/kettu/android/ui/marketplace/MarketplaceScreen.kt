@@ -102,6 +102,8 @@ import sh.kettu.kit.client.approveWorkflow
 import sh.kettu.kit.client.bundleCancel
 import sh.kettu.kit.client.bundleCommit
 import sh.kettu.kit.client.bundlePrepare
+import sh.kettu.android.ui.tasks.WorkflowStepPickSheet
+import sh.kettu.android.ui.tasks.formatStepPickSummary
 import sh.kettu.kit.client.cancelConnect
 import sh.kettu.kit.client.checkPluginUpdates
 import sh.kettu.kit.client.communityListing
@@ -3006,7 +3008,11 @@ fun WorkflowDetailScreen(
                                                     val dest = if (edge.to != null) {
                                                         workflow.stepName(edge.to!!, locale)
                                                     } else {
-                                                        edge.end?.rawValue?.uppercase(Locale.ROOT) ?: "END"
+                                                        when (edge.end) {
+                                                            sh.kettu.kit.model.TaskEnd.DONE -> if (KettuStrings.isChinese()) "完成" else "Done"
+                                                            sh.kettu.kit.model.TaskEnd.DROPPED -> if (KettuStrings.isChinese()) "放弃" else "Dropped"
+                                                            else -> if (KettuStrings.isChinese()) "结束" else "End"
+                                                        }
                                                     }
                                                     val arrowPrefix = if (edge.back) "↩ " else "→ "
                                                     Text(
@@ -3032,10 +3038,12 @@ fun WorkflowDetailScreen(
                                     agentSteps.forEachIndexed { idx, step ->
                                         if (idx > 0) MarketCardDivider()
                                         val pin = entry.pins[step.id]
-                                        val pinnedName = pin?.let { p ->
-                                            val agName = hostUi.agents.firstOrNull { it.id == p.agentId }?.name ?: p.agentId
-                                            if (!p.model.isNullOrBlank()) "$agName · ${p.model}" else agName
-                                        } ?: KettuStrings.t("Auto pick")
+                                        val pinnedName = formatStepPickSummary(
+                                            pick = pin,
+                                            agents = hostUi.agents,
+                                            agentOptions = hostUi.agentOptions,
+                                        )
+                                        val isZh = KettuStrings.isChinese()
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -3044,14 +3052,47 @@ fun WorkflowDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            if (pin != null) {
-                                                AgentMark(agentId = pin.agentId, size = 20.dp)
-                                            } else {
-                                                KettuIconView(icon = KettuIcon.Sparkles, size = 18.dp, tint = colors.ink3)
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(if (pin != null) colors.controlTint else colors.violetTint),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                if (pin != null) {
+                                                    AgentMark(agentId = pin.agentId, size = 19.dp)
+                                                } else {
+                                                    KettuIconView(icon = KettuIcon.Sparkles, size = 16.dp, tint = colors.violet)
+                                                }
                                             }
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(text = workflow.stepName(step.id, locale), style = KettuType.rowTitle, color = colors.ink)
-                                                Text(text = pinnedName, style = KettuType.facts, color = colors.ink3)
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = workflow.stepName(step.id, locale),
+                                                        style = KettuType.rowTitle,
+                                                        color = colors.ink,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                    if (step.reviewOf.isNotEmpty()) {
+                                                        KettuTag(
+                                                            text = if (isZh) "独立审查" else "Review",
+                                                            color = colors.violet,
+                                                            background = colors.violetTint,
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = pinnedName,
+                                                    style = KettuType.facts,
+                                                    color = if (pin != null) colors.control else colors.ink3,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
                                             }
                                             KettuIconView(icon = KettuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
                                         }
@@ -3190,64 +3231,28 @@ fun WorkflowDetailScreen(
         }
     }
 
-    // 步骤 Agent 指派 Sheet
+    // 步骤 Agent / 模型 / 思考力度指派 Sheet（仅展示已安装可用 Harness，单层 LazyColumn 丝滑滚动）
     pinStepTarget?.let { step ->
-        ModalBottomSheet(
-            onDismissRequest = { pinStepTarget = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.card,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = KettuStrings.tf("Assign agent for %@", workflow?.stepName(step.id, locale) ?: step.name),
-                    style = KettuType.navTitle,
-                    color = colors.ink,
-                )
-                KettuCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            pinStepTarget = null
-                            scope.launch {
-                                runCatching {
-                                    val updated = host.client.pinWorkflowStep(workflowId, step.id, null)
-                                    file = file?.copy(entry = updated)
-                                }.onFailure { error = it.message }
-                            }
-                        },
-                    backgroundColor = colors.subtle,
-                ) {
-                    Text(text = KettuStrings.t("Auto pick (recommended)"), style = KettuType.rowTitle, color = colors.ink)
+        val stepDisplayName = workflow?.stepName(step.id, locale) ?: step.name
+        val reviewOfNames = step.reviewOf.map { refId -> workflow?.stepName(refId, locale) ?: refId }
+        WorkflowStepPickSheet(
+            title = KettuStrings.tf("Assign agent for %@", stepDisplayName),
+            stepHint = step.hint,
+            reviewOfNames = reviewOfNames,
+            currentPin = entry?.pins?.get(step.id),
+            agents = hostUi.agents,
+            agentOptions = hostUi.agentOptions,
+            onDismiss = { pinStepTarget = null },
+            onSelect = { pick ->
+                pinStepTarget = null
+                scope.launch {
+                    runCatching {
+                        val updated = host.client.pinWorkflowStep(workflowId, step.id, pick)
+                        file = file?.copy(entry = updated)
+                    }.onFailure { error = it.message }
                 }
-                hostUi.agents.forEach { ag ->
-                    KettuCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                pinStepTarget = null
-                                scope.launch {
-                                    runCatching {
-                                        val updated = host.client.pinWorkflowStep(workflowId, step.id, StepPick(agentId = ag.id))
-                                        file = file?.copy(entry = updated)
-                                    }.onFailure { error = it.message }
-                                }
-                            },
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            AgentMark(agentId = ag.id, size = 20.dp)
-                            Text(text = ag.name, style = KettuType.rowTitle, color = colors.ink)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
-        }
+            },
+        )
     }
 
     if (confirmRemove && entry != null) {

@@ -490,31 +490,31 @@ fun TaskScreen(
         }
     }
 
-    // 步骤「Who」指派 Agent / Auto 底部面板
+    // 步骤「Who」指派 Agent / 模型 / 思考力度底部面板
     val pickStep = pickingStepId?.let { id ->
         currentView?.workflow?.steps?.firstOrNull { it.id == id }
     }
     if (currentView != null && pickStep != null) {
-        ModalBottomSheet(
-            onDismissRequest = { pickingStepId = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.card,
-        ) {
-            StepPickSheet(
-                stepName = currentView.workflow.stepName(pickStep.id, localeKey),
-                currentPin = currentView.pins[pickStep.id],
-                agents = hostUi.agents.menuAgents(),
-                agentOptions = hostUi.agentOptions,
-                onSelect = { pick ->
-                    pickingStepId = null
-                    runTaskAction(
-                        successToast = if (pick == null) KettuStrings.t("Set to Auto") else KettuStrings.t("Step updated"),
-                    ) {
-                        host.client.pinStep(currentView.id, pickStep.id, pick)
-                    }
-                },
-            )
-        }
+        val stepDisplayName = currentView.workflow.stepName(pickStep.id, localeKey)
+        val reviewOfNames = pickStep.reviewOf.map { refId -> currentView.workflow.stepName(refId, localeKey) }
+        WorkflowStepPickSheet(
+            title = KettuStrings.t("Pin for this task"),
+            stepName = stepDisplayName,
+            stepHint = pickStep.hint,
+            reviewOfNames = reviewOfNames,
+            currentPin = currentView.pins[pickStep.id],
+            agents = hostUi.agents,
+            agentOptions = hostUi.agentOptions,
+            onDismiss = { pickingStepId = null },
+            onSelect = { pick ->
+                pickingStepId = null
+                runTaskAction(
+                    successToast = if (pick == null) KettuStrings.t("Set to Auto") else KettuStrings.t("Step updated"),
+                ) {
+                    host.client.pinStep(currentView.id, pickStep.id, pick)
+                }
+            },
+        )
     }
 
     // 重命名任务弹窗
@@ -2779,162 +2779,7 @@ private fun FlowNodeDetailSheet(
     }
 }
 
-/** 步骤指派底部面板：选择 Auto 或指派特定 Agent（含可选模型）。 */
-@Composable
-private fun StepPickSheet(
-    stepName: String,
-    currentPin: StepPick?,
-    agents: List<AgentStatus>,
-    agentOptions: List<AgentOptions>,
-    onSelect: (StepPick?) -> Unit,
-) {
-    val colors = Palette.colors
-    var expandedAgentId by remember { mutableStateOf(currentPin?.agentId) }
-    val optionsByAgent = remember(agentOptions) { agentOptions.associateBy { it.agentId } }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 520.dp)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 8.dp)
-            .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = KettuStrings.t("Pin for this task"),
-            style = KettuType.navTitle,
-            color = colors.ink,
-        )
-        Text(
-            text = stepName,
-            style = KettuType.facts,
-            color = colors.ink3,
-        )
-
-        Spacer(Modifier.height(4.dp))
-
-        // Auto 选项
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (currentPin == null) colors.violetTint else colors.subtle)
-                .clickable { onSelect(null) }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            KettuIconView(icon = KettuIcon.Auto, size = 18.dp, tint = colors.violet)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = KettuStrings.t("Auto"), style = KettuType.rowTitle, color = colors.ink)
-                Text(
-                    text = KettuStrings.t("Let Kettu pick the best agent for this step"),
-                    style = KettuType.facts,
-                    color = colors.ink3,
-                )
-            }
-            if (currentPin == null) {
-                KettuIconView(icon = KettuIcon.Check, size = 18.dp, tint = colors.control)
-            }
-        }
-
-        // 各可用 Agent 选项
-        agents.forEach { agent ->
-            val isPickedAgent = currentPin?.agentId == agent.id
-            val modelChoices = optionsByAgent[agent.id]?.config
-                ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
-                ?.choices.orEmpty()
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (isPickedAgent) colors.controlTint else colors.subtle),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            if (modelChoices.isEmpty()) {
-                                onSelect(StepPick(agentId = agent.id))
-                            } else {
-                                expandedAgentId = if (expandedAgentId == agent.id) null else agent.id
-                            }
-                        }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    AgentMark(agentId = agent.id, size = 20.dp)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(text = agent.name, style = KettuType.rowTitle, color = colors.ink)
-                        val detail = currentPin?.takeIf { isPickedAgent }?.model
-                            ?: agent.account?.label
-                            ?: agent.version
-                        if (!detail.isNullOrBlank()) {
-                            Text(text = detail, style = KettuType.facts, color = colors.ink3)
-                        }
-                    }
-                    if (isPickedAgent) {
-                        KettuIconView(icon = KettuIcon.Check, size = 18.dp, tint = colors.control)
-                    } else if (modelChoices.isNotEmpty()) {
-                        KettuIconView(
-                            icon = if (expandedAgentId == agent.id) KettuIcon.ChevronUp else KettuIcon.ChevronDown,
-                            size = 16.dp,
-                            tint = colors.ink3,
-                        )
-                    }
-                }
-
-                // 展开选择具体模型或使用该 Agent 默认模型
-                if (expandedAgentId == agent.id && modelChoices.isNotEmpty()) {
-                    HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelect(StepPick(agentId = agent.id, model = null, effort = null)) }
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = KettuStrings.t("Default model"),
-                            style = KettuType.facts,
-                            color = colors.ink,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (isPickedAgent && currentPin?.model == null) {
-                            KettuIconView(icon = KettuIcon.Check, size = 15.dp, tint = colors.control)
-                        }
-                    }
-                    modelChoices.take(12).forEach { choice ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelect(StepPick(agentId = agent.id, model = choice.value, effort = null)) }
-                                .padding(horizontal = 16.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = choice.name,
-                                style = KettuType.facts,
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (isPickedAgent && currentPin?.model == choice.value) {
-                                KettuIconView(icon = KettuIcon.Check, size = 15.dp, tint = colors.control)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-    }
-}
+// StepPickSheet has been unified into WorkflowStepPickSheet.kt in the same package.
 
 // ============================================================================
 // 辅助渲染组件与格式化工具

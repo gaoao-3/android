@@ -139,6 +139,7 @@ data class WorkflowLocale(
     val name: String? = null,
     val description: String? = null,
     val steps: Map<String, String>? = null,
+    val outcomes: Map<String, Map<String, String>>? = null,
 )
 
 /** 完整的 Workflow 流程图定义。 */
@@ -159,16 +160,30 @@ data class Workflow(
         return outcome.to.any { (stepIndex(it) ?: Int.MAX_VALUE) <= at }
     }
 
+    private fun resolveLocale(locale: String?): WorkflowLocale? {
+        if (locale.isNullOrBlank() || locales.isEmpty()) return null
+        locales[locale]?.let { return it }
+        val lang = locale.substringBefore('-').substringBefore('_')
+        return locales.entries.firstOrNull { (k, _) ->
+            k.equals(locale, ignoreCase = true) ||
+                k.equals(lang, ignoreCase = true) ||
+                k.substringBefore('-').equals(lang, ignoreCase = true)
+        }?.value
+    }
+
     fun stepName(stepId: String, locale: String? = null): String {
-        if (locale != null) {
-            locales[locale]?.steps?.get(stepId)?.let { return it }
-        }
+        resolveLocale(locale)?.steps?.get(stepId)?.takeIf { it.isNotBlank() }?.let { return it }
         return steps.firstOrNull { it.id == stepId }?.name ?: stepId
     }
 
+    fun outcomeName(stepId: String, outcome: String, locale: String? = null): String {
+        resolveLocale(locale)?.outcomes?.get(stepId)?.get(outcome)?.takeIf { it.isNotBlank() }?.let { return it }
+        return outcome
+    }
+
     fun text(locale: String? = null): Pair<String, String> {
-        val own = locale?.let { locales[it] }
-        return (own?.name ?: name) to (own?.description ?: description)
+        val own = resolveLocale(locale)
+        return (own?.name?.takeIf { it.isNotBlank() } ?: name) to (own?.description?.takeIf { it.isNotBlank() } ?: description)
     }
 
     /** 构建面向 Android Canvas/Compose 渲染的流程图节点与有向边模型。 */
@@ -195,12 +210,13 @@ data class Workflow(
             for (outcome in step.outcomes) {
                 val back = isBack(step.id, outcome)
                 val arrow = takenByKey["${step.id}\u0000${outcome.name}"]
+                val displayOutcome = outcomeName(step.id, outcome.name, locale)
                 if (outcome.to.isEmpty()) {
                     edges.add(
                         FlowchartEdge(
                             from = step.id,
                             to = null,
-                            outcome = outcome.name,
+                            outcome = displayOutcome,
                             end = outcome.end,
                             back = false,
                             taken = arrow?.taken ?: 0,
@@ -213,7 +229,7 @@ data class Workflow(
                             FlowchartEdge(
                                 from = step.id,
                                 to = target,
-                                outcome = outcome.name,
+                                outcome = displayOutcome,
                                 end = null,
                                 back = back,
                                 taken = arrow?.taken ?: 0,

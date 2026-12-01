@@ -106,6 +106,8 @@ import sh.kettu.android.ui.home.formatShortAgo
 import sh.kettu.android.ui.home.greetingForNow
 import sh.kettu.android.ui.home.projectDisplayName
 import sh.kettu.android.ui.session.createImageThumbnailDataUrl
+import sh.kettu.android.ui.tasks.WorkflowStepPickSheet
+import sh.kettu.android.ui.tasks.formatStepPickSummary
 import sh.kettu.kit.client.addAttachment
 import sh.kettu.kit.client.addProject
 import sh.kettu.kit.client.dismissStar
@@ -849,6 +851,7 @@ fun NewSessionScreen(
                             pace = selectedPace,
                             onSelectPace = { selectedPace = it },
                             agents = availableAgents,
+                            agentOptions = selectedHostState?.agentOptions.orEmpty(),
                             pinsExpanded = stepPinsExpanded,
                             onTogglePins = { stepPinsExpanded = !stepPinsExpanded },
                             stepPins = stepPins,
@@ -1270,14 +1273,18 @@ private fun WorkflowTaskConfigSection(
     pace: Pace,
     onSelectPace: (Pace) -> Unit,
     agents: List<AgentStatus>,
+    agentOptions: List<sh.kettu.kit.model.AgentOptions>,
     pinsExpanded: Boolean,
     onTogglePins: () -> Unit,
     stepPins: MutableMap<String, StepPick>,
     onNavigateMarketplace: () -> Unit,
 ) {
     val colors = Palette.colors
+    val locale = if (KettuStrings.isChinese()) "zh-CN" else "en"
     val selectedEntry = workflows.firstOrNull { it.id == selectedWorkflowId }
-    val agentSteps = selectedEntry?.workflow?.steps?.filter { it.by == StepBy.AGENT }.orEmpty()
+    val selectedWorkflow = selectedEntry?.workflow
+    val agentSteps = selectedWorkflow?.steps?.filter { it.by == StepBy.AGENT }.orEmpty()
+    var pickingStep by remember(selectedWorkflowId) { mutableStateOf<sh.kettu.kit.model.WorkflowStep?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
@@ -1322,7 +1329,7 @@ private fun WorkflowTaskConfigSection(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 workflows.forEach { entry ->
                     val active = entry.id == selectedWorkflowId
-                    val (wfName, wfDesc) = entry.workflow?.text() ?: (entry.name to "")
+                    val (wfName, wfDesc) = entry.workflow?.text(locale) ?: (entry.name to "")
                     KettuCard(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1414,8 +1421,41 @@ private fun WorkflowTaskConfigSection(
                             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                             agentSteps.forEach { step ->
                                 val picked = stepPins[step.id]
+                                val stepLabel = selectedWorkflow?.stepName(step.id, locale) ?: step.name
+                                val hasModelOrEffort = !picked?.model.isNullOrBlank() || !picked?.effort.isNullOrBlank()
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(text = step.name, style = KettuType.buttonSmall, color = colors.ink)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { pickingStep = step }
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = stepLabel,
+                                            style = KettuType.buttonSmall,
+                                            color = colors.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = if (hasModelOrEffort) {
+                                                formatStepPickSummary(picked, agents, agentOptions)
+                                            } else if (KettuStrings.isChinese()) {
+                                                "模型 / 力度"
+                                            } else {
+                                                "Model / effort"
+                                            },
+                                            style = KettuType.tag,
+                                            color = if (hasModelOrEffort) colors.control else colors.ink3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        KettuIconView(icon = KettuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
+                                    }
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         item(key = "${step.id}/auto") {
                                             val isAuto = picked == null
@@ -1473,6 +1513,24 @@ private fun WorkflowTaskConfigSection(
                 }
             }
         }
+    }
+
+    pickingStep?.let { step ->
+        val stepDisplayName = selectedWorkflow?.stepName(step.id, locale) ?: step.name
+        val reviewOfNames = step.reviewOf.map { refId -> selectedWorkflow?.stepName(refId, locale) ?: refId }
+        WorkflowStepPickSheet(
+            title = KettuStrings.tf("Assign agent for %@", stepDisplayName),
+            stepHint = step.hint,
+            reviewOfNames = reviewOfNames,
+            currentPin = stepPins[step.id],
+            agents = agents,
+            agentOptions = agentOptions,
+            onDismiss = { pickingStep = null },
+            onSelect = { pick ->
+                pickingStep = null
+                if (pick == null) stepPins.remove(step.id) else stepPins[step.id] = pick
+            },
+        )
     }
 }
 
