@@ -77,17 +77,19 @@ Kettu Android 版开源免费，内置应用内在线更新。局域网或 VPN �
 ### 原生 Android 精雕体验
 
 - **Jetpack Compose & Material 3**：支持预测性返回手势、内置 Baseline Profile 加速冷启动，提供 6 款应用图标、7 档字号调节、深浅色主题、生物识别锁及中英文即时切换。
-- **系统级深度集成**：支持带快捷操作按钮的通知与实时进度更新（Live Updates）、Jetpack Glance 桌面小组件（会话与套餐余量），以及系统分享菜单直达会话草稿。
+- **系统级深度集成**：支持带通知栏快捷审批（含冷启动 **允许一次 / 拒绝**）与实时进度更新（Live Updates / ColorOS 流体云）、Jetpack Glance 桌面小组件（会话与套餐余量），以及系统分享菜单直达会话草稿。
+- **端到端加密离线推送（FCM）**：后台或关闭应用时仍可通过 FCM 接收审批、任务完成与报错提醒，支持跨设备 `withdraw` 自动撤回，并内置 ColorOS / 澎湃 OS / OriginOS 后台唤醒与耗电权限快捷入口。
 
 ## 隐私与端到端加密
 
 - **本地优先、零遥测**：你的会话、代码、文件与 Agent 凭据始终留在你自己的电脑上。
 - **全程端到端加密**：纯 Kotlin 核心库 `:kettu-kit` 实现 Noise_IK / IKpsk1 认证加密，支持局域网/VPN 直连 TCP 与中继 WebSocket，中继节点只转发无法解密的密文。
+- **零知识离线推送（FCM）**：推送仅透传 Kettu v1 密文信封，由手机本地 X25519 私钥解密并用配对主机的 Ed25519 公钥验签；本地模式下无需登录 Kettu 账号即可使用，支持一键部署零依赖推送网关（[`tools/fcm-gateway/`](./tools/fcm-gateway/README.md)）。
 - **免账号直连与自建中继**：局域网 / Tailscale 下无需账号即可扫码直连；登录后可通过官方多区域中继跨网连接，也可接入支持证书固定的开源自建中继 [`KettuAI/relay`](https://github.com/KettuAI/relay)。
 
 ## 源码构建与开发
 
-构建需要 **JDK 17**（`JAVA_HOME`）与 **Android SDK**（`ANDROID_HOME`）。模块架构、离线演示模式、共享资源生成与签名指纹校验见 [docs/development.md](./docs/development.md)，性能基准与 Baseline Profile 见 [docs/performance.md](./docs/performance.md)。
+构建需要 **JDK 17**（`JAVA_HOME`）与 **Android SDK**（`ANDROID_HOME`）。模块架构、离线演示模式、共享资源生成与签名指纹校验见 [docs/development.md](./docs/development.md)，可选 Firebase（`google-services.json`）编译与零知识 [FCM 推送网关](./tools/fcm-gateway/README.md) 配置见 [docs/fcm-setup.md](./docs/fcm-setup.md)，性能基准与 Baseline Profile 见 [docs/performance.md](./docs/performance.md)。
 
 ```sh
 # 运行单元测试、构建 Debug APK 与 Lint 检查

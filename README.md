@@ -77,17 +77,19 @@ Requires [Kettu on your computer](https://github.com/KettuAI/Kettu/releases/late
 ### Native Android Craft
 
 - **Jetpack Compose & Material 3**: Smooth predictive back navigation, Baseline Profiles for fast cold starts, 6 selectable app icons, 7 text sizes, light and dark themes, biometric lock, and instant English / Simplified Chinese switching.
-- **System integration**: Rich notifications with inline actions and Live Updates, Jetpack Glance Home Screen widgets for sessions and plan limits, and Android Share Sheet target to send text, links, images, and files straight into a session draft.
+- **System integration**: Rich notifications with inline actions (including cold-start **Allow once / Deny**), Live Updates / ColorOS Fluid Cloud capsules, Jetpack Glance Home Screen widgets for sessions and plan limits, and Android Share Sheet target to send text, links, images, and files straight into a session draft.
+- **Offline push (FCM)**: End-to-end encrypted Firebase Cloud Messaging wake-up when Kettu is closed, with automatic `withdraw` dismissal and one-tap OEM background-wake settings for ColorOS / HyperOS / OriginOS.
 
 ## Privacy & End-to-End Encryption
 
 - **Local-first, zero telemetry**: Your code, sessions, files, and agent credentials stay on your own computers.
 - **End-to-end encrypted transport**: Pure-Kotlin `:kettu-kit` implements Noise_IK / IKpsk1 authenticated encryption over direct TCP (LAN / VPN / Tailscale) and relay WebSockets — relays only forward ciphertext they cannot decrypt.
+- **Zero-knowledge FCM push**: Push alerts travel as opaque Kettu v1 sealed envelopes decrypted locally with your device X25519 key and verified against paired hosts' Ed25519 keys — works even in Local mode without a Kettu account, and supports self-hosting the zero-dependency push gateway ([`tools/fcm-gateway/`](./tools/fcm-gateway/README.md)).
 - **Optional account & self-hosted relay**: Pair directly over your own network without a Kettu account, sign in to reach your machines anywhere via Kettu's multi-region relays, or point to your own self-hosted [`KettuAI/relay`](https://github.com/KettuAI/relay) with certificate pinning.
 
 ## Development
 
-Requires **JDK 17** (`JAVA_HOME`) and the **Android SDK** (`ANDROID_HOME`). See [docs/development.md](./docs/development.md) for module architecture, offline demo mode, shared asset generators, and release signing verification, and [docs/performance.md](./docs/performance.md) for macrobenchmarks and Baseline Profiles.
+Requires **JDK 17** (`JAVA_HOME`) and the **Android SDK** (`ANDROID_HOME`). See [docs/development.md](./docs/development.md) for module architecture, offline demo mode, shared asset generators, and release signing verification, [docs/fcm-setup.md](./docs/fcm-setup.md) for optional Firebase (`google-services.json`) builds and the [FCM push gateway](./tools/fcm-gateway/README.md), and [docs/performance.md](./docs/performance.md) for macrobenchmarks and Baseline Profiles.
 
 ```sh
 # Run unit tests, debug APK build, and lint
