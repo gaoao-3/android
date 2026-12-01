@@ -142,6 +142,42 @@ class KettuNotificationManager(private val context: Context) {
             suppressedKeys = suppressedKeys,
         )
 
+    /** Immediately mirrors an encrypted cold-start FCM push into the Android 16+ Fluid Cloud capsule. */
+    internal fun showFluidCloudFromPush(
+        kind: FluidCloudReducer.Kind,
+        hostId: String,
+        hostName: String,
+        sessionId: String?,
+        title: String,
+        body: String,
+        waitingCount: Int = 0,
+        allowOnce: HostAttention.AllowOnce? = null,
+        requireBiometricForAllow: Boolean = false,
+        details: Boolean = true,
+    ) {
+        fluidCloud.showFromPush(
+            enabled = enabled,
+            liveUpdatesEnabled = liveUpdatesEnabled,
+            hasPermission = hasPermission(),
+            showLockScreenDetails = showLockScreenDetails,
+            kind = kind,
+            hostId = hostId,
+            hostName = hostName,
+            sessionId = sessionId,
+            title = title,
+            body = body,
+            waitingCount = waitingCount,
+            allowOnce = allowOnce,
+            requireBiometricForAllow = requireBiometricForAllow,
+            details = details,
+        )
+    }
+
+    /** Dismisses any push-driven Fluid Cloud capsule matching the withdrawn session. */
+    fun withdrawFluidCloudFromPush(hostId: String, sessionId: String?) {
+        fluidCloud.withdrawFromPush(hostId, sessionId)
+    }
+
     /** 是否在有运行中会话或待处理请求且退入后台时按需保持加密长连接。 */
     var keepAliveInBackgroundEnabled: Boolean
         get() = prefs.getBoolean("keepAliveInBackgroundEnabled", true)
@@ -253,6 +289,9 @@ class KettuNotificationManager(private val context: Context) {
             builder.addAction(0, KettuStrings.t("Deny"), denyPi)
         }
 
+        if (allowOnce != null) {
+            fluidCloud.recordPendingApproval(hostId, sessionId, allowOnce, requireBiometricForAllow)
+        }
         if (!pushTag.isNullOrBlank()) {
             rememberPushTag(pushTag, notifId)
         }
@@ -416,6 +455,8 @@ class KettuNotificationManager(private val context: Context) {
     /** 撤回指定会话已处理的通知。 */
     fun cancelForSession(hostId: String, sessionId: String) {
         shown.remove(key(hostId, sessionId))
+        fluidCloud.clearPendingApproval(hostId, sessionId)
+        fluidCloud.withdrawFromPush(hostId, sessionId)
         NotificationManagerCompat.from(context).cancel(notificationId(hostId, sessionId))
     }
 

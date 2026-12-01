@@ -282,4 +282,47 @@ class FluidCloudReducerTest {
         assertTrue(snap4!!.isMultiSession)
         assertEquals(false, snap4.isHeterogeneousAgents)
     }
+
+    @Test
+    fun infersCompactSmartRunningPillAndAttachesWaitingApprovalForSingleSession() {
+        assertEquals("测试中", FluidCloudReducer.inferRunningShortChip("运行单元测试", null, zh = true))
+        assertEquals("Testing", FluidCloudReducer.inferRunningShortChip("Run vitest suite", null, zh = false))
+        assertEquals("跑命令", FluidCloudReducer.inferRunningShortChip("./gradlew assembleRelease", null, zh = true))
+        assertEquals("改代码", FluidCloudReducer.inferRunningShortChip("Edit SessionScreen.kt", null, zh = true))
+        assertEquals("查代码", FluidCloudReducer.inferRunningShortChip("Search grep usages", null, zh = true))
+        assertEquals("思考中", FluidCloudReducer.inferRunningShortChip("Analyze architecture plan", null, zh = true))
+        assertEquals("运行中", FluidCloudReducer.inferRunningShortChip(null, null, zh = true))
+
+        val reducer = FluidCloudReducer()
+        val waiting = makeSession(
+            id = "s-wait",
+            status = SessionStatus.AWAITING_PERMISSION,
+            permissionCount = 1,
+            turnStartedAt = 1_000.0,
+        )
+        val approval = FluidCloudReducer.PendingApprovalAction(
+            allowOnce = sh.kettu.kit.push.HostAttention.AllowOnce(requestId = "req-42", optionId = "allow_once"),
+            requireBiometricForAllow = false,
+        )
+        val snap = reducer.reduce(
+            allSessions = listOf(waiting),
+            pendingApprovalsByKey = mapOf("h1:s-wait" to approval),
+            zh = true,
+            nowMs = 2_000L,
+        )
+        assertNotNull(snap)
+        assertEquals(FluidCloudReducer.Kind.WAITING, snap!!.kind)
+        assertEquals(approval, snap.pendingApproval)
+
+        // Multi-session WAITING hides inline single-session approval buttons to prevent mis-taps.
+        val running = makeSession(id = "s-run", status = SessionStatus.RUNNING, turnStartedAt = 1_500.0)
+        val multiSnap = reducer.reduce(
+            allSessions = listOf(waiting, running),
+            pendingApprovalsByKey = mapOf("h1:s-wait" to approval),
+            zh = true,
+            nowMs = 3_000L,
+        )
+        assertNotNull(multiSnap)
+        assertEquals(null, multiSnap!!.pendingApproval)
+    }
 }

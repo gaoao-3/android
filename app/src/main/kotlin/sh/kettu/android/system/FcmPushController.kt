@@ -514,9 +514,14 @@ class FcmPushController(
                     hostId = action.appHostId,
                     sessionId = action.sessionId,
                 )
+                notifications.withdrawFluidCloudFromPush(
+                    hostId = action.appHostId,
+                    sessionId = action.sessionId,
+                )
             }
             is FcmPushProcessor.Action.ShowApproval -> {
                 if (!shouldShowAlertForSession(action.appHostId, action.sessionId)) return true
+                val requireBio = lock.confirmApprovals.value
                 notifications.showApprovalNotification(
                     hostId = action.appHostId,
                     hostName = action.hostName,
@@ -525,8 +530,20 @@ class FcmPushController(
                     summary = action.body,
                     allowOnce = action.allowOnce,
                     details = action.details,
-                    requireBiometricForAllow = lock.confirmApprovals.value,
+                    requireBiometricForAllow = requireBio,
                     pushTag = action.tag,
+                )
+                notifications.showFluidCloudFromPush(
+                    kind = FluidCloudReducer.Kind.WAITING,
+                    hostId = action.appHostId,
+                    hostName = action.hostName,
+                    sessionId = action.sessionId,
+                    title = action.title,
+                    body = action.body,
+                    waitingCount = 1,
+                    allowOnce = action.allowOnce,
+                    requireBiometricForAllow = requireBio,
+                    details = action.details,
                 )
             }
             is FcmPushProcessor.Action.ShowSessionAlert -> {
@@ -540,6 +557,19 @@ class FcmPushController(
                     kind = action.kind,
                     details = action.details,
                     pushTag = action.tag,
+                )
+                notifications.showFluidCloudFromPush(
+                    kind = if (action.kind == sh.kettu.kit.push.HostAttention.Kind.ERROR) {
+                        FluidCloudReducer.Kind.ERROR
+                    } else {
+                        FluidCloudReducer.Kind.DONE
+                    },
+                    hostId = action.appHostId,
+                    hostName = action.hostName,
+                    sessionId = action.sessionId,
+                    title = action.title,
+                    body = action.body,
+                    details = action.details,
                 )
             }
             is FcmPushProcessor.Action.ShowGeneralAlert -> {
@@ -569,6 +599,19 @@ class FcmPushController(
                         latestSummary = action.body,
                     )
                 } else {
+                    if (action.count > 0) {
+                        notifications.showFluidCloudFromPush(
+                            kind = FluidCloudReducer.Kind.WAITING,
+                            hostId = action.appHostId,
+                            hostName = action.hostName,
+                            sessionId = action.sessionId,
+                            title = action.title?.takeIf { it.isNotBlank() } ?: action.hostName,
+                            body = action.body.orEmpty(),
+                            waitingCount = action.count,
+                        )
+                    } else {
+                        notifications.withdrawFluidCloudFromPush(action.appHostId, action.sessionId)
+                    }
                     onSyncLiveRequested()
                 }
             }

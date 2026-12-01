@@ -30,6 +30,7 @@ import sh.kettu.kit.model.PlanProgress
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
+import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.push.NotificationChoices
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -109,9 +110,43 @@ internal class FluidCloudReducer {
     companion object {
         const val DONE_KEEP_MS = 45_000L
         const val ERROR_KEEP_MS = 120_000L
+        const val PUSH_WAITING_KEEP_MS = 300_000L
+
+        /** Infers a compact status-bar pill label from the active step or description when no Todo count exists. */
+        internal fun inferRunningShortChip(
+            activeStep: String?,
+            description: String?,
+            zh: Boolean,
+        ): String {
+            val probe = listOfNotNull(activeStep, description)
+                .joinToString(" ")
+                .lowercase(Locale.US)
+            if (probe.isBlank()) return if (zh) "运行中" else "Running"
+            return when {
+                probe.containsAny("test", "pytest", "vitest", "junit", "测试", "校验", "验证") ->
+                    if (zh) "测试中" else "Testing"
+                probe.containsAny("gradlew", "build", "compile", "bash", "shell", "command", "npm ", "pnpm ", "cargo ", "构建", "编译", "命令", "执行") ->
+                    if (zh) "跑命令" else "Cmd"
+                probe.containsAny("edit", "write", "patch", "refactor", "fix", "implement", "修改", "编辑", "写入", "重构", "修复", "实现") ->
+                    if (zh) "改代码" else "Editing"
+                probe.containsAny("read", "search", "grep", "inspect", "browse", "fetch", "阅读", "搜索", "查找", "检查", "读取") ->
+                    if (zh) "查代码" else "Reading"
+                probe.containsAny("think", "plan", "analy", "design", "思考", "分析", "规划", "设计") ->
+                    if (zh) "思考中" else "Think"
+                else -> if (zh) "运行中" else "Running"
+            }.take(7)
+        }
+
+        private fun String.containsAny(vararg needles: String): Boolean =
+            needles.any { this.contains(it) }
     }
 
     enum class Kind { IDLE, RUNNING, WAITING, DONE, ERROR }
+
+    data class PendingApprovalAction(
+        val allowOnce: HostAttention.AllowOnce,
+        val requireBiometricForAllow: Boolean = false,
+    )
 
     data class ConcurrentSessionSlice(
         val hostId: String,
@@ -150,6 +185,7 @@ internal class FluidCloudReducer {
         val concurrentSessions: List<ConcurrentSessionSlice> = emptyList(),
         val isHeterogeneousAgents: Boolean = false,
         val openOverviewOnTap: Boolean = false,
+        val pendingApproval: PendingApprovalAction? = null,
     ) {
         val isMultiSession: Boolean get() = concurrentSessions.size > 1
     }
@@ -231,6 +267,7 @@ internal class FluidCloudReducer {
         allSessions: List<HostSessionRef>,
         digestsByKey: Map<String, FluidSessionDigest> = emptyMap(),
         lastRepliesByKey: Map<String, String> = emptyMap(),
+        pendingApprovalsByKey: Map<String, PendingApprovalAction> = emptyMap(),
         suppressedKeys: Set<String> = emptySet(),
         zh: Boolean = true,
         nowMs: Long = System.currentTimeMillis(),
@@ -449,6 +486,7 @@ internal class FluidCloudReducer {
                 concurrentSessions = slices,
                 isHeterogeneousAgents = heterogeneous,
                 openOverviewOnTap = totalActive > 1 && waiting.size != 1,
+                pendingApproval = if (totalActive == 1) pendingApprovalsByKey[sid] else null,
             )
         }
 
@@ -485,7 +523,7 @@ internal class FluidCloudReducer {
             val chip = when {
                 running.size > 1 -> if (zh) "${running.size}运行中" else "${running.size} live"
                 doneCount != null && totalCount != null -> "$doneCount/$totalCount " + (if (zh) "运行" else "run")
-                else -> if (zh) "运行中" else "Running"
+                else -> inferRunningShortChip(activeStep, s.description, zh)
             }.take(7)
             val finalTitle = if (running.size > 1) {
                 if (zh) "${running.size} 个任务运行中" else "${running.size} tasks running"
@@ -687,6 +725,13 @@ class FluidCloudLiveUpdates(private val context: Context) {
         val isDark: Boolean,
     )
 
+    private data class PushOverride(
+        val sessionKey: String,
+        val snapshot: FluidCloudReducer.Snapshot,
+        val showDetails: Boolean,
+        val expiresAtMs: Long,
+    )
+
     private val nm: NotificationManager? = context.getSystemService(NotificationManager::class.java)
     private val reducer = FluidCloudReducer()
     private val badgeCache = ConcurrentHashMap<String, Icon>()
@@ -694,11 +739,13 @@ class FluidCloudLiveUpdates(private val context: Context) {
     private val trackerIconCache = ConcurrentHashMap<String, Icon>()
     private val digestsByKey = ConcurrentHashMap<String, FluidSessionDigest>()
     private val lastRepliesByKey = ConcurrentHashMap<String, String>()
+    private val pendingApprovalsByKey = ConcurrentHashMap<String, FluidCloudReducer.PendingApprovalAction>()
 
     @Volatile
     private var lastPostedNotification: Notification? = null
 
     private var lastRenderKey: RenderKey? = null
+    private var pushOverride: PushOverride? = null
 
     /** Exposes `(LIVE_ISLAND_NOTIFICATION_ID, Notification)` so [KettuKeepAliveService] can share one unified island. */
     fun currentForegroundNotificationPair(): Pair<Int, Notification>? {
@@ -751,10 +798,129 @@ class FluidCloudLiveUpdates(private val context: Context) {
         lastRepliesByKey["$hostId:$sessionId"] = text
     }
 
+    fun recordPendingApproval(
+        hostId: String,
+        sessionId: String,
+        allowOnce: HostAttention.AllowOnce,
+        requireBiometricForAllow: Boolean,
+    ) {
+        pendingApprovalsByKey["$hostId:$sessionId"] = FluidCloudReducer.PendingApprovalAction(
+            allowOnce = allowOnce,
+            requireBiometricForAllow = requireBiometricForAllow,
+        )
+    }
+
+    fun clearPendingApproval(hostId: String, sessionId: String) {
+        pendingApprovalsByKey.remove("$hostId:$sessionId")
+    }
+
+    /**
+     * Immediately posts or updates the Android 16+ Fluid Cloud / Live Updates capsule from a
+     * decrypted, Ed25519-verified cold-start FCM push before live WebSocket lists finish syncing.
+     */
+    @Synchronized
+    internal fun showFromPush(
+        enabled: Boolean,
+        liveUpdatesEnabled: Boolean,
+        hasPermission: Boolean,
+        showLockScreenDetails: Boolean,
+        kind: FluidCloudReducer.Kind,
+        hostId: String,
+        hostName: String,
+        sessionId: String?,
+        title: String,
+        body: String,
+        waitingCount: Int = 0,
+        allowOnce: HostAttention.AllowOnce? = null,
+        requireBiometricForAllow: Boolean = false,
+        details: Boolean = true,
+    ) {
+        if (Build.VERSION.SDK_INT < 36 || !enabled || !liveUpdatesEnabled || !hasPermission) return
+        val zh = KettuStrings.isChinese()
+        val nowMs = System.currentTimeMillis()
+        val sessionKey = if (!sessionId.isNullOrBlank()) "$hostId:$sessionId" else "$hostId:push"
+        val approval = if (kind == FluidCloudReducer.Kind.WAITING && allowOnce != null && !sessionId.isNullOrBlank()) {
+            FluidCloudReducer.PendingApprovalAction(
+                allowOnce = allowOnce,
+                requireBiometricForAllow = requireBiometricForAllow,
+            ).also { pendingApprovalsByKey[sessionKey] = it }
+        } else {
+            null
+        }
+        val cleanTitle = title.trim().ifBlank { hostName }
+        val cleanBody = body.trim().ifBlank {
+            when (kind) {
+                FluidCloudReducer.Kind.WAITING -> if (zh) "$hostName · 等待你确认授权" else "$hostName · Waiting for approval"
+                FluidCloudReducer.Kind.DONE -> if (zh) "本轮已完成 · 点击打开或快捷回复" else "Turn finished · Tap to open"
+                FluidCloudReducer.Kind.ERROR -> if (zh) "任务异常 · 点击查看详情" else "Turn failed · Tap to inspect"
+                else -> hostName
+            }
+        }
+        val shortChip = when (kind) {
+            FluidCloudReducer.Kind.WAITING -> if (waitingCount > 1) {
+                if (zh) "${waitingCount}待批" else "$waitingCount wait"
+            } else {
+                if (zh) "待审批" else "Approve"
+            }
+            FluidCloudReducer.Kind.DONE -> if (zh) "已完成" else "Done"
+            FluidCloudReducer.Kind.ERROR -> if (zh) "出错" else "Error"
+            FluidCloudReducer.Kind.RUNNING -> if (zh) "运行中" else "Running"
+            FluidCloudReducer.Kind.IDLE -> return
+        }.take(7)
+        val effectiveDetails = showLockScreenDetails && details
+        val snap = FluidCloudReducer.Snapshot(
+            kind = kind,
+            shortChip = shortChip,
+            title = cleanTitle,
+            subtitle = cleanBody,
+            hostId = hostId,
+            hostName = hostName,
+            sessionId = sessionId,
+            agentId = null,
+            agentLabel = hostName,
+            startedAtMs = if (kind == FluidCloudReducer.Kind.WAITING || kind == FluidCloudReducer.Kind.RUNNING) nowMs else null,
+            activeCount = if (kind == FluidCloudReducer.Kind.RUNNING) 1 else 0,
+            waitingCount = if (kind == FluidCloudReducer.Kind.WAITING) maxOf(1, waitingCount) else 0,
+            replySummary = if (kind == FluidCloudReducer.Kind.DONE) cleanBody else null,
+            pendingApproval = approval,
+        )
+        val ttlMs = when (kind) {
+            FluidCloudReducer.Kind.DONE -> FluidCloudReducer.DONE_KEEP_MS
+            FluidCloudReducer.Kind.ERROR -> FluidCloudReducer.ERROR_KEEP_MS
+            else -> FluidCloudReducer.PUSH_WAITING_KEEP_MS
+        }
+        pushOverride = PushOverride(
+            sessionKey = sessionKey,
+            snapshot = snap,
+            showDetails = effectiveDetails,
+            expiresAtMs = nowMs + ttlMs,
+        )
+        postSnapshot(snap, effectiveDetails)
+    }
+
+    /** Dismisses any push-driven Fluid Cloud capsule matching the withdrawn `(hostId, sessionId)`. */
+    @Synchronized
+    fun withdrawFromPush(hostId: String, sessionId: String?) {
+        if (!sessionId.isNullOrBlank()) {
+            pendingApprovalsByKey.remove("$hostId:$sessionId")
+        }
+        val active = pushOverride ?: return
+        val matches = if (!sessionId.isNullOrBlank()) {
+            active.sessionKey == "$hostId:$sessionId"
+        } else {
+            active.sessionKey.startsWith("$hostId:")
+        }
+        if (matches) {
+            pushOverride = null
+            cancel()
+        }
+    }
+
     @Synchronized
     fun pruneToKnownKeys(knownKeys: Set<String>) {
         digestsByKey.keys.retainAll(knownKeys)
         lastRepliesByKey.keys.retainAll(knownKeys)
+        pendingApprovalsByKey.keys.retainAll(knownKeys)
         reducer.pruneToKnownKeys(knownKeys)
     }
 
@@ -763,11 +929,16 @@ class FluidCloudLiveUpdates(private val context: Context) {
         val prefix = "$hostId:"
         digestsByKey.keys.removeAll { it.startsWith(prefix) }
         lastRepliesByKey.keys.removeAll { it.startsWith(prefix) }
+        pendingApprovalsByKey.keys.removeAll { it.startsWith(prefix) }
+        if (pushOverride?.sessionKey?.startsWith(prefix) == true) {
+            pushOverride = null
+        }
         reducer.removeHost(hostId)
     }
 
     @Synchronized
     fun dismissTransient() {
+        pushOverride = null
         reducer.dismissTransient()
         cancel()
     }
@@ -797,6 +968,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
         suppressedKeys: Set<String> = emptySet(),
     ): SyncedLead? {
         if (!enabled || !liveUpdatesEnabled || !hasPermission) {
+            pushOverride = null
             cancel()
             return null
         }
@@ -806,15 +978,25 @@ class FluidCloudLiveUpdates(private val context: Context) {
             allSessions = allSessions,
             digestsByKey = digestsByKey,
             lastRepliesByKey = lastRepliesByKey,
+            pendingApprovalsByKey = pendingApprovalsByKey,
             suppressedKeys = suppressedKeys,
             zh = zh,
             nowMs = nowMs,
         )
 
         if (snapshot == null || snapshot.kind == FluidCloudReducer.Kind.IDLE) {
+            val activePush = pushOverride
+            if (activePush != null && nowMs < activePush.expiresAtMs && activePush.sessionKey !in suppressedKeys) {
+                postSnapshot(activePush.snapshot, activePush.showDetails)
+                return null
+            }
+            pushOverride = null
             cancel()
             return null
         }
+
+        // Live WebSocket state is available and takes precedence over any cold-start push snapshot.
+        pushOverride = null
 
         val leadChoices = allSessions.firstOrNull {
             it.hostId == snapshot.hostId && it.session.id == snapshot.sessionId
@@ -898,7 +1080,9 @@ class FluidCloudLiveUpdates(private val context: Context) {
         val styledTitle: CharSequence = if (!showDetails) snap.hostName ?: "Kettu" else buildSemanticTitle(snap, zh)
         val styledBody: CharSequence = if (!showDetails) redactedBody else buildSemanticBody(snap)
         val subTextLabel = if (!showDetails) "Kettu" else (snap.hostName ?: snap.agentLabel)
-        val useBrandFoxIcons = !showDetails || (snap.isMultiSession && snap.isHeterogeneousAgents)
+        val useBrandFoxIcons = !showDetails ||
+            snap.agentId.isNullOrBlank() ||
+            (snap.isMultiSession && snap.isHeterogeneousAgents)
 
         val dismissPi = PendingIntent.getBroadcast(
             context,
@@ -1012,6 +1196,51 @@ class FluidCloudLiveUpdates(private val context: Context) {
                     }
                 }
 
+                FluidCloudReducer.Kind.WAITING -> {
+                    val approval = snap.pendingApproval
+                    if (approval != null && snap.hostId != null && snap.sessionId != null) {
+                        if (!approval.requireBiometricForAllow) {
+                            val allowIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                                action = KettuNotificationManager.ACTION_ALLOW_ONCE
+                                putExtra(KettuNotificationManager.EXTRA_HOST_ID, snap.hostId)
+                                putExtra(KettuNotificationManager.EXTRA_SESSION_ID, snap.sessionId)
+                                putExtra(KettuNotificationManager.EXTRA_REQUEST_ID, approval.allowOnce.requestId)
+                                putExtra(KettuNotificationManager.EXTRA_OPTION_ID, approval.allowOnce.optionId)
+                                putExtra(KettuNotificationManager.EXTRA_NOTIFICATION_ID, LIVE_ISLAND_NOTIFICATION_ID)
+                            }
+                            val allowPi = PendingIntent.getBroadcast(
+                                context,
+                                LIVE_ISLAND_NOTIFICATION_ID + 4,
+                                allowIntent,
+                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                            )
+                            val allowAction = Notification.Action.Builder(null, KettuStrings.t("Allow once"), allowPi)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                allowAction.setAuthenticationRequired(true)
+                            }
+                            builder.addAction(allowAction.build())
+                        }
+                        val denyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                            action = KettuNotificationManager.ACTION_DENY
+                            putExtra(KettuNotificationManager.EXTRA_HOST_ID, snap.hostId)
+                            putExtra(KettuNotificationManager.EXTRA_SESSION_ID, snap.sessionId)
+                            putExtra(KettuNotificationManager.EXTRA_REQUEST_ID, approval.allowOnce.requestId)
+                            putExtra(KettuNotificationManager.EXTRA_NOTIFICATION_ID, LIVE_ISLAND_NOTIFICATION_ID)
+                        }
+                        val denyPi = PendingIntent.getBroadcast(
+                            context,
+                            LIVE_ISLAND_NOTIFICATION_ID + 5,
+                            denyIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                        )
+                        val denyAction = Notification.Action.Builder(null, KettuStrings.t("Deny"), denyPi)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            denyAction.setAuthenticationRequired(true)
+                        }
+                        builder.addAction(denyAction.build())
+                    }
+                }
+
                 FluidCloudReducer.Kind.DONE -> {
                     if (snap.hostId != null && snap.sessionId != null) {
                         builder.addAction(
@@ -1101,7 +1330,13 @@ class FluidCloudLiveUpdates(private val context: Context) {
         }
 
         style.setStyledByProgress(true)
-        style.setProgressTrackerIcon(harnessTrackerIcon(snap.agentId, snap.agentLabel, isDark))
+        style.setProgressTrackerIcon(
+            if (snap.agentId.isNullOrBlank()) {
+                Icon.createWithResource(context, R.drawable.ic_notification_icon)
+            } else {
+                harnessTrackerIcon(snap.agentId, snap.agentLabel, isDark)
+            },
+        )
         val todos = snap.todoItems
         if (todos.size in 2..12) {
             val total = todos.size
