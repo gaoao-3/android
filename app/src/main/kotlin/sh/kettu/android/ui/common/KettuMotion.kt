@@ -5,7 +5,6 @@ import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -96,10 +95,6 @@ val LocalRouteLifecycle = staticCompositionLocalOf { RouteLifecycleState() }
  */
 val LocalMotionBoost = staticCompositionLocalOf<() -> Unit> { {} }
 
-/** Root [SharedTransitionScope] provided by [sh.kettu.android.ui.main.KettuAppRoot] for shared container transforms. */
-@OptIn(ExperimentalSharedTransitionApi::class)
-val LocalKettuSharedTransitionScope = staticCompositionLocalOf<SharedTransitionScope?> { null }
-
 /** Active [AnimatedVisibilityScope] for the current route/sheet container transition. */
 val LocalKettuAnimatedVisibilityScope = staticCompositionLocalOf<AnimatedVisibilityScope?> { null }
 
@@ -110,50 +105,6 @@ val KettuSharedBoundsTransform = BoundsTransform { _, _ ->
         spring<Rect>(dampingRatio = 0.86f, stiffness = 390f)
     } else {
         spring<Rect>(dampingRatio = 0.94f, stiffness = 430f)
-    }
-}
-
-/**
- * Opts this composable into a Compose [SharedTransitionScope.sharedBounds] container transform
- * when rendered inside a [SharedTransitionLayout] + [AnimatedVisibilityScope]; safely no-ops otherwise.
- */
-@OptIn(ExperimentalSharedTransitionApi::class)
-@Composable
-fun Modifier.kettuSharedBounds(
-    key: Any,
-    enabled: Boolean = true,
-): Modifier {
-    if (!enabled) return this
-    val sharedScope = LocalKettuSharedTransitionScope.current ?: return this
-    val visibilityScope = LocalKettuAnimatedVisibilityScope.current ?: return this
-    return with(sharedScope) {
-        this@kettuSharedBounds.sharedBounds(
-            sharedContentState = rememberSharedContentState(key = key),
-            animatedVisibilityScope = visibilityScope,
-            boundsTransform = KettuSharedBoundsTransform,
-        )
-    }
-}
-
-/**
- * Opts this composable into a Compose [SharedTransitionScope.sharedElement] transition when rendered
- * inside a [SharedTransitionLayout] + [AnimatedVisibilityScope]; safely no-ops otherwise.
- */
-@OptIn(ExperimentalSharedTransitionApi::class)
-@Composable
-fun Modifier.kettuSharedElement(
-    key: Any,
-    enabled: Boolean = true,
-): Modifier {
-    if (!enabled) return this
-    val sharedScope = LocalKettuSharedTransitionScope.current ?: return this
-    val visibilityScope = LocalKettuAnimatedVisibilityScope.current ?: return this
-    return with(sharedScope) {
-        this@kettuSharedElement.sharedElement(
-            sharedContentState = rememberSharedContentState(key = key),
-            animatedVisibilityScope = visibilityScope,
-            boundsTransform = KettuSharedBoundsTransform,
-        )
     }
 }
 
@@ -342,10 +293,10 @@ fun Modifier.kettuPressScale(
     pressedScale = pressedScale,
 )
 
-private data class PressScaleElement(
-    val interactionSource: InteractionSource,
-    val enabled: Boolean,
-    val pressedScale: Float,
+private class PressScaleElement(
+    private val interactionSource: InteractionSource,
+    private val enabled: Boolean,
+    private val pressedScale: Float,
 ) : ModifierNodeElement<PressScaleNode>() {
     override fun create(): PressScaleNode = PressScaleNode(
         interactionSource = interactionSource,
@@ -361,6 +312,21 @@ private data class PressScaleElement(
         name = "kettuPressScale"
         properties["enabled"] = enabled
         properties["pressedScale"] = pressedScale
+    }
+
+    override fun equals(other: Any?): Boolean =
+        this === other || (
+            other is PressScaleElement &&
+                interactionSource == other.interactionSource &&
+                enabled == other.enabled &&
+                pressedScale == other.pressedScale
+            )
+
+    override fun hashCode(): Int {
+        var result = interactionSource.hashCode()
+        result = 31 * result + enabled.hashCode()
+        result = 31 * result + pressedScale.hashCode()
+        return result
     }
 }
 

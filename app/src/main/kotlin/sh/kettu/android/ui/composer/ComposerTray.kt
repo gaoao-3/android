@@ -1,10 +1,6 @@
 package sh.kettu.android.ui.composer
 
-import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
@@ -48,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,6 +75,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.app.AppRoute
@@ -122,9 +120,6 @@ import sh.kettu.kit.model.OutputSpeed
 import sh.kettu.kit.model.PastedText
 import sh.kettu.kit.model.PathFilter
 import sh.kettu.kit.model.SessionUsage
-import sh.kettu.kit.remote.MAX_UPLOAD_BYTES
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
 import sh.kettu.kit.model.QueuePresentationState
 import sh.kettu.kit.model.ReplyAnnotation
 import sh.kettu.kit.model.SlashCommand
@@ -134,6 +129,7 @@ import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.activeSpeed
 import sh.kettu.kit.model.cardWindows
 import sh.kettu.kit.model.plainText
+import sh.kettu.kit.model.resolvePromptCacheSnapshot
 import sh.kettu.kit.model.shownEffortLabel
 import sh.kettu.kit.model.switches
 import java.util.Locale
@@ -233,25 +229,26 @@ fun ComposerTray(
         }
     }
 
-    // 相册选图与文件选择器
-    fun uploadPickedUri(uri: Uri, fallbackMime: String) {
-        if (!isOnline) {
-            host.reportActionError(KettuStrings.t("Host is offline"))
-            return
-        }
+    // Multi-select photo library and document pickers
+    fun uploadPickedUris(uris: List<Uri>, mode: AttachmentPickMode) {
+        if (uris.isEmpty()) return
         val appContext = context.applicationContext
-        sessionModel.attach(
-            load = { withContext(Dispatchers.IO) { readUriAttachment(appContext, uri, fallbackMime) } },
+        val loads: List<suspend () -> Triple<ByteArray, String, String>> = uris.map { uri ->
+            suspend {
+                withContext(Dispatchers.IO) { readUriAttachment(appContext, uri, mode) }
+            }
+        }
+        sessionModel.attachBatch(
+            loads = loads,
             onAdded = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
         )
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) uploadPickedUri(uri, "image/png")
-    }
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) uploadPickedUri(uri, "application/octet-stream")
-    }
+    val attachmentPickers = rememberMultiAttachmentPickers(
+        onImagesPicked = { uris -> uploadPickedUris(uris, AttachmentPickMode.IMAGE) },
+        onFilesPicked = { uris -> uploadPickedUris(uris, AttachmentPickMode.FILE) },
+        onLauncherUnavailable = { msg -> host.reportActionError(msg) },
+    )
 
     // 解析当前草稿是否触发内联斜杠命令或 @ 提及补全
     val draft = sessionState.draft
@@ -507,15 +504,22 @@ fun ComposerTray(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // 7.1 批注引用芯片、附加文件芯片、已上传附件芯片、超长粘贴收纳块
-            val hasAttachmentsStrip = sessionState.annotations.isNotEmpty() ||
+            // 7.1 Selected image thumbnails, file cards, upload progress, and attachment errors
+            ComposerAttachmentCardsStrip(
+                attachments = sessionState.attachments,
+                uploadingCount = sessionState.uploading,
+                errors = sessionState.attachmentErrors,
+                onRemoveAttachment = { sessionModel.removeAttachment(it) },
+                onDismissErrors = { sessionModel.dismissAttachmentErrors() },
+            )
+
+            // 7.1b Annotations, collapsed long pastes, and mentioned project files
+            val hasSecondaryChips = sessionState.annotations.isNotEmpty() ||
                 sessionState.pendingFiles.isNotEmpty() ||
-                sessionState.attachments.isNotEmpty() ||
-                sessionState.pasted.isNotEmpty() ||
-                uploading
+                sessionState.pasted.isNotEmpty()
 
             AnimatedVisibility(
-                visible = hasAttachmentsStrip,
+                visible = hasSecondaryChips,
                 enter = KettuMotion.expandEnter(),
                 exit = KettuMotion.shrinkExit(),
             ) {
@@ -539,32 +543,12 @@ fun ComposerTray(
                             onRemove = { sessionModel.removePaste(block.id) },
                         )
                     }
-                    sessionState.attachments.forEach { att ->
-                        AttachmentChip(
-                            icon = if (att.mimeType?.startsWith("image/") == true) KettuIcon.Image else KettuIcon.Attach,
-                            label = att.name,
-                            onRemove = { sessionModel.removeAttachment(att.id) },
-                        )
-                    }
                     sessionState.pendingFiles.forEach { path ->
                         AttachmentChip(
                             icon = KettuIcon.File,
                             label = path.substringAfterLast('/'),
                             onRemove = { sessionModel.removeSharedFile(path) },
                         )
-                    }
-                    if (uploading) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(colors.subtle)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            KettuIconView(icon = KettuIcon.Clock, size = 12.dp, tint = colors.ink3)
-                            Text(KettuStrings.t("Uploading…"), style = KettuType.tag, color = colors.ink3)
-                        }
                     }
                 }
             }
@@ -898,6 +882,37 @@ fun ComposerTray(
         }
         val resolvedProjectName = resolvedProject?.name
         val resolvedProjectIcon = resolvedProject?.icon
+        val promptCacheSnapshot = remember(view, summary, currentAgent?.account) {
+            resolvePromptCacheSnapshot(
+                session = view,
+                summary = summary,
+                account = currentAgent?.account,
+            )
+        }
+        var cacheNowMs by remember(promptCacheSnapshot.expiry) {
+            mutableLongStateOf(System.currentTimeMillis())
+        }
+        LaunchedEffect(promptCacheSnapshot.expiry) {
+            val expiry = promptCacheSnapshot.expiry ?: return@LaunchedEffect
+            while (true) {
+                val now = System.currentTimeMillis()
+                cacheNowMs = now
+                val waitMs = nextPromptCacheTickDelayMs(expiry, now) ?: break
+                delay(waitMs)
+            }
+        }
+        val promptCacheIndicator = remember(
+            promptCacheSnapshot,
+            isRunning,
+            cacheNowMs,
+            KettuStrings.currentLocale,
+        ) {
+            buildPromptCacheFooterIndicator(
+                snapshot = promptCacheSnapshot,
+                running = isRunning,
+                nowMs = cacheNowMs,
+            )
+        }
         val footerModel = remember(
             hostState.name,
             projectFolder,
@@ -907,6 +922,7 @@ fun ComposerTray(
             usage,
             view?.lastRequest,
             sessionState.outputSpeed,
+            promptCacheIndicator,
         ) {
             buildComposerFooterModel(
                 hostName = hostState.name,
@@ -916,7 +932,7 @@ fun ComposerTray(
                 limitRatios = limitRatios,
                 usage = usage,
                 outputSpeed = sessionState.outputSpeed,
-                lastRequest = view?.lastRequest,
+                promptCache = promptCacheIndicator,
             )
         }
         ComposerFooterRow(
@@ -938,6 +954,7 @@ fun ComposerTray(
             host = host,
             options = options,
             running = isRunning,
+            isOnline = isOnline,
             onSetOption = { optId, value -> sessionModel.setConfigOption(optId, value) },
             onSwitchAgent = { targetId -> sessionModel.stageAgentSwitch(targetId) },
             onDismiss = { showModelPicker = false },
@@ -977,11 +994,11 @@ fun ComposerTray(
             hasProjectFolder = projectFolder.isNotBlank(),
             onPickImage = {
                 showPlusSheet = false
-                imagePicker.launch("image/*")
+                attachmentPickers.pickImages()
             },
             onPickFile = {
                 showPlusSheet = false
-                filePicker.launch("*/*")
+                attachmentPickers.pickFiles()
             },
             onMentionProjectFile = {
                 showPlusSheet = false
@@ -1062,7 +1079,7 @@ fun ComposerTray(
  * each with why: Retry sends one again, tapping it puts it back in the box to change it.
  */
 @Composable
-private fun UnsentMessagesStrip(
+internal fun UnsentMessagesStrip(
     messages: List<UnsentMessage>,
     isOnline: Boolean,
     onSendNow: () -> Unit,
@@ -1543,7 +1560,7 @@ internal fun formatModelAccessibilityLabel(
  * effort or Ultracode suffix, and trailing chevron.
  */
 @Composable
-private fun ModelComposerPill(
+internal fun ModelComposerPill(
     agentId: String,
     modelName: String,
     activeSpeed: ActiveSpeed?,
@@ -1551,6 +1568,7 @@ private fun ModelComposerPill(
     ultracodeOn: Boolean,
     compactSpeed: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
     val a11yLabel = formatModelAccessibilityLabel(
@@ -1559,7 +1577,7 @@ private fun ModelComposerPill(
         effortLabel = if (ultracodeOn) "Ultracode" else effortLabel,
     )
     Row(
-        modifier = Modifier
+        modifier = modifier
             .height(30.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(colors.subtle)
@@ -1658,7 +1676,7 @@ internal fun SpeedTierIndicator(
  * subcomposes and places [compact] (matching SwiftUI's horizontal `ViewThatFits`).
  */
 @Composable
-private fun HorizontalFitOrCompact(
+internal fun HorizontalFitOrCompact(
     availableWidth: Dp,
     modifier: Modifier = Modifier,
     full: @Composable () -> Unit,
@@ -1700,8 +1718,8 @@ internal val COMPOSER_FOOTER_SLOT_ORDER: List<ComposerFooterSlot> = listOf(
 /** Ordered usage indicators displayed on the trailing side of the composer footer. */
 internal sealed interface ComposerFooterMetric {
     data class Speed(val tokensPerSecond: Int) : ComposerFooterMetric
-    data class Cache(val label: String, val expired: Boolean = false) : ComposerFooterMetric
     data class Limits(val ratios: List<Float>) : ComposerFooterMetric
+    data class Cache(val indicator: PromptCacheFooterIndicator) : ComposerFooterMetric
     data class Context(val share: Float, val percent: Int) : ComposerFooterMetric
     data object Info : ComposerFooterMetric
 }
@@ -1722,10 +1740,27 @@ internal data class ComposerFooterLayoutPlan(
     val showSpeed: Boolean,
 )
 
+/** Progressive degradation tiers for trailing footer metrics on constrained widths. */
+internal enum class ComposerFooterMetricsTier {
+    FULL,
+    NO_SPEED,
+    COMPACT_CACHE,
+    NO_CACHE,
+}
+
+/** Computed horizontal placement and active degradation tier for the composer footer row. */
+internal data class ComposerFooterTierPlan(
+    val tier: ComposerFooterMetricsTier,
+    val leadingWidthPx: Int,
+    val trailingWidthPx: Int,
+    val leadingX: Int,
+    val trailingX: Int,
+)
+
 /**
  * Builds the composer footer model with host/project on the leading side and usage metrics
- * (optional TPS, optional plan limit rings, and context pie/percent or info icon) on the trailing
- * side, matching the desktop and iOS tray order.
+ * (optional TPS, optional plan limit rings, optional prompt cache pill, and context pie/percent
+ * or info icon) on the trailing side, matching the desktop and iOS tray order.
  */
 internal fun buildComposerFooterModel(
     hostName: String,
@@ -1735,8 +1770,7 @@ internal fun buildComposerFooterModel(
     limitRatios: List<Float>,
     usage: SessionUsage?,
     outputSpeed: OutputSpeed?,
-    lastRequest: LastRequest? = null,
-    nowMs: Long = System.currentTimeMillis(),
+    promptCache: PromptCacheFooterIndicator? = null,
 ): ComposerFooterModel {
     val trimmedHost = hostName.trim()
     val folderName = projectFolder
@@ -1750,7 +1784,7 @@ internal fun buildComposerFooterModel(
         else -> folderName
     }
     val placeLabel = when {
-        trimmedHost.isNotEmpty() && projectSegment.isNotEmpty() -> "$trimmedHost · $projectSegment"
+        trimmedHost.isNotEmpty() && projectSegment.isNotEmpty() -> "$trimmedHost \u00B7 $projectSegment"
         trimmedHost.isNotEmpty() -> trimmedHost
         else -> projectSegment
     }
@@ -1762,9 +1796,11 @@ internal fun buildComposerFooterModel(
         if (rate != null && rate > 0) {
             add(ComposerFooterMetric.Speed(rate))
         }
-        buildFooterCacheMetric(usage = usage, lastRequest = lastRequest, nowMs = nowMs)?.let { add(it) }
         if (limitRatios.isNotEmpty()) {
             add(ComposerFooterMetric.Limits(limitRatios))
+        }
+        if (promptCache != null) {
+            add(ComposerFooterMetric.Cache(promptCache))
         }
         if (usage != null && usage.size > 0) {
             add(
@@ -1786,73 +1822,36 @@ internal fun buildComposerFooterModel(
 }
 
 /**
- * Formats a compact prompt-cache hit-rate or TTL badge for the composer footer bar, matching
- * desktop's cache status indicator (`缓存 92%` / `缓存 4m` / `缓存过期`).
+ * Resolves non-overlapping horizontal bounds for the leading host/project label and the trailing
+ * usage metrics group across progressive fallback tiers:
+ * 1. Keep full metrics when the leading label still receives at least [minLeadingWidthPx].
+ * 2. Otherwise step through [tierWidthsPx] (drop speed, compact cache label, drop cache) and pick
+ *    the first tier that fits cleanly.
+ * 3. On extreme narrow viewports where no tier fits, clamp the most compact tier safely.
  */
-internal fun buildFooterCacheMetric(
-    usage: SessionUsage?,
-    lastRequest: LastRequest?,
-    nowMs: Long = System.currentTimeMillis(),
-): ComposerFooterMetric.Cache? {
-    val cache = usage?.cache
-    val ttlMs = cache?.ttl
-    val expired = if (cache != null && ttlMs != null && ttlMs > 0.0) {
-        (cache.lastRequestAt + ttlMs) <= nowMs.toDouble()
-    } else {
-        false
-    }
-
-    // Prefer the latest turn's request breakdown for exact cache hit rate, then fall back to session totals.
-    val reqRead = lastRequest?.cacheRead
-    val reqTotal = if (lastRequest != null && (lastRequest.input != null || lastRequest.cacheRead != null || lastRequest.cacheWrite != null)) {
-        (lastRequest.input ?: 0) + (lastRequest.cacheRead ?: 0) + (lastRequest.cacheWrite ?: 0)
-    } else {
-        0
-    }
-    val hitPercent: Int? = when {
-        reqRead != null && reqTotal > 0 -> ((reqRead.toDouble() * 100.0) / reqTotal).toInt().coerceIn(0, 100)
-        usage?.tokens != null -> {
-            val t = usage.tokens!!
-            val cr = t.cacheRead
-            val totalIn = t.input + (cr ?: 0) + (t.cacheWrite ?: 0)
-            if (cr != null && cr > 0 && totalIn > 0) {
-                ((cr.toDouble() * 100.0) / totalIn).toInt().coerceIn(0, 100)
-            } else {
-                null
-            }
-        }
-        else -> null
-    }
-
-    if (expired) {
-        val label = if (hitPercent != null) {
-            KettuStrings.tf("Cache %lld%%", hitPercent)
-        } else {
-            KettuStrings.t("Cache expired")
-        }
-        return ComposerFooterMetric.Cache(label = label, expired = true)
-    }
-
-    if (hitPercent != null) {
-        return ComposerFooterMetric.Cache(
-            label = KettuStrings.tf("Cache %lld%%", hitPercent),
-            expired = false,
-        )
-    }
-
-    if (cache != null && ttlMs != null && ttlMs > 0.0) {
-        val remainMs = ((cache.lastRequestAt + ttlMs) - nowMs.toDouble()).toLong().coerceAtLeast(0L)
-        val remainText = when {
-            remainMs >= 3_600_000L -> "${(remainMs + 1_800_000L) / 3_600_000L}h"
-            remainMs >= 60_000L -> "${(remainMs + 30_000L) / 60_000L}m"
-            else -> "${(remainMs / 1000L).coerceAtLeast(1L)}s"
-        }
-        return ComposerFooterMetric.Cache(
-            label = KettuStrings.tf("Cache %@", remainText),
-            expired = false,
-        )
-    }
-    return null
+internal fun resolveComposerFooterTierPlan(
+    totalWidthPx: Int,
+    gapPx: Int,
+    minLeadingWidthPx: Int,
+    tierWidthsPx: List<Pair<ComposerFooterMetricsTier, Int>>,
+): ComposerFooterTierPlan {
+    val safeTotal = totalWidthPx.coerceAtLeast(0)
+    val safeGap = gapPx.coerceAtLeast(0)
+    val safeMinLeading = minLeadingWidthPx.coerceAtLeast(0)
+    val candidates = tierWidthsPx.ifEmpty { listOf(ComposerFooterMetricsTier.FULL to 0) }
+    val chosen = candidates.firstOrNull { (_, width) ->
+        width.coerceAtLeast(0) + safeGap + safeMinLeading <= safeTotal
+    } ?: candidates.last()
+    val trailingWidth = chosen.second.coerceAtLeast(0).coerceAtMost(safeTotal)
+    val leadingWidth = (safeTotal - trailingWidth - safeGap).coerceAtLeast(0)
+    val trailingX = (safeTotal - trailingWidth).coerceAtLeast(0)
+    return ComposerFooterTierPlan(
+        tier = chosen.first,
+        leadingWidthPx = leadingWidth,
+        trailingWidthPx = trailingWidth,
+        leadingX = 0,
+        trailingX = trailingX,
+    )
 }
 
 /**
@@ -1897,6 +1896,18 @@ internal fun resolveComposerFooterLayout(
     )
 }
 
+private fun metricsForTier(
+    metrics: List<ComposerFooterMetric>,
+    tier: ComposerFooterMetricsTier,
+): Pair<List<ComposerFooterMetric>, Boolean> = when (tier) {
+    ComposerFooterMetricsTier.FULL -> metrics to false
+    ComposerFooterMetricsTier.NO_SPEED -> metrics.filterNot { it is ComposerFooterMetric.Speed } to false
+    ComposerFooterMetricsTier.COMPACT_CACHE -> metrics.filterNot { it is ComposerFooterMetric.Speed } to true
+    ComposerFooterMetricsTier.NO_CACHE -> metrics.filterNot {
+        it is ComposerFooterMetric.Speed || it is ComposerFooterMetric.Cache
+    } to false
+}
+
 @Composable
 private fun ComposerFooterRow(
     model: ComposerFooterModel,
@@ -1921,60 +1932,65 @@ private fun ComposerFooterRow(
         )
 
         val hasSpeed = model.metrics.any { it is ComposerFooterMetric.Speed }
-        val fullMetrics = model.metrics
-        val compactMetrics = if (hasSpeed) {
-            model.metrics.filterNot { it is ComposerFooterMetric.Speed }
-        } else {
-            fullMetrics
+        val cacheMetric = model.metrics.firstOrNull { it is ComposerFooterMetric.Cache } as? ComposerFooterMetric.Cache
+        val hasCompactCache = cacheMetric != null && cacheMetric.indicator.compactLabel != cacheMetric.indicator.label
+
+        val candidateTiers = buildList {
+            add(ComposerFooterMetricsTier.FULL)
+            if (hasSpeed) add(ComposerFooterMetricsTier.NO_SPEED)
+            if (hasCompactCache) add(ComposerFooterMetricsTier.COMPACT_CACHE)
+            if (cacheMetric != null) add(ComposerFooterMetricsTier.NO_CACHE)
         }
 
-        val fullTrailingPlaceables = subcompose("trailing_full") {
-            ComposerFooterMetricsRow(metrics = fullMetrics)
+        val measuredByTier = LinkedHashMap<ComposerFooterMetricsTier, List<androidx.compose.ui.layout.Placeable>>()
+        val tierWidths = ArrayList<Pair<ComposerFooterMetricsTier, Int>>(candidateTiers.size)
+
+        val firstMetrics = metricsForTier(model.metrics, ComposerFooterMetricsTier.FULL)
+        val fullPlaceables = subcompose("trailing_full") {
+            ComposerFooterMetricsRow(metrics = firstMetrics.first, compactCache = firstMetrics.second)
         }.map { it.measure(unconstrained) }
-        val fullTrailingWidth = fullTrailingPlaceables.maxOfOrNull { it.width } ?: 0
+        val fullWidth = fullPlaceables.maxOfOrNull { it.width } ?: 0
+        measuredByTier[ComposerFooterMetricsTier.FULL] = fullPlaceables
+        tierWidths.add(ComposerFooterMetricsTier.FULL to fullWidth)
+
         val totalWidth = if (constraints.hasBoundedWidth) {
             constraints.maxWidth
         } else {
-            (fullTrailingWidth + gapPx + minLeadingPx).coerceAtLeast(constraints.minWidth)
+            (fullWidth + gapPx + minLeadingPx).coerceAtLeast(constraints.minWidth)
         }
 
-        val needsCompactCheck = hasSpeed &&
-            compactMetrics.isNotEmpty() &&
-            fullTrailingWidth + gapPx + minLeadingPx > totalWidth
-        val compactTrailingPlaceables = if (needsCompactCheck) {
-            subcompose("trailing_compact") {
-                ComposerFooterMetricsRow(metrics = compactMetrics)
-            }.map { it.measure(unconstrained) }
-        } else {
-            null
+        // Only measure progressively more compact tiers when the previous tier overflows budget.
+        if (fullWidth + gapPx + minLeadingPx > totalWidth) {
+            for (idx in 1 until candidateTiers.size) {
+                val tier = candidateTiers[idx]
+                val (tierMetrics, compactCache) = metricsForTier(model.metrics, tier)
+                if (tierMetrics.isEmpty()) continue
+                val placeables = subcompose("trailing_${tier.name}") {
+                    ComposerFooterMetricsRow(metrics = tierMetrics, compactCache = compactCache)
+                }.map { it.measure(unconstrained) }
+                val width = placeables.maxOfOrNull { it.width } ?: 0
+                measuredByTier[tier] = placeables
+                tierWidths.add(tier to width)
+                if (width + gapPx + minLeadingPx <= totalWidth) break
+            }
         }
-        val compactTrailingWidth = compactTrailingPlaceables?.maxOfOrNull { it.width } ?: fullTrailingWidth
 
-        val plan = resolveComposerFooterLayout(
+        val plan = resolveComposerFooterTierPlan(
             totalWidthPx = totalWidth,
             gapPx = gapPx,
             minLeadingWidthPx = minLeadingPx,
-            fullTrailingWidthPx = fullTrailingWidth,
-            compactTrailingWidthPx = compactTrailingWidth,
-            hasSpeed = hasSpeed && compactMetrics.isNotEmpty(),
+            tierWidthsPx = tierWidths,
         )
 
-        val chosenTrailing = if (plan.showSpeed || compactTrailingPlaceables == null) {
-            if (fullTrailingWidth <= totalWidth) {
-                fullTrailingPlaceables
-            } else {
-                subcompose("trailing_clamped") {
-                    ComposerFooterMetricsRow(metrics = fullMetrics)
-                }.map { it.measure(constraints.copy(minWidth = 0, maxWidth = plan.trailingWidthPx)) }
-            }
+        val chosenRaw = measuredByTier[plan.tier] ?: fullPlaceables
+        val chosenRawWidth = chosenRaw.maxOfOrNull { it.width } ?: 0
+        val chosenTrailing = if (chosenRawWidth <= totalWidth) {
+            chosenRaw
         } else {
-            if (compactTrailingWidth <= totalWidth) {
-                compactTrailingPlaceables
-            } else {
-                subcompose("trailing_compact_clamped") {
-                    ComposerFooterMetricsRow(metrics = compactMetrics)
-                }.map { it.measure(constraints.copy(minWidth = 0, maxWidth = plan.trailingWidthPx)) }
-            }
+            val (clampedMetrics, compactCache) = metricsForTier(model.metrics, plan.tier)
+            subcompose("trailing_clamped_${plan.tier.name}") {
+                ComposerFooterMetricsRow(metrics = clampedMetrics, compactCache = compactCache)
+            }.map { it.measure(constraints.copy(minWidth = 0, maxWidth = plan.trailingWidthPx)) }
         }
 
         val leadingPlaceables = if (plan.leadingWidthPx > 0) {
@@ -2061,6 +2077,7 @@ private fun ComposerFooterPlaceRow(
 @Composable
 private fun ComposerFooterMetricsRow(
     metrics: List<ComposerFooterMetric>,
+    compactCache: Boolean = false,
 ) {
     val colors = Palette.colors
     Row(
@@ -2079,21 +2096,18 @@ private fun ComposerFooterMetricsRow(
                     )
                 }
 
-                is ComposerFooterMetric.Cache -> {
-                    Text(
-                        text = metric.label,
-                        style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
-                        color = if (metric.expired) colors.warning else colors.ink3,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-
                 is ComposerFooterMetric.Limits -> {
                     ConcentricLimitRings(
                         ratios = metric.ratios,
                         size = 18.dp,
                         strokeWidth = 2.dp,
+                    )
+                }
+
+                is ComposerFooterMetric.Cache -> {
+                    PromptCacheFooterPill(
+                        indicator = metric.indicator,
+                        compact = compactCache,
                     )
                 }
 
@@ -2118,6 +2132,40 @@ private fun ComposerFooterMetricsRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PromptCacheFooterPill(
+    indicator: PromptCacheFooterIndicator,
+    compact: Boolean,
+) {
+    val colors = Palette.colors
+    val isWarning = indicator.tone == PromptCacheTone.WARNING
+    val backgroundColor = if (isWarning) colors.warningTint else colors.selected
+    val iconColor = if (isWarning) colors.warning else colors.ink3
+    val textColor = if (isWarning) colors.warning else colors.ink2
+    val icon = when (indicator.iconKind) {
+        PromptCacheIconKind.TIMER -> KettuIcon.Timer
+        PromptCacheIconKind.DATABASE -> KettuIcon.Database
+    }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(backgroundColor)
+            .clearAndSetSemantics { contentDescription = indicator.contentDescription }
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        KettuIconView(icon = icon, size = 11.dp, tint = iconColor)
+        Text(
+            text = if (compact) indicator.compactLabel else indicator.label,
+            style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+            color = textColor,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
@@ -2163,13 +2211,13 @@ private fun ComposerPlusSheet(
             PlusSheetActionRow(
                 icon = KettuIcon.Image,
                 title = KettuStrings.t("Photo library"),
-                subtitle = KettuStrings.t("Attach an image from this device"),
+                subtitle = KettuStrings.t("Attach photos from this device"),
                 onClick = onPickImage,
             )
             PlusSheetActionRow(
                 icon = KettuIcon.Attach,
-                title = KettuStrings.t("Choose file"),
-                subtitle = KettuStrings.t("Upload a file to the host"),
+                title = KettuStrings.t("Choose files"),
+                subtitle = KettuStrings.t("Upload files to the host"),
                 onClick = onPickFile,
             )
             if (hasProjectFolder) {
@@ -2213,7 +2261,7 @@ private fun ComposerPlusSheet(
 }
 
 @Composable
-private fun PlusSheetActionRow(
+internal fun PlusSheetActionRow(
     icon: KettuIcon,
     title: String,
     subtitle: String,
@@ -2621,139 +2669,4 @@ private fun extractInsertedSegment(previous: String, incoming: String): String {
     }
     val end = (incoming.length - suffix).coerceAtLeast(prefix)
     return incoming.substring(prefix, end)
-}
-
-private fun readUriAttachment(
-    context: Context,
-    uri: Uri,
-    fallbackMime: String,
-): Triple<ByteArray, String, String> {
-    val resolver = context.contentResolver
-    var name = uri.lastPathSegment?.substringAfterLast('/') ?: "attachment"
-    runCatching {
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (idx >= 0) {
-                    cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { name = it }
-                }
-            }
-        }
-    }
-    val bytes = resolver.openInputStream(uri)?.use { readBoundedBytes(it, MAX_UPLOAD_BYTES) }
-        ?: throw IllegalStateException("Cannot read selected file")
-    if (bytes.isEmpty()) {
-        throw IllegalStateException("Selected file is empty.")
-    }
-    val mime = resolveAttachmentMimeType(
-        bytes = bytes,
-        reportedMime = resolver.getType(uri),
-        fileName = name,
-        fallbackMime = fallbackMime,
-    )
-    return Triple(bytes, mime, name)
-}
-
-/** Reads up to [maxBytes] from [input], throwing before buffering unbounded data in memory. */
-internal fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
-    val out = ByteArrayOutputStream()
-    val buffer = ByteArray(16 * 1024)
-    var total = 0
-    while (true) {
-        val read = input.read(buffer)
-        if (read < 0) break
-        total += read
-        if (total > maxBytes) {
-            throw IllegalStateException("Attachment exceeds the 20 MB limit.")
-        }
-        out.write(buffer, 0, read)
-    }
-    return out.toByteArray()
-}
-
-/**
- * Resolves the attachment MIME type using magic bytes for model-supported image formats
- * (PNG, JPEG, GIF, WebP), falling back to [reportedMime], file extension, and [fallbackMime].
- */
-internal fun resolveAttachmentMimeType(
-    bytes: ByteArray,
-    reportedMime: String?,
-    fileName: String,
-    fallbackMime: String,
-): String {
-    val sniffedImage = sniffImageMimeType(bytes)
-    val normalizedReported = reportedMime?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-    val genericReported = normalizedReported == null ||
-        normalizedReported == "application/octet-stream" ||
-        normalizedReported == "*/*" ||
-        normalizedReported.endsWith("/*")
-
-    if (sniffedImage != null && (genericReported || normalizedReported.startsWith("image/"))) {
-        return sniffedImage
-    }
-    if (!genericReported) {
-        return normalizedReported!!
-    }
-    val byExtension = when (fileName.substringAfterLast('.', "").lowercase()) {
-        "png" -> "image/png"
-        "jpg", "jpeg" -> "image/jpeg"
-        "gif" -> "image/gif"
-        "webp" -> "image/webp"
-        "pdf" -> "application/pdf"
-        "txt", "log" -> "text/plain"
-        "md", "markdown" -> "text/markdown"
-        "json" -> "application/json"
-        "csv" -> "text/csv"
-        else -> null
-    }
-    return byExtension ?: fallbackMime
-}
-
-private fun sniffImageMimeType(bytes: ByteArray): String? {
-    // PNG: 89 50 4E 47 0D 0A 1A 0A
-    if (bytes.size >= 8 &&
-        bytes[0] == 0x89.toByte() &&
-        bytes[1] == 0x50.toByte() &&
-        bytes[2] == 0x4E.toByte() &&
-        bytes[3] == 0x47.toByte() &&
-        bytes[4] == 0x0D.toByte() &&
-        bytes[5] == 0x0A.toByte() &&
-        bytes[6] == 0x1A.toByte() &&
-        bytes[7] == 0x0A.toByte()
-    ) {
-        return "image/png"
-    }
-    // JPEG: FF D8 FF
-    if (bytes.size >= 3 &&
-        bytes[0] == 0xFF.toByte() &&
-        bytes[1] == 0xD8.toByte() &&
-        bytes[2] == 0xFF.toByte()
-    ) {
-        return "image/jpeg"
-    }
-    // GIF: GIF87a / GIF89a
-    if (bytes.size >= 6 &&
-        bytes[0] == 'G'.code.toByte() &&
-        bytes[1] == 'I'.code.toByte() &&
-        bytes[2] == 'F'.code.toByte() &&
-        bytes[3] == '8'.code.toByte() &&
-        (bytes[4] == '7'.code.toByte() || bytes[4] == '9'.code.toByte()) &&
-        bytes[5] == 'a'.code.toByte()
-    ) {
-        return "image/gif"
-    }
-    // WebP: RIFF....WEBP
-    if (bytes.size >= 12 &&
-        bytes[0] == 'R'.code.toByte() &&
-        bytes[1] == 'I'.code.toByte() &&
-        bytes[2] == 'F'.code.toByte() &&
-        bytes[3] == 'F'.code.toByte() &&
-        bytes[8] == 'W'.code.toByte() &&
-        bytes[9] == 'E'.code.toByte() &&
-        bytes[10] == 'B'.code.toByte() &&
-        bytes[11] == 'P'.code.toByte()
-    ) {
-        return "image/webp"
-    }
-    return null
 }

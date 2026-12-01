@@ -160,43 +160,96 @@ class ComposerFooterTest {
     }
 
     @Test
-    fun `renders prompt cache hit rate and expiry in footer metrics`() {
-        val prevLocale = KettuStrings.currentLocale
-        try {
-            KettuStrings.currentLocale = "zh-CN"
-            val model = buildComposerFooterModel(
-                hostName = "hina-SER",
-                projectFolder = "/home/hina/数据盘",
-                limitRatios = emptyList(),
-                usage = SessionUsage(
-                    used = 124_000,
-                    size = 200_000,
-                    cache = PromptCache(lastRequestAt = 10_000.0, ttl = 300_000.0),
-                ),
-                outputSpeed = null,
-                lastRequest = LastRequest(at = 10_000.0, input = 10_000, cacheRead = 90_000),
-                nowMs = 60_000L,
-            )
-            assertEquals(
-                listOf(
-                    ComposerFooterMetric.Cache(label = "缓存 90%", expired = false),
-                    ComposerFooterMetric.Context(share = 0.62f, percent = 62),
-                ),
-                model.metrics,
-            )
+    fun `places prompt cache indicator immediately beside context usage`() {
+        val cache = PromptCacheFooterIndicator(
+            label = "Cache 92% \u00B7 4:12",
+            compactLabel = "92% \u00B7 4:12",
+            contentDescription = "Prompt cache: 92% hit \u00B7 4:12",
+            iconKind = PromptCacheIconKind.TIMER,
+            tone = PromptCacheTone.NEUTRAL,
+            hasCountdown = true,
+        )
+        val model = buildComposerFooterModel(
+            hostName = "Studio",
+            projectFolder = "/repos/kettu",
+            limitRatios = listOf(0.3f),
+            usage = SessionUsage(used = 62_000, size = 100_000),
+            outputSpeed = OutputSpeed(
+                last = OutputSpeed.Sample(tokens = 80, ms = 1_000.0),
+                turn = OutputSpeed.Totals(tokens = 80, ms = 1_000.0, requests = 1),
+                session = OutputSpeed.Totals(tokens = 80, ms = 1_000.0, requests = 1),
+            ),
+            promptCache = cache,
+        )
 
-            val expiredMetric = buildFooterCacheMetric(
-                usage = SessionUsage(
-                    used = 10_000,
-                    size = 200_000,
-                    cache = PromptCache(lastRequestAt = 10_000.0, ttl = 60_000.0),
-                ),
-                lastRequest = null,
-                nowMs = 90_000L,
-            )
-            assertEquals(ComposerFooterMetric.Cache(label = "缓存过期", expired = true), expiredMetric)
-        } finally {
-            KettuStrings.currentLocale = prevLocale
-        }
+        assertEquals(
+            listOf(
+                ComposerFooterMetric.Speed(80),
+                ComposerFooterMetric.Limits(listOf(0.3f)),
+                ComposerFooterMetric.Cache(cache),
+                ComposerFooterMetric.Context(share = 0.62f, percent = 62),
+            ),
+            model.metrics,
+        )
+    }
+
+    @Test
+    fun `progressive tier layout drops speed first, then compacts cache, then drops cache on narrow screens`() {
+        val tierWidths = listOf(
+            ComposerFooterMetricsTier.FULL to 260,
+            ComposerFooterMetricsTier.NO_SPEED to 200,
+            ComposerFooterMetricsTier.COMPACT_CACHE to 150,
+            ComposerFooterMetricsTier.NO_CACHE to 90,
+        )
+
+        val wide = resolveComposerFooterTierPlan(
+            totalWidthPx = 360,
+            gapPx = 8,
+            minLeadingWidthPx = 72,
+            tierWidthsPx = tierWidths,
+        )
+        assertEquals(ComposerFooterMetricsTier.FULL, wide.tier)
+        assertEquals(92, wide.leadingWidthPx)
+        assertTrue(wide.leadingX + wide.leadingWidthPx + 8 <= wide.trailingX)
+
+        val medium = resolveComposerFooterTierPlan(
+            totalWidthPx = 300,
+            gapPx = 8,
+            minLeadingWidthPx = 72,
+            tierWidthsPx = tierWidths,
+        )
+        assertEquals(ComposerFooterMetricsTier.NO_SPEED, medium.tier)
+        assertEquals(92, medium.leadingWidthPx)
+        assertTrue(medium.leadingX + medium.leadingWidthPx + 8 <= medium.trailingX)
+
+        val compact = resolveComposerFooterTierPlan(
+            totalWidthPx = 240,
+            gapPx = 8,
+            minLeadingWidthPx = 72,
+            tierWidthsPx = tierWidths,
+        )
+        assertEquals(ComposerFooterMetricsTier.COMPACT_CACHE, compact.tier)
+        assertEquals(82, compact.leadingWidthPx)
+        assertTrue(compact.leadingX + compact.leadingWidthPx + 8 <= compact.trailingX)
+
+        val ultraNarrow = resolveComposerFooterTierPlan(
+            totalWidthPx = 180,
+            gapPx = 8,
+            minLeadingWidthPx = 72,
+            tierWidthsPx = tierWidths,
+        )
+        assertEquals(ComposerFooterMetricsTier.NO_CACHE, ultraNarrow.tier)
+        assertEquals(82, ultraNarrow.leadingWidthPx)
+        assertTrue(ultraNarrow.leadingX + ultraNarrow.leadingWidthPx + 8 <= ultraNarrow.trailingX)
+
+        val extreme = resolveComposerFooterTierPlan(
+            totalWidthPx = 70,
+            gapPx = 8,
+            minLeadingWidthPx = 72,
+            tierWidthsPx = tierWidths,
+        )
+        assertEquals(ComposerFooterMetricsTier.NO_CACHE, extreme.tier)
+        assertEquals(0, extreme.leadingWidthPx)
+        assertEquals(70, extreme.trailingWidthPx)
     }
 }
