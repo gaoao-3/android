@@ -198,7 +198,7 @@ fun ComposerTray(
     // 弹窗与菜单开关状态
     var showModelPicker by remember { mutableStateOf(false) }
     var showModePicker by remember { mutableStateOf(false) }
-    var showSessionInfo by remember { mutableStateOf(false) }
+    var activeSessionInfoSection by remember { mutableStateOf<SessionInfoSection?>(null) }
     var showPlusSheet by remember { mutableStateOf(false) }
     var showFilePickerSheet by remember { mutableStateOf(false) }
     var showCommandsSheet by remember { mutableStateOf(false) }
@@ -940,7 +940,7 @@ fun ComposerTray(
             linkVisual = hostState.linkVisual,
             projectIcon = resolvedProjectIcon,
             horizontalPadding = cornerMetrics.bottomRowHorizontalPadding,
-            onClick = { showSessionInfo = true },
+            onOpenSection = { section -> activeSessionInfoSection = section },
         )
     }
 
@@ -978,12 +978,14 @@ fun ComposerTray(
         )
     }
 
-    if (showSessionInfo) {
+    val openSection = activeSessionInfoSection
+    if (openSection != null) {
         SessionInfoSheet(
             sessionModel = sessionModel,
             host = host,
+            initialSection = openSection,
             onNavigate = onNavigate,
-            onDismiss = { showSessionInfo = false },
+            onDismiss = { activeSessionInfoSection = null },
         )
     }
 
@@ -1914,13 +1916,13 @@ private fun ComposerFooterRow(
     linkVisual: HostLinkVisual,
     projectIcon: ProjectIcon?,
     horizontalPadding: Dp,
-    onClick: () -> Unit,
+    onOpenSection: (SessionInfoSection) -> Unit,
 ) {
     SubcomposeLayout(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = horizontalPadding, vertical = 7.dp),
+            .clickable { onOpenSection(SessionInfoSection.SESSION) }
+            .padding(horizontal = horizontalPadding, vertical = 5.dp),
     ) { constraints ->
         val gapPx = 8.dp.roundToPx()
         val minLeadingPx = 72.dp.roundToPx()
@@ -1947,7 +1949,11 @@ private fun ComposerFooterRow(
 
         val firstMetrics = metricsForTier(model.metrics, ComposerFooterMetricsTier.FULL)
         val fullPlaceables = subcompose("trailing_full") {
-            ComposerFooterMetricsRow(metrics = firstMetrics.first, compactCache = firstMetrics.second)
+            ComposerFooterMetricsRow(
+                metrics = firstMetrics.first,
+                compactCache = firstMetrics.second,
+                onOpenSection = onOpenSection,
+            )
         }.map { it.measure(unconstrained) }
         val fullWidth = fullPlaceables.maxOfOrNull { it.width } ?: 0
         measuredByTier[ComposerFooterMetricsTier.FULL] = fullPlaceables
@@ -1966,7 +1972,11 @@ private fun ComposerFooterRow(
                 val (tierMetrics, compactCache) = metricsForTier(model.metrics, tier)
                 if (tierMetrics.isEmpty()) continue
                 val placeables = subcompose("trailing_${tier.name}") {
-                    ComposerFooterMetricsRow(metrics = tierMetrics, compactCache = compactCache)
+                    ComposerFooterMetricsRow(
+                        metrics = tierMetrics,
+                        compactCache = compactCache,
+                        onOpenSection = onOpenSection,
+                    )
                 }.map { it.measure(unconstrained) }
                 val width = placeables.maxOfOrNull { it.width } ?: 0
                 measuredByTier[tier] = placeables
@@ -1989,7 +1999,11 @@ private fun ComposerFooterRow(
         } else {
             val (clampedMetrics, compactCache) = metricsForTier(model.metrics, plan.tier)
             subcompose("trailing_clamped_${plan.tier.name}") {
-                ComposerFooterMetricsRow(metrics = clampedMetrics, compactCache = compactCache)
+                ComposerFooterMetricsRow(
+                    metrics = clampedMetrics,
+                    compactCache = compactCache,
+                    onOpenSection = onOpenSection,
+                )
             }.map { it.measure(constraints.copy(minWidth = 0, maxWidth = plan.trailingWidthPx)) }
         }
 
@@ -1999,6 +2013,7 @@ private fun ComposerFooterRow(
                     linkVisual = linkVisual,
                     placeLabel = model.placeLabel,
                     projectIcon = projectIcon,
+                    onClick = { onOpenSection(SessionInfoSection.SESSION) },
                 )
             }.map {
                 it.measure(
@@ -2048,9 +2063,14 @@ private fun ComposerFooterPlaceRow(
     linkVisual: HostLinkVisual,
     placeLabel: String,
     projectIcon: ProjectIcon? = null,
+    onClick: () -> Unit,
 ) {
     val colors = Palette.colors
     Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.Start),
     ) {
@@ -2078,11 +2098,12 @@ private fun ComposerFooterPlaceRow(
 private fun ComposerFooterMetricsRow(
     metrics: List<ComposerFooterMetric>,
     compactCache: Boolean = false,
+    onOpenSection: (SessionInfoSection) -> Unit,
 ) {
     val colors = Palette.colors
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
     ) {
         metrics.forEach { metric ->
             when (metric) {
@@ -2093,26 +2114,43 @@ private fun ComposerFooterMetricsRow(
                         color = colors.faint,
                         maxLines = 1,
                         softWrap = false,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { onOpenSection(SessionInfoSection.SESSION) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                     )
                 }
 
                 is ComposerFooterMetric.Limits -> {
-                    ConcentricLimitRings(
-                        ratios = metric.ratios,
-                        size = 18.dp,
-                        strokeWidth = 2.dp,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { onOpenSection(SessionInfoSection.LIMITS) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ConcentricLimitRings(
+                            ratios = metric.ratios,
+                            size = 18.dp,
+                            strokeWidth = 2.dp,
+                        )
+                    }
                 }
 
                 is ComposerFooterMetric.Cache -> {
                     PromptCacheFooterPill(
                         indicator = metric.indicator,
                         compact = compactCache,
+                        onClick = { onOpenSection(SessionInfoSection.CACHE) },
                     )
                 }
 
                 is ComposerFooterMetric.Context -> {
                     Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { onOpenSection(SessionInfoSection.CONTEXT) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -2128,7 +2166,15 @@ private fun ComposerFooterMetricsRow(
                 }
 
                 ComposerFooterMetric.Info -> {
-                    KettuIconView(icon = KettuIcon.Info, size = 13.dp, tint = colors.faint)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { onOpenSection(SessionInfoSection.SESSION) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(icon = KettuIcon.Info, size = 13.dp, tint = colors.faint)
+                    }
                 }
             }
         }
@@ -2139,6 +2185,7 @@ private fun ComposerFooterMetricsRow(
 private fun PromptCacheFooterPill(
     indicator: PromptCacheFooterIndicator,
     compact: Boolean,
+    onClick: () -> Unit,
 ) {
     val colors = Palette.colors
     val isWarning = indicator.tone == PromptCacheTone.WARNING
@@ -2153,6 +2200,7 @@ private fun PromptCacheFooterPill(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .background(backgroundColor)
+            .clickable(onClick = onClick)
             .clearAndSetSemantics { contentDescription = indicator.contentDescription }
             .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,

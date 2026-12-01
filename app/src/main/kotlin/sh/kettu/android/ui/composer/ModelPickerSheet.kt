@@ -105,8 +105,10 @@ import sh.kettu.kit.model.ContextList
 import sh.kettu.kit.model.ModelRating
 import sh.kettu.kit.model.ModelRequestsOverview
 import sh.kettu.kit.model.OutputSpeed
+import sh.kettu.kit.model.PlanLimit
 import sh.kettu.kit.model.PlanLimitLevel
 import sh.kettu.kit.model.SessionUsage
+import sh.kettu.kit.model.cardGroups
 import sh.kettu.kit.model.cardWindows
 import sh.kettu.kit.model.resolvePromptCacheSnapshot
 import sh.kettu.kit.model.dialStops
@@ -114,6 +116,7 @@ import sh.kettu.kit.model.isStale
 import sh.kettu.kit.model.menuAgents
 import sh.kettu.kit.model.modelConfigSelects
 import sh.kettu.kit.model.planTier
+import sh.kettu.kit.model.scope
 import sh.kettu.kit.model.switches
 import sh.kettu.kit.model.tightest
 import java.util.Locale
@@ -1211,8 +1214,16 @@ private fun PermissionModeRow(
 }
 
 // ============================================================================
-// SessionInfoSheet：上下文 Token 分类进度条、输出速度、套餐限额与会话元信息
+// SessionInfoSheet：独立聚焦弹窗（上下文 / 提示词缓存 / 套餐限额 / 本会话）
 // ============================================================================
+
+/** Focused topic shown inside [SessionInfoSheet] when opened from each footer indicator. */
+enum class SessionInfoSection {
+    CONTEXT,
+    CACHE,
+    LIMITS,
+    SESSION,
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1221,11 +1232,13 @@ fun SessionInfoSheet(
     host: HostModel,
     onNavigate: (AppRoute) -> Unit,
     onDismiss: () -> Unit,
+    initialSection: SessionInfoSection = SessionInfoSection.CONTEXT,
 ) {
     val colors = Palette.colors
     val sessionState by sessionModel.state.collectAsState()
     val hostState by host.state.collectAsState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isZh = KettuStrings.isChinese()
 
     val view = sessionState.sessionView
     val summary = sessionState.summary
@@ -1266,20 +1279,48 @@ fun SessionInfoSheet(
         )
     }
 
+    val nowMs = System.currentTimeMillis().toDouble()
+    val limitGroups = remember(agent, nowMs) { agent?.limits?.cardGroups(nowMs).orEmpty() }
+    val limitWindows = remember(agent, nowMs) { agent?.limits?.cardWindows(nowMs).orEmpty() }
+    val hasContext = usage != null && usage.size > 0
+    val hasCache = promptCacheInfo != null
+    val hasLimits = limitWindows.isNotEmpty()
+    val hasSession = usage?.tokens != null || sessionState.outputSpeed != null || view != null
+
+    val availableSections = remember(hasContext, hasCache, hasLimits, hasSession) {
+        buildList {
+            if (hasContext) add(SessionInfoSection.CONTEXT)
+            if (hasCache) add(SessionInfoSection.CACHE)
+            if (hasLimits) add(SessionInfoSection.LIMITS)
+            if (hasSession) add(SessionInfoSection.SESSION)
+        }.ifEmpty { listOf(SessionInfoSection.SESSION) }
+    }
+
+    var selectedSection by remember(initialSection) { mutableStateOf(initialSection) }
+    val activeSection = if (selectedSection in availableSections) {
+        selectedSection
+    } else {
+        availableSections.first()
+    }
+
     var breakdown by remember { mutableStateOf(sessionState.contextBreakdown) }
     var estimates by remember { mutableStateOf<ContextEstimates?>(null) }
     var autoCompact by remember { mutableStateOf<AutoCompactSettings?>(null) }
     var overview by remember { mutableStateOf<ModelRequestsOverview?>(null) }
     var openedContextList by remember { mutableStateOf<ContextList?>(null) }
 
-    LaunchedEffect(view?.id, usage?.used, sessionState.isRunning) {
+    LaunchedEffect(view?.id, usage?.used, sessionState.isRunning, activeSection) {
         if (view != null && host.isOnline) {
-            if (!sessionState.isRunning) {
-                runCatching { host.client.context(view.id) }.onSuccess { if (it != null) breakdown = it }
+            if (activeSection == SessionInfoSection.CONTEXT) {
+                if (!sessionState.isRunning) {
+                    runCatching { host.client.context(view.id) }.onSuccess { if (it != null) breakdown = it }
+                }
+                runCatching { host.client.contextEstimates(view.id) }.onSuccess { estimates = it }
+                runCatching { host.client.autoCompact(view.agentId) }.onSuccess { autoCompact = it }
             }
-            runCatching { host.client.contextEstimates(view.id) }.onSuccess { estimates = it }
-            runCatching { host.client.autoCompact(view.agentId) }.onSuccess { autoCompact = it }
-            runCatching { host.client.modelRequestsOverview(view.id) }.onSuccess { overview = it }
+            if (activeSection == SessionInfoSection.CONTEXT || activeSection == SessionInfoSection.SESSION) {
+                runCatching { host.client.modelRequestsOverview(view.id) }.onSuccess { overview = it }
+            }
         }
     }
 
@@ -1329,282 +1370,388 @@ fun SessionInfoSheet(
                 }
             }
         } else {
+            val subtitle = buildList {
+                agent?.name?.let { add(it) }
+                view?.config?.firstOrNull { it.category == ConfigOption.Category.MODEL }?.valueName?.let { add(it) }
+                if (activeSection == SessionInfoSection.SESSION || activeSection == SessionInfoSection.CONTEXT) {
+                    overview?.requests?.let { add(KettuStrings.tf("%lld requests", it)) }
+                }
+            }.joinToString(" · ")
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp)
                     .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // 标题头：Agent 标志 + Session info + 模型/请求数摘要
+                // 聚焦式弹窗标题头（随当前主题切换图标、主标题与右侧关键指标）
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (view != null) {
-                        AgentMark(agentId = view.agentId, size = 24.dp)
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(KettuStrings.t("Session info"), style = KettuType.navTitle, color = colors.ink)
-                        val subtitle = buildList {
-                            agent?.name?.let { add(it) }
-                            view?.config?.firstOrNull { it.category == ConfigOption.Category.MODEL }?.valueName?.let { add(it) }
-                            overview?.requests?.let { add(KettuStrings.tf("%lld requests", it)) }
-                        }.joinToString(" · ")
-                        if (subtitle.isNotBlank()) {
-                            Text(subtitle, style = KettuType.facts, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    when (activeSection) {
+                        SessionInfoSection.CONTEXT -> {
+                            ContextPie(fraction = (usage?.share ?: 0.0).toFloat(), size = 22.dp)
+                        }
+                        SessionInfoSection.CACHE -> {
+                            val isWarning = promptCacheInfo?.detailTone == PromptCacheTone.WARNING
+                            val cacheIcon = when (promptCacheInfo?.iconKind) {
+                                PromptCacheIconKind.TIMER -> KettuIcon.Timer
+                                else -> KettuIcon.Database
+                            }
+                            KettuIconView(
+                                icon = cacheIcon,
+                                size = 20.dp,
+                                tint = if (isWarning) colors.warning else colors.control,
+                            )
+                        }
+                        SessionInfoSection.LIMITS -> {
+                            ConcentricLimitRings(
+                                ratios = limitGroups.firstOrNull()?.windows?.take(2)?.map { it.percent / 100f }
+                                    ?: limitWindows.take(2).map { it.percent / 100f },
+                                size = 22.dp,
+                                strokeWidth = 2.5.dp,
+                            )
+                        }
+                        SessionInfoSection.SESSION -> {
+                            if (view != null) {
+                                AgentMark(agentId = view.agentId, size = 22.dp)
+                            } else {
+                                KettuIconView(icon = KettuIcon.Info, size = 20.dp, tint = colors.ink2)
+                            }
                         }
                     }
-                }
 
-                // 1. Context 分区
-                if (usage != null && usage.size > 0) {
-                    val fraction = usage.share.toFloat()
-                    val sources = remember(breakdown) {
-                        breakdown?.sources?.filter { it.tokens > 0 }.orEmpty()
-                    }
-                    val bufferTokens = breakdown?.buffer ?: 0
-
-                    InfoSectionBlock(
-                        title = KettuStrings.t("Context"),
-                        detail = "${formatCompactTokenCount(usage.used)} / ${formatCompactTokenCount(usage.size)} · ${(fraction * 100f).roundToInt()}%",
-                        leading = { ContextPie(fraction = fraction, size = 15.dp) },
-                    ) {
-                        // 堆叠色条
-                        ContextStackedBar(
-                            sources = sources,
-                            bufferTokens = bufferTokens,
-                            used = usage.used,
-                            size = usage.size,
-                        )
-
-                        if (sources.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                sources.forEachIndexed { idx, cat ->
-                                    val dotColor = colors.contextSources[idx % colors.contextSources.size]
-                                    val subList = breakdown?.listFor(cat)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .then(if (subList != null) Modifier.clickable { openedContextList = subList } else Modifier)
-                                            .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(9.dp)
-                                                .clip(RoundedCornerShape(2.5.dp))
-                                                .background(dotColor),
-                                        )
-                                        Text(
-                                            text = cat.name,
-                                            style = KettuType.facts.copy(fontSize = 14.sp),
-                                            color = colors.ink,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (subList != null) {
-                                            KettuIconView(icon = KettuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
-                                        }
-                                        Text(
-                                            text = formatCompactTokenCount(cat.tokens),
-                                            style = KettuType.facts,
-                                            color = colors.ink,
-                                        )
-                                        Text(
-                                            text = "${((cat.tokens.toDouble() / usage.size) * 100).roundToInt()}%",
-                                            style = KettuType.facts,
-                                            color = colors.ink3,
-                                            modifier = Modifier.width(34.dp),
-                                        )
-                                    }
-                                }
-                                if (bufferTokens > 0) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(9.dp)
-                                                .clip(RoundedCornerShape(2.5.dp))
-                                                .background(colors.lineStrong),
-                                        )
-                                        Text(
-                                            text = KettuStrings.t("Autocompact buffer"),
-                                            style = KettuType.facts,
-                                            color = colors.ink2,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Text(formatCompactTokenCount(bufferTokens), style = KettuType.facts, color = colors.ink2)
-                                    }
-                                }
-                            }
-                        } else if (sessionState.isRunning) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        val headerTitle = when (activeSection) {
+                            SessionInfoSection.CONTEXT -> KettuStrings.t("Context")
+                            SessionInfoSection.CACHE -> KettuStrings.t("Prompt cache")
+                            SessionInfoSection.LIMITS -> KettuStrings.t("Plan limits")
+                            SessionInfoSection.SESSION -> KettuStrings.t("This session")
+                        }
+                        Text(headerTitle, style = KettuType.navTitle, color = colors.ink)
+                        if (subtitle.isNotBlank()) {
                             Text(
-                                text = KettuStrings.t("What fills the context shows between turns."),
+                                text = subtitle,
                                 style = KettuType.facts,
                                 color = colors.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
+                    }
 
-                        // Skills / MCP 估算
-                        val estSkills = estimates?.skills?.mapNotNull { it.tokens }?.sum() ?: 0
-                        val estMcp = estimates?.mcpServers?.mapNotNull { it.tokens }?.sum() ?: 0
-                        if (estSkills > 0) {
-                            InfoKeyValRow(KettuStrings.t("Skills, estimated"), "~${formatCompactTokenCount(estSkills)}")
+                    val headerTrailing: Pair<String, Color>? = when (activeSection) {
+                        SessionInfoSection.CONTEXT -> usage?.takeIf { it.size > 0 }?.let { u ->
+                            val pct = (u.share * 100.0).roundToInt()
+                            "${formatCompactTokenCount(u.used)} / ${formatCompactTokenCount(u.size)} · $pct%" to colors.ink2
                         }
-                        if (estMcp > 0) {
-                            InfoKeyValRow(KettuStrings.t("MCP servers, estimated"), "~${formatCompactTokenCount(estMcp)}")
+                        SessionInfoSection.CACHE -> promptCacheInfo?.detail?.takeIf { it.isNotBlank() }?.let { d ->
+                            val c = if (promptCacheInfo.detailTone == PromptCacheTone.WARNING) colors.warning else colors.control
+                            d to c
                         }
-
-                        // Compact now 与自动压缩阈值
-                        val canCompact = view?.commands?.any { it.name == "compact" } == true
-                        val compactAt = autoCompact?.let { ac ->
-                            val curModel = (view?.config?.firstOrNull { it.category == ConfigOption.Category.MODEL }?.value as? ConfigValue.Text)?.value
-                            val threshold = ac.models?.firstOrNull { it.model == curModel }?.value ?: ac.all
-                            threshold?.let {
-                                when (ac.unit) {
-                                    "percent" -> KettuStrings.tf("Auto-compacts at %lld%% full", it)
-                                    else -> KettuStrings.tf("Auto-compacts at %@", formatCompactTokenCount(it))
-                                }
+                        SessionInfoSection.LIMITS -> (agent?.account?.planTier ?: agent?.account?.label)?.takeIf { it.isNotBlank() }?.let {
+                            it to colors.ink3
+                        }
+                        SessionInfoSection.SESSION -> {
+                            val costLabel = when {
+                                usage?.cost != null && agent?.account?.planTier == null ->
+                                    String.format(Locale.US, "$%.3f", usage.cost!!.amount)
+                                overview?.costUsd != null ->
+                                    String.format(Locale.US, "$%.3f", overview!!.costUsd!!)
+                                else -> null
                             }
+                            costLabel?.let { it to colors.ink2 }
                         }
-                        if (canCompact || compactAt != null) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                if (canCompact) {
-                                    KettuButton(
-                                        text = KettuStrings.t("Compact now"),
-                                        onClick = {
-                                            sessionModel.sendCommand("/compact")
-                                            onDismiss()
-                                        },
-                                        style = KettuButtonStyle.Subtle,
-                                        icon = KettuIcon.Compact,
-                                        enabled = !sessionState.isRunning && host.isOnline,
-                                        compact = true,
-                                    )
-                                }
-                                if (compactAt != null) {
-                                    Text(compactAt, style = KettuType.facts, color = colors.ink3)
-                                }
-                            }
-                        }
+                    }
+                    if (headerTrailing != null) {
+                        Text(
+                            text = headerTrailing.first,
+                            style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                            color = headerTrailing.second,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
 
-                // 2. Prompt cache section (hit rate, TTL status, and token breakdown)
-                if (promptCacheInfo != null) {
-                    PromptCacheSection(info = promptCacheInfo)
-                }
-
-                // 3. Output speed section (latest rate and recent trend bars)
-                val speed = sessionState.outputSpeed
-                if (speed != null) {
-                    InfoSectionBlock(
-                        title = KettuStrings.t("Output speed"),
-                        detail = KettuStrings.t("Last 12 requests"),
-                        leading = { KettuIconView(icon = KettuIcon.Speed, size = 15.dp, tint = colors.ink2) },
-                    ) {
-                        OutputSpeedSection(speed = speed)
+                // 轻量顶部切换胶囊（仅存在多个主题时显示，单次只展示一个聚焦面板）
+                if (availableSections.size > 1) {
+                    val tabOptions = availableSections.map { sec ->
+                        val label = when (sec) {
+                            SessionInfoSection.CONTEXT -> KettuStrings.t("Context")
+                            SessionInfoSection.CACHE -> if (isZh) "缓存" else "Cache"
+                            SessionInfoSection.LIMITS -> KettuStrings.t("Limits")
+                            SessionInfoSection.SESSION -> KettuStrings.t("Session")
+                        }
+                        sec to label
                     }
-                }
-
-                // 3. Plan limits 套餐限额详情
-                val nowMs = System.currentTimeMillis().toDouble()
-                val windows = remember(agent, nowMs) { agent?.limits?.cardWindows(nowMs).orEmpty() }
-                if (windows.isNotEmpty()) {
-                    InfoSectionBlock(
-                        title = KettuStrings.t("Plan limits"),
-                        detail = agent?.account?.label ?: agent?.name.orEmpty(),
-                        leading = {
-                            ConcentricLimitRings(
-                                ratios = windows.map { it.percent / 100f },
-                                size = 16.dp,
-                                strokeWidth = 2.dp,
-                            )
+                    KettuSegmentedControl(
+                        options = tabOptions,
+                        selected = activeSection,
+                        onSelect = {
+                            openedContextList = null
+                            selectedSection = it
                         },
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    onDismiss()
-                                    onNavigate(AppRoute.Usage(host.id))
-                                },
-                        ) {
-                            windows.forEachIndexed { idx, w ->
-                                if (idx > 0) HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    ConcentricLimitRings(
-                                        ratios = listOf(w.percent / 100f),
-                                        size = 20.dp,
-                                        strokeWidth = 2.5.dp,
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(w.limit.label, style = KettuType.facts.copy(fontSize = 14.sp), color = colors.ink)
-                                        val reset = w.limit.resetsAt
-                                        if (reset != null && !w.limit.isStale(nowMs)) {
+                    )
+                }
+
+                HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+
+                // 单主题聚焦内容区
+                when (activeSection) {
+                    SessionInfoSection.CONTEXT -> {
+                        if (usage != null && usage.size > 0) {
+                            val sources = remember(breakdown) {
+                                breakdown?.sources?.filter { it.tokens > 0 }.orEmpty()
+                            }
+                            val bufferTokens = breakdown?.buffer ?: 0
+
+                            ContextStackedBar(
+                                sources = sources,
+                                bufferTokens = bufferTokens,
+                                used = usage.used,
+                                size = usage.size,
+                            )
+
+                            if (sources.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    sources.forEachIndexed { idx, cat ->
+                                        val dotColor = colors.contextSources[idx % colors.contextSources.size]
+                                        val subList = breakdown?.listFor(cat)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .then(if (subList != null) Modifier.clickable { openedContextList = subList } else Modifier)
+                                                .padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(9.dp)
+                                                    .clip(RoundedCornerShape(2.5.dp))
+                                                    .background(dotColor),
+                                            )
                                             Text(
-                                                text = KettuStrings.tf("Resets in %@", formatCountdownMs(reset - nowMs)),
-                                                style = KettuType.tag,
+                                                text = cat.name,
+                                                style = KettuType.facts.copy(fontSize = 14.sp),
+                                                color = colors.ink,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (subList != null) {
+                                                KettuIconView(icon = KettuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
+                                            }
+                                            Text(
+                                                text = formatCompactTokenCount(cat.tokens),
+                                                style = KettuType.facts,
+                                                color = colors.ink,
+                                            )
+                                            Text(
+                                                text = "${((cat.tokens.toDouble() / usage.size) * 100).roundToInt()}%",
+                                                style = KettuType.facts,
                                                 color = colors.ink3,
+                                                modifier = Modifier.width(34.dp),
                                             )
                                         }
                                     }
-                                    Text(
-                                        text = "${w.percent}%",
-                                        style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                                        color = when (w.level) {
-                                            PlanLimitLevel.BAD -> colors.planBadText
-                                            PlanLimitLevel.WARN -> colors.planWarnText
-                                            PlanLimitLevel.OK -> colors.ink
-                                        },
-                                    )
+                                    if (bufferTokens > 0) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(9.dp)
+                                                    .clip(RoundedCornerShape(2.5.dp))
+                                                    .background(colors.lineStrong),
+                                            )
+                                            Text(
+                                                text = KettuStrings.t("Autocompact buffer"),
+                                                style = KettuType.facts,
+                                                color = colors.ink2,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text(formatCompactTokenCount(bufferTokens), style = KettuType.facts, color = colors.ink2)
+                                        }
+                                    }
+                                }
+                            } else if (sessionState.isRunning) {
+                                Text(
+                                    text = KettuStrings.t("What fills the context shows between turns."),
+                                    style = KettuType.facts,
+                                    color = colors.ink3,
+                                )
+                            }
+
+                            val estSkills = estimates?.skills?.mapNotNull { it.tokens }?.sum() ?: 0
+                            val estMcp = estimates?.mcpServers?.mapNotNull { it.tokens }?.sum() ?: 0
+                            if (estSkills > 0) {
+                                InfoKeyValRow(KettuStrings.t("Skills, estimated"), "~${formatCompactTokenCount(estSkills)}")
+                            }
+                            if (estMcp > 0) {
+                                InfoKeyValRow(KettuStrings.t("MCP servers, estimated"), "~${formatCompactTokenCount(estMcp)}")
+                            }
+
+                            val canCompact = view?.commands?.any { it.name == "compact" } == true
+                            val compactAt = autoCompact?.let { ac ->
+                                val curModel = (view?.config?.firstOrNull { it.category == ConfigOption.Category.MODEL }?.value as? ConfigValue.Text)?.value
+                                val threshold = ac.models?.firstOrNull { it.model == curModel }?.value ?: ac.all
+                                threshold?.let {
+                                    when (ac.unit) {
+                                        "percent" -> KettuStrings.tf("Auto-compacts at %lld%% full", it)
+                                        else -> KettuStrings.tf("Auto-compacts at %@", formatCompactTokenCount(it))
+                                    }
+                                }
+                            }
+                            if (canCompact || compactAt != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    if (canCompact) {
+                                        KettuButton(
+                                            text = KettuStrings.t("Compact now"),
+                                            onClick = {
+                                                sessionModel.sendCommand("/compact")
+                                                onDismiss()
+                                            },
+                                            style = KettuButtonStyle.Subtle,
+                                            icon = KettuIcon.Compact,
+                                            enabled = !sessionState.isRunning && host.isOnline,
+                                            compact = true,
+                                        )
+                                    }
+                                    if (compactAt != null) {
+                                        Text(compactAt, style = KettuType.facts, color = colors.ink3)
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                // 4. This session 会话 Token 汇总与元信息
-                if (usage?.tokens != null) {
-                    val t = usage.tokens!!
-                    val totalIn = t.input + (t.cacheRead ?: 0) + (t.cacheWrite ?: 0)
-                    val costLabel = when {
-                        usage.cost != null && agent?.account?.planTier == null ->
-                            String.format(Locale.US, "$%.3f", usage.cost!!.amount)
-                        overview?.costUsd != null ->
-                            String.format(Locale.US, "$%.3f", overview!!.costUsd!!)
-                        else -> ""
-                    }
-                    InfoSectionBlock(
-                        title = KettuStrings.t("This session"),
-                        detail = costLabel,
-                        leading = { KettuIconView(icon = KettuIcon.Info, size = 15.dp, tint = colors.ink2) },
-                    ) {
-                        val parts = buildList {
-                            add(KettuStrings.tf("%@ in", formatCompactTokenCount(totalIn)))
-                            if ((t.cacheRead ?: 0) > 0) {
-                                add(KettuStrings.tf("%@ cached", formatCompactTokenCount(t.cacheRead!!)))
-                            }
-                            add(KettuStrings.tf("%@ out", formatCompactTokenCount(t.output)))
+                    SessionInfoSection.CACHE -> {
+                        if (promptCacheInfo != null) {
+                            PromptCacheBody(info = promptCacheInfo)
                         }
-                        Text(parts.joinToString(" · "), style = KettuType.facts, color = colors.ink2)
+                    }
+
+                    SessionInfoSection.LIMITS -> {
+                        if (limitGroups.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        onDismiss()
+                                        onNavigate(AppRoute.Usage(host.id))
+                                    },
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                limitGroups.forEachIndexed { gIdx, grp ->
+                                    if (gIdx > 0) {
+                                        HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (limitGroups.size > 1 || grp.scope != null) {
+                                            Text(
+                                                text = grp.scope ?: if (isZh) "全部模型" else "All models",
+                                                style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.ink2,
+                                            )
+                                        }
+                                        grp.windows.forEachIndexed { idx, w ->
+                                            if (idx > 0) HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                ConcentricLimitRings(
+                                                    ratios = listOf(w.percent / 100f),
+                                                    size = 20.dp,
+                                                    strokeWidth = 2.5.dp,
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = formatSheetLimitLabel(w.limit, isZh),
+                                                        style = KettuType.facts.copy(fontSize = 14.sp),
+                                                        color = colors.ink,
+                                                    )
+                                                    val reset = w.limit.resetsAt
+                                                    if (reset != null && !w.limit.isStale(nowMs)) {
+                                                        Text(
+                                                            text = KettuStrings.tf("Resets in %@", formatCountdownMs(reset - nowMs)),
+                                                            style = KettuType.tag,
+                                                            color = colors.ink3,
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = if (isZh) "已用 ${w.percent}%" else "${w.percent}% used",
+                                                    style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = when (w.level) {
+                                                        PlanLimitLevel.BAD -> colors.planBadText
+                                                        PlanLimitLevel.WARN -> colors.planWarnText
+                                                        PlanLimitLevel.OK -> colors.ink
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SessionInfoSection.SESSION -> {
+                        val speed = sessionState.outputSpeed
+                        if (speed != null) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    KettuIconView(icon = KettuIcon.Speed, size = 15.dp, tint = colors.ink2)
+                                    Text(
+                                        text = KettuStrings.t("Output speed"),
+                                        style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                                        color = colors.ink,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = KettuStrings.t("Last 12 requests"),
+                                        style = KettuType.facts,
+                                        color = colors.ink3,
+                                    )
+                                }
+                                OutputSpeedSection(speed = speed)
+                            }
+                            if (usage?.tokens != null || view != null) {
+                                HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+                            }
+                        }
+
+                        if (usage?.tokens != null) {
+                            val t = usage.tokens!!
+                            val totalIn = t.input + (t.cacheRead ?: 0) + (t.cacheWrite ?: 0)
+                            val parts = buildList {
+                                add(KettuStrings.tf("%@ in", formatCompactTokenCount(totalIn)))
+                                if ((t.cacheRead ?: 0) > 0) {
+                                    add(KettuStrings.tf("%@ cached", formatCompactTokenCount(t.cacheRead!!)))
+                                }
+                                add(KettuStrings.tf("%@ out", formatCompactTokenCount(t.output)))
+                            }
+                            Text(parts.joinToString(" · "), style = KettuType.facts, color = colors.ink2)
+                        }
                         if (view != null) {
                             InfoKeyValRow(KettuStrings.t("Session ID"), view.id.take(12))
                             val projectPath = formatSessionInfoProjectPath(view.projectPath)
@@ -1623,59 +1770,22 @@ fun SessionInfoSheet(
     }
 }
 
-@Composable
-private fun InfoSectionBlock(
-    title: String,
-    detail: String,
-    leading: @Composable () -> Unit,
-    detailColor: Color = Color.Unspecified,
-    content: @Composable () -> Unit,
-) {
-    val colors = Palette.colors
-    val resolvedDetailColor = if (detailColor == Color.Unspecified) colors.ink3 else detailColor
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            leading()
-            Text(title, style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink, modifier = Modifier.weight(1f))
-            if (detail.isNotBlank()) {
-                Text(
-                    text = detail,
-                    style = KettuType.facts,
-                    color = resolvedDetailColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        content()
+private fun formatSheetLimitLabel(limit: PlanLimit, isZh: Boolean): String {
+    val w = limit.window
+    return when {
+        w == "five_hour" || w == "rolling" || w.startsWith("five_hour_") -> if (isZh) "5 小时" else "5-hour"
+        w == "seven_day" || w == "weekly" || w.startsWith("seven_day_") -> if (isZh) "7 天" else "7-day"
+        w == "monthly" || w.startsWith("monthly_") -> if (isZh) "月度" else "Monthly"
+        w == "annual" || w.startsWith("annual_") -> if (isZh) "年度" else "Annual"
+        else -> limit.label.substringBefore(" · ").ifBlank { limit.label }
     }
 }
 
 @Composable
-private fun PromptCacheSection(info: PromptCacheInfoPresentation) {
+private fun PromptCacheBody(info: PromptCacheInfoPresentation) {
     val colors = Palette.colors
     val isWarning = info.detailTone == PromptCacheTone.WARNING
-    val headerIcon = when (info.iconKind) {
-        PromptCacheIconKind.TIMER -> KettuIcon.Timer
-        PromptCacheIconKind.DATABASE -> KettuIcon.Database
-    }
-    InfoSectionBlock(
-        title = KettuStrings.t("Prompt cache"),
-        detail = info.detail,
-        detailColor = if (isWarning) colors.warning else colors.ink3,
-        leading = {
-            KettuIconView(
-                icon = headerIcon,
-                size = 15.dp,
-                tint = if (isWarning) colors.warning else colors.ink2,
-            )
-        },
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PromptCacheProgressBar(
             share = info.progressShare,
             tone = info.progressTone,
