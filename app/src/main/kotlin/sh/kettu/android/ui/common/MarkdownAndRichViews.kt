@@ -1,9 +1,12 @@
 package sh.kettu.android.ui.common
 
 import android.annotation.SuppressLint
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -12,6 +15,7 @@ import android.webkit.MimeTypeMap
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -143,7 +147,11 @@ sealed interface MdBlock {
     data class CodeBlock(val language: String, val code: String, val closed: Boolean = true) : MdBlock
     data class MathBlock(val latex: String) : MdBlock
     data class Quote(val lines: List<String>) : MdBlock
-    data class BulletList(val items: List<String>, val ordered: Boolean) : MdBlock
+    data class BulletList(
+        val items: List<String>,
+        val ordered: Boolean,
+        val numbers: List<Int> = emptyList(),
+    ) : MdBlock
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock
     data object Rule : MdBlock
 }
@@ -412,19 +420,23 @@ private fun parseMarkdownTail(text: String, startOffset: Int): TailParseResult {
         val isOrdered = ORDERED_LIST_REGEX.matches(trimmed)
         if (isBullet || isOrdered) {
             val items = mutableListOf<String>()
+            val numbers = if (isOrdered) mutableListOf<Int>() else null
             while (i < lines.size) {
                 val t = lines[i].trim()
                 if (isBullet && (t.startsWith("- ") || t.startsWith("* ") || t.startsWith("• "))) {
                     items.add(t.substring(2))
                     i++
                 } else if (isOrdered && ORDERED_LIST_REGEX.matches(t)) {
+                    val dotIdx = t.indexOf('.')
+                    val parsedNum = if (dotIdx > 0) t.substring(0, dotIdx).toIntOrNull() else null
+                    numbers?.add(parsedNum ?: (items.size + 1))
                     items.add(t.replaceFirst(ORDERED_LIST_PREFIX_REGEX, ""))
                     i++
                 } else {
                     break
                 }
             }
-            out.add(MdBlock.BulletList(items, isOrdered))
+            out.add(MdBlock.BulletList(items, isOrdered, numbers ?: emptyList()))
             if (i < lines.size && lines[i].isBlank() && spans[i].hasNewline) {
                 commitUpTo(spans[i].nextLineStart)
                 i++
@@ -553,7 +565,7 @@ fun KettuMarkdown(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
-                                        text = if (block.ordered) "${idx + 1}." else "•",
+                                        text = if (block.ordered) "${block.numbers.getOrNull(idx) ?: (idx + 1)}." else "•",
                                         style = proseStyle,
                                         color = colors.ink3,
                                     )
@@ -2359,7 +2371,51 @@ fun ImageViewerDialog(
                         )
                     }
                 }
-                val shown = loaded[pager.currentPage]
+                val shown = loaded[pager.currentPage] ?: current?.previewBytes
+                val viewerContext = LocalContext.current
+                var savingImage by remember { mutableStateOf(false) }
+                if (current != null && shown != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.35f))
+                            .clickable(enabled = !savingImage) {
+                                savingImage = true
+                                viewerScope.launch {
+                                    val saved = saveImageToGallery(
+                                        context = viewerContext,
+                                        bytes = shown,
+                                        title = current.title?.takeIf { it.isNotBlank() } ?: title,
+                                        mimeType = current.mimeType,
+                                    )
+                                    savingImage = false
+                                    if (saved) {
+                                        haptics.perform(KettuHaptic.Confirm)
+                                        Toast.makeText(
+                                            viewerContext,
+                                            if (KettuStrings.isChinese()) "已保存到相册" else "Saved to Photos",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    } else {
+                                        Toast.makeText(
+                                            viewerContext,
+                                            if (KettuStrings.isChinese()) "保存失败" else "Could not save image",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KettuIconView(
+                            icon = KettuIcon.Download,
+                            size = 19.dp,
+                            tint = Color.White,
+                            contentDescription = if (KettuStrings.isChinese()) "保存到相册" else "Save to Photos",
+                        )
+                    }
+                }
                 if (onShare != null && current != null && shown != null) {
                     Box(
                         modifier = Modifier
@@ -2634,4 +2690,43 @@ suspend fun shareImage(context: Context, bytes: ByteArray, mimeType: String?) {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(Intent.createChooser(send, null))
+}
+
+/** Saves an image to the system photo gallery (`Pictures/Kettu`) via MediaStore. */
+suspend fun saveImageToGallery(
+    context: Context,
+    bytes: ByteArray,
+    title: String? = null,
+    mimeType: String? = null,
+): Boolean = withContext(Dispatchers.IO) {
+    runCatching {
+        val type = mimeType?.takeIf { it.startsWith("image/") } ?: "image/png"
+        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "png"
+        val rawBase = title?.substringBeforeLast('.')?.replace(Regex("""[^\w\u4e00-\u9fa5\-]+"""), "_")?.trim('_').orEmpty()
+        val fileName = "${if (rawBase.isNotEmpty()) rawBase else "Kettu_${System.currentTimeMillis()}"}.$ext"
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, type)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Kettu")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                out.write(bytes)
+                out.flush()
+            } ?: return@runCatching false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val publish = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                resolver.update(uri, publish, null, null)
+            }
+            true
+        } catch (t: Throwable) {
+            resolver.delete(uri, null, null)
+            throw t
+        }
+    }.getOrDefault(false)
 }

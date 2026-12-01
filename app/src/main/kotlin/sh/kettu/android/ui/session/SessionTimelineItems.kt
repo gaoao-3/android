@@ -205,24 +205,170 @@ internal data class TimelineGroupResult(
     val localOutline: List<OutlineEntry>,
 )
 
+private val WORKFLOW_CARD_ID_REGEX = Regex("""\bwfs-[a-z0-9]{6,}\b""")
+
 /**
  * 将原始 `ThreadEntry` 列表分组为时间线项目（1:1 对齐 iOS `ConversationItems.swift`）：
  * - 连续的 `Thought`、普通工具调用、以及项目级记忆写入合并为一个连贯的 `WorkGroup`；
  * - 遇到不会在对话流绘制的条目（如已聚合到顶栏的 `Plan`、审批回执 `User(approval=true)`、空内容 `Agent`）时直接跳过，绝不截断前后连续的工作组；
  * - 带有待审批权限、已回答审批结果、多步提问、Plan 审批或 Elicitation 的 `Tool` 单独展示为交互卡片；
  * - 同一轮对话若出现多个 `TurnEnd`，累加耗时并仅保留末尾唯一的 `TurnFooter`；
- * - 末尾追加 `WorkflowSuggestion` 卡片。
+ * - `WorkflowSuggestion` 卡片按对应工具输出中的 `wfs-...` ID 或 `createdAt` 时间戳穿插回其产生的轮次，
+ *   避免历史已保存/已处理的卡片堆积在整条会话最末尾。
  */
 internal fun groupSessionTimeline(
     entries: List<ThreadEntry>,
     suggestions: List<WorkflowSuggestion>,
 ): List<SessionTimelineItem> {
-    val result = ArrayList<SessionTimelineItem>(entries.size + suggestions.size)
-    groupTimelineRange(entries, start = 0, end = entries.size, into = result)
-    for (suggestion in suggestions) {
-        result.add(SessionTimelineItem.WorkflowCard(suggestion))
+    if (entries.isEmpty()) {
+        return suggestions.map { SessionTimelineItem.WorkflowCard(it) }
     }
-    return result
+    val slices = ArrayList<TimelineTurnSlice>()
+    var segStart = 0
+    while (segStart < entries.size) {
+        var segEnd = segStart + 1
+        while (segEnd < entries.size && !isTurnBoundaryUser(entries[segEnd])) {
+            segEnd++
+        }
+        val sliceItems = ArrayList<SessionTimelineItem>(segEnd - segStart)
+        groupTimelineRange(entries, start = segStart, end = segEnd, into = sliceItems)
+        slices.add(buildTurnSliceMeta(entries, segStart, segEnd, sliceItems, emptyList()))
+        segStart = segEnd
+    }
+    return interleaveSuggestionsIntoSlices(slices, suggestions)
+}
+
+private data class TimelineTurnSlice(
+    val entryStart: Int,
+    val entryEnd: Int,
+    val items: List<SessionTimelineItem>,
+    val outlines: List<OutlineEntry>,
+    val workflowCardIds: Set<String>,
+    val firstTimestampMs: Double?,
+    val lastTimestampMs: Double?,
+)
+
+private fun buildTurnSliceMeta(
+    entries: List<ThreadEntry>,
+    start: Int,
+    end: Int,
+    items: List<SessionTimelineItem>,
+    outlines: List<OutlineEntry>,
+): TimelineTurnSlice {
+    var cardIds: MutableSet<String>? = null
+    var firstTs: Double? = null
+    var lastTs: Double? = null
+    for (idx in start until end) {
+        when (val e = entries[idx]) {
+            is ThreadEntry.User -> {
+                val at = e.entry.at?.takeIf { it > 0.0 }
+                if (at != null) {
+                    if (firstTs == null || at < firstTs) firstTs = at
+                    if (lastTs == null || at > lastTs) lastTs = at
+                }
+            }
+            is ThreadEntry.Agent -> {
+                val at = e.entry.at?.takeIf { it > 0.0 }
+                if (at != null) {
+                    if (firstTs == null || at < firstTs) firstTs = at
+                    if (lastTs == null || at > lastTs) lastTs = at
+                }
+            }
+            is ThreadEntry.Tool -> {
+                val structuredId = ((e.entry.structured as? kotlinx.serialization.json.JsonObject)
+                    ?.get("suggestion") as? kotlinx.serialization.json.JsonObject)
+                    ?.get("id")
+                    ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                    ?.takeIf { WORKFLOW_CARD_ID_REGEX.matches(it) }
+                if (structuredId != null) {
+                    val set = cardIds ?: LinkedHashSet<String>(2).also { cardIds = it }
+                    set.add(structuredId)
+                }
+                for (block in e.entry.content) {
+                    val md = (block as? ToolContent.Markdown)?.markdown ?: continue
+                    if (!md.contains("wfs-")) continue
+                    for (match in WORKFLOW_CARD_ID_REGEX.findAll(md)) {
+                        val set = cardIds ?: LinkedHashSet<String>(2).also { cardIds = it }
+                        set.add(match.value)
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+    return TimelineTurnSlice(
+        entryStart = start,
+        entryEnd = end,
+        items = items,
+        outlines = outlines,
+        workflowCardIds = cardIds ?: emptySet(),
+        firstTimestampMs = firstTs,
+        lastTimestampMs = lastTs,
+    )
+}
+
+private fun interleaveSuggestionsIntoSlices(
+    slices: List<TimelineTurnSlice>,
+    suggestions: List<WorkflowSuggestion>,
+): List<SessionTimelineItem> {
+    if (suggestions.isEmpty()) {
+        val total = slices.sumOf { it.items.size }
+        val flat = ArrayList<SessionTimelineItem>(total)
+        for (slice in slices) flat.addAll(slice.items)
+        return flat
+    }
+    if (slices.isEmpty()) {
+        return suggestions.map { SessionTimelineItem.WorkflowCard(it) }
+    }
+
+    val bySlice = HashMap<Int, MutableList<WorkflowSuggestion>>()
+    val trailing = ArrayList<WorkflowSuggestion>()
+
+    for (suggestion in suggestions) {
+        // 1. Exact tool-output anchor by suggestion card ID (`wfs-...`)
+        var targetSlice = slices.indexOfLast { suggestion.id in it.workflowCardIds }
+
+        // 2. Fallback: timestamp anchor against turn boundaries (keep active Waiting cards at tail if unmatched)
+        if (targetSlice < 0 && suggestion.createdAt > 0.0) {
+            val isWaiting = suggestion.answer is WorkflowSuggestion.Answer.Waiting
+            val matchedByTime = slices.indexOfLast { slice ->
+                val startTs = slice.firstTimestampMs ?: slice.lastTimestampMs
+                startTs != null && startTs <= suggestion.createdAt
+            }
+            if (matchedByTime >= 0 && (!isWaiting || matchedByTime == slices.lastIndex)) {
+                targetSlice = matchedByTime
+            }
+        }
+
+        if (targetSlice in slices.indices) {
+            bySlice.getOrPut(targetSlice) { ArrayList(2) }.add(suggestion)
+        } else {
+            trailing.add(suggestion)
+        }
+    }
+
+    val totalSize = slices.sumOf { it.items.size } + suggestions.size
+    val out = ArrayList<SessionTimelineItem>(totalSize)
+    slices.forEachIndexed { sliceIndex, slice ->
+        val attached = bySlice[sliceIndex]
+        if (attached.isNullOrEmpty()) {
+            out.addAll(slice.items)
+        } else {
+            val footerIndex = slice.items.indexOfLast { it is SessionTimelineItem.TurnFooter }
+            if (footerIndex >= 0) {
+                for (i in 0 until footerIndex) out.add(slice.items[i])
+                for (s in attached) out.add(SessionTimelineItem.WorkflowCard(s))
+                for (i in footerIndex until slice.items.size) out.add(slice.items[i])
+            } else {
+                out.addAll(slice.items)
+                for (s in attached) out.add(SessionTimelineItem.WorkflowCard(s))
+            }
+        }
+    }
+    for (s in trailing) {
+        out.add(SessionTimelineItem.WorkflowCard(s))
+    }
+    return out
 }
 
 /**
@@ -231,18 +377,10 @@ internal fun groupSessionTimeline(
  * 因此流式吐字期间前面已完成的轮次可直接按条目引用复用，仅重算尾部变动轮次。
  */
 internal class IncrementalTimelineGrouper {
-    private data class TurnSlice(
-        val entryStart: Int,
-        val entryEnd: Int,
-        val items: List<SessionTimelineItem>,
-        val outlines: List<OutlineEntry>,
-    )
-
     private var lastEntries: List<ThreadEntry> = emptyList()
-    private var lastEntryItems: List<SessionTimelineItem> = emptyList()
     private var lastSuggestions: List<WorkflowSuggestion> = emptyList()
     private var lastResult: TimelineGroupResult = TimelineGroupResult(emptyList(), emptyList())
-    private var slices: List<TurnSlice> = emptyList()
+    private var slices: List<TimelineTurnSlice> = emptyList()
 
     /** 最近一次 [group] 调用实际重新扫描分组的条目数量（用于单测验证增量复用）。 */
     internal var lastRecomputedEntries: Int = 0
@@ -255,7 +393,7 @@ internal class IncrementalTimelineGrouper {
         if (entries === lastEntries) {
             lastRecomputedEntries = 0
             if (suggestions == lastSuggestions) return lastResult
-            val combined = appendSuggestions(lastEntryItems, suggestions)
+            val combined = interleaveSuggestionsIntoSlices(slices, suggestions)
             val updated = TimelineGroupResult(combined, lastResult.localOutline)
             lastSuggestions = suggestions
             lastResult = updated
@@ -264,19 +402,17 @@ internal class IncrementalTimelineGrouper {
 
         if (entries.isEmpty()) {
             lastEntries = entries
-            lastEntryItems = emptyList()
             lastSuggestions = suggestions
             slices = emptyList()
             lastRecomputedEntries = 0
-            val combined = appendSuggestions(emptyList(), suggestions)
+            val combined = interleaveSuggestionsIntoSlices(emptyList(), suggestions)
             val updated = TimelineGroupResult(combined, emptyList())
             lastResult = updated
             return updated
         }
 
         var reusedEnd = 0
-        val nextSlices = ArrayList<TurnSlice>(slices.size + 2)
-        val nextEntryItems = ArrayList<SessionTimelineItem>(entries.size)
+        val nextSlices = ArrayList<TimelineTurnSlice>(slices.size + 2)
         val nextOutlines = ArrayList<OutlineEntry>()
 
         for (slice in slices) {
@@ -294,7 +430,6 @@ internal class IncrementalTimelineGrouper {
             }
             if (!same) break
             nextSlices.add(slice)
-            nextEntryItems.addAll(slice.items)
             nextOutlines.addAll(slice.outlines)
             reusedEnd = slice.entryEnd
         }
@@ -309,39 +444,25 @@ internal class IncrementalTimelineGrouper {
             val sliceItems = ArrayList<SessionTimelineItem>(segEnd - segStart)
             groupTimelineRange(entries, start = segStart, end = segEnd, into = sliceItems)
             val sliceOutlines = extractOutlines(entries, start = segStart, end = segEnd)
-            val slice = TurnSlice(
-                entryStart = segStart,
-                entryEnd = segEnd,
+            val slice = buildTurnSliceMeta(
+                entries = entries,
+                start = segStart,
+                end = segEnd,
                 items = sliceItems,
                 outlines = sliceOutlines,
             )
             nextSlices.add(slice)
-            nextEntryItems.addAll(sliceItems)
             nextOutlines.addAll(sliceOutlines)
             segStart = segEnd
         }
 
-        val combined = appendSuggestions(nextEntryItems, suggestions)
+        val combined = interleaveSuggestionsIntoSlices(nextSlices, suggestions)
         val updated = TimelineGroupResult(combined, nextOutlines)
         lastEntries = entries
-        lastEntryItems = nextEntryItems
         lastSuggestions = suggestions
         slices = nextSlices
         lastResult = updated
         return updated
-    }
-
-    private fun appendSuggestions(
-        entryItems: List<SessionTimelineItem>,
-        suggestions: List<WorkflowSuggestion>,
-    ): List<SessionTimelineItem> {
-        if (suggestions.isEmpty()) return entryItems
-        val out = ArrayList<SessionTimelineItem>(entryItems.size + suggestions.size)
-        out.addAll(entryItems)
-        for (suggestion in suggestions) {
-            out.add(SessionTimelineItem.WorkflowCard(suggestion))
-        }
-        return out
     }
 
     private fun extractOutlines(
@@ -2962,9 +3083,14 @@ internal fun WorkflowSuggestionTimelineCard(
         WorkflowSuggestion.Answer.Unknown -> KettuStrings.t("Workflow") to HistoryTone.Neutral
     }
     val startedTaskId = (suggestion.answer as? WorkflowSuggestion.Answer.Started)?.taskId
+    val savedWorkflowId = (suggestion.answer as? WorkflowSuggestion.Answer.Saved)?.workflowId
+    val locale = if (KettuStrings.isChinese()) "zh-CN" else "en"
+    val displayTitle = suggestion.title?.takeIf { it.isNotBlank() }
+        ?: suggestion.workflow.text(locale).first.takeIf { it.isNotBlank() }
+        ?: suggestion.workflow.name
     RequestTimelineCardFrame(
         icon = KettuIcon.Workflow,
-        title = suggestion.title?.takeIf { it.isNotBlank() } ?: suggestion.workflow.name,
+        title = displayTitle,
         detail = suggestion.task,
         statusText = label,
         tone = tone,
@@ -2972,8 +3098,14 @@ internal fun WorkflowSuggestionTimelineCard(
         onFocusPending = if (suggestion.answer is WorkflowSuggestion.Answer.Waiting) {
             { onJumpToPendingRequest(suggestion.id) }
         } else null,
-        trailingAction = startedTaskId?.takeIf { it.isNotBlank() }?.let { tid ->
-            KettuStrings.t("Open task") to { onNavigate(AppRoute.Task(TaskRef(host.id, tid))) }
+        trailingAction = when {
+            !startedTaskId.isNullOrBlank() ->
+                KettuStrings.t("Open task") to { onNavigate(AppRoute.Task(TaskRef(host.id, startedTaskId))) }
+            !savedWorkflowId.isNullOrBlank() ->
+                (if (KettuStrings.isChinese()) "查看工作流" else "Open workflow") to {
+                    onNavigate(AppRoute.WorkflowDetail(host.id, savedWorkflowId))
+                }
+            else -> null
         },
     )
 }

@@ -29,7 +29,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,11 +53,15 @@ import androidx.core.graphics.scale
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Scale
+import kotlinx.coroutines.launch
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.common.ImageViewerDialog
+import sh.kettu.android.ui.common.ViewerImage
+import sh.kettu.android.ui.common.shareImage
 import sh.kettu.android.ui.session.computeInSampleSize
 import sh.kettu.android.ui.session.decodeImageDataUrl
 import sh.kettu.android.ui.session.isImageAttachment
@@ -593,10 +601,16 @@ internal fun ComposerAttachmentCardsStrip(
     onRemoveAttachment: (String) -> Unit,
     onDismissErrors: () -> Unit,
     modifier: Modifier = Modifier,
+    loadFullImage: (suspend (Attachment) -> ByteArray?)? = null,
 ) {
     val hasCards = attachments.isNotEmpty() || uploadingCount > 0
     val errorSummary = remember(errors) { formatAttachmentBatchError(errors) }
     if (!hasCards && errorSummary == null) return
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val imageAttachments = remember(attachments) { attachments.filter { it.isImageAttachment() } }
+    var previewStartId by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -614,6 +628,7 @@ internal fun ComposerAttachmentCardsStrip(
                     if (att.isImageAttachment()) {
                         ImageAttachmentCard(
                             attachment = att,
+                            onPreview = { previewStartId = att.id },
                             onRemove = { onRemoveAttachment(att.id) },
                         )
                     } else {
@@ -635,11 +650,40 @@ internal fun ComposerAttachmentCardsStrip(
             )
         }
     }
+
+    val activePreviewId = previewStartId
+    if (activePreviewId != null && imageAttachments.isNotEmpty()) {
+        val startIndex = imageAttachments.indexOfFirst { it.id == activePreviewId }.coerceAtLeast(0)
+        val viewerImages = remember(imageAttachments, loadFullImage) {
+            imageAttachments.map { att ->
+                val thumbBytes = decodeImageDataUrl(att.thumb)
+                ViewerImage(
+                    mimeType = att.mimeType,
+                    bytes = if (loadFullImage == null) thumbBytes else null,
+                    title = att.name,
+                    previewBytes = thumbBytes,
+                    load = {
+                        loadFullImage?.invoke(att)
+                            ?: thumbBytes
+                            ?: throw IllegalStateException("Image preview unavailable")
+                    },
+                )
+            }
+        }
+        ImageViewerDialog(
+            images = viewerImages,
+            startIndex = startIndex,
+            title = KettuStrings.t("Image"),
+            onShare = { bytes, mimeType -> scope.launch { shareImage(context, bytes, mimeType) } },
+            onDismiss = { previewStartId = null },
+        )
+    }
 }
 
 @Composable
 private fun ImageAttachmentCard(
     attachment: Attachment,
+    onPreview: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -657,7 +701,8 @@ private fun ImageAttachmentCard(
                 .size(cardSize)
                 .clip(cardShape)
                 .background(colors.subtle)
-                .border(0.5.dp, colors.line, cardShape),
+                .border(0.5.dp, colors.line, cardShape)
+                .clickable(onClick = onPreview),
             contentAlignment = Alignment.Center,
         ) {
             if (thumbBytes != null) {

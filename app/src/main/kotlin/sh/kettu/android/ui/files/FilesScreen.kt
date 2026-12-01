@@ -72,6 +72,7 @@ import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
+import sh.kettu.android.ui.common.ImageViewerDialog
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
@@ -79,6 +80,8 @@ import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
+import sh.kettu.android.ui.common.ViewerImage
+import sh.kettu.android.ui.common.shareImage
 import sh.kettu.android.ui.main.SecondaryTopBar
 import sh.kettu.kit.client.fileDiff
 import sh.kettu.kit.client.files
@@ -643,6 +646,9 @@ fun FileViewerScreen(
 
     var content by remember(host.id, projectPath, filePath) { mutableStateOf<FileContent?>(null) }
     var imageBitmap by remember(host.id, projectPath, filePath) { mutableStateOf<ImageBitmap?>(null) }
+    var imageBytes by remember(host.id, projectPath, filePath) { mutableStateOf<ByteArray?>(null) }
+    var imageMimeType by remember(host.id, projectPath, filePath) { mutableStateOf<String?>(null) }
+    var showFullImagePreview by remember(host.id, projectPath, filePath) { mutableStateOf(false) }
     var lineMarks by remember(host.id, projectPath, filePath) { mutableStateOf<Map<Int, DiffLine.Kind>>(emptyMap()) }
     var hasGitDiff by remember(host.id, projectPath, filePath) { mutableStateOf(false) }
     var loading by remember(host.id, projectPath, filePath) { mutableStateOf(true) }
@@ -664,6 +670,8 @@ fun FileViewerScreen(
             if (loaded is FileContent.Media && loaded.media.kind == MediaKind.IMAGE) {
                 val read = runCatching { host.client.readMedia(projectPath, filePath) }.getOrNull()
                 if (read is MediaRead.Granted) {
+                    imageBytes = read.bytes
+                    imageMimeType = loaded.media.mimeType
                     imageBitmap = withContext(Dispatchers.Default) {
                         BitmapFactory.decodeByteArray(read.bytes, 0, read.bytes.size)?.asImageBitmap()
                     }
@@ -846,20 +854,49 @@ fun FileViewerScreen(
             }
             content is FileContent.Media -> {
                 val media = (content as FileContent.Media).media
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(colors.desk)
                         .padding(16.dp),
-                    contentAlignment = Alignment.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
                     if (imageBitmap != null) {
-                        Image(
-                            bitmap = imageBitmap!!,
-                            contentDescription = media.name,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { showFullImagePreview = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                bitmap = imageBitmap!!,
+                                contentDescription = media.name,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.card)
+                                .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
+                                .clickable { showFullImagePreview = true }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            KettuIconView(icon = KettuIcon.Image, size = 14.dp, tint = colors.control)
+                            Text(
+                                text = (if (KettuStrings.isChinese()) "点击全屏缩放预览" else "Tap for full-screen zoom") +
+                                    " · ${media.mimeType} · ${formatByteSize(media.size)}",
+                                style = KettuType.tag,
+                                color = colors.ink2,
+                            )
+                        }
                     } else {
                         KettuCard(modifier = Modifier.fillMaxWidth()) {
                             Text(text = media.name, style = KettuType.rowTitle, color = colors.ink)
@@ -903,6 +940,28 @@ fun FileViewerScreen(
                 }
             }
         }
+    }
+
+    if (showFullImagePreview && imageBytes != null) {
+        val bytes = imageBytes!!
+        val viewerImages = remember(bytes, imageMimeType, fileName) {
+            listOf(
+                ViewerImage(
+                    mimeType = imageMimeType,
+                    bytes = bytes,
+                    title = fileName,
+                    previewBytes = bytes,
+                    load = { bytes },
+                ),
+            )
+        }
+        ImageViewerDialog(
+            images = viewerImages,
+            startIndex = 0,
+            title = fileName,
+            onShare = { data, mime -> scope.launch { shareImage(context, data, mime) } },
+            onDismiss = { showFullImagePreview = false },
+        )
     }
 
     if (pendingExternalUrl != null) {

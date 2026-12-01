@@ -112,6 +112,7 @@ import sh.kettu.android.ui.session.formatRewoundTurnsLabel
 import sh.kettu.kit.client.files
 import sh.kettu.kit.model.ActiveSpeed
 import sh.kettu.kit.model.ConfigOption
+import sh.kettu.kit.client.readAttachment
 import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.ContentRef
@@ -511,6 +512,9 @@ fun ComposerTray(
                 errors = sessionState.attachmentErrors,
                 onRemoveAttachment = { sessionModel.removeAttachment(it) },
                 onDismissErrors = { sessionModel.dismissAttachmentErrors() },
+                loadFullImage = { att ->
+                    runCatching { host.client.readAttachment(att.id).bytes }.getOrNull()
+                },
             )
 
             // 7.1b Annotations, collapsed long pastes, and mentioned project files

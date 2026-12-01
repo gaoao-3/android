@@ -179,6 +179,7 @@ import sh.kettu.kit.client.cloudEnabled
 import sh.kettu.kit.client.find
 import sh.kettu.kit.client.inspectWorktree
 import sh.kettu.kit.client.outline
+import sh.kettu.kit.client.readMedia
 import sh.kettu.kit.client.removeWorktree
 import sh.kettu.kit.client.retryWorktreeSetup
 import sh.kettu.kit.client.sideAgents
@@ -684,6 +685,56 @@ fun SessionScreen(
         )
     }
 
+    // Handles Markdown links in replies: opens host `file://` image links directly in ImageViewerDialog
+    // and host code/text `file://` links directly in FileViewer instead of failing in an external browser.
+    val handleMarkdownLink: (String) -> Unit = { url ->
+        if (url.startsWith("file://", ignoreCase = true)) {
+            val parsed = runCatching { Uri.parse(url) }.getOrNull()
+            val decodedPath = parsed?.path?.takeIf { it.isNotBlank() }
+                ?: url.removePrefix("file://").substringBefore('#')
+            val lineNumber = parsed?.fragment
+                ?.removePrefix("L")
+                ?.substringBefore('-')
+                ?.toIntOrNull()
+            val lower = decodedPath.lowercase(java.util.Locale.ROOT)
+            val isImagePath = lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+                lower.endsWith(".webp") || lower.endsWith(".gif") || lower.endsWith(".bmp")
+            if (isImagePath) {
+                val relPath = relativeToProject(decodedPath, projectFolder)
+                val mime = when {
+                    lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+                    lower.endsWith(".webp") -> "image/webp"
+                    lower.endsWith(".gif") -> "image/gif"
+                    lower.endsWith(".bmp") -> "image/bmp"
+                    else -> "image/png"
+                }
+                val title = decodedPath.substringAfterLast('/')
+                viewingImages = listOf(
+                    ViewerImage(
+                        mimeType = mime,
+                        title = title,
+                        load = {
+                            val res = host.client.readMedia(projectFolder, relPath)
+                            (res as? sh.kettu.kit.model.MediaRead.Granted)?.bytes
+                                ?: throw IllegalStateException("Image unavailable")
+                        },
+                    ),
+                ) to 0
+            } else {
+                onNavigate(
+                    AppRoute.FileViewer(
+                        hostId = host.id,
+                        projectPath = projectFolder,
+                        filePath = relativeToProject(decodedPath, projectFolder),
+                        line = lineNumber,
+                    ),
+                )
+            }
+        } else {
+            pendingExternalUrl = url
+        }
+    }
+
     // 子会话计数（用于在面板网格展示徽标）
     val subSessionCount = remember(hostState.sessions, sessionRef.sessionId) {
         hostState.sessions.count {
@@ -1100,7 +1151,7 @@ fun SessionScreen(
                                         sessionId = sessionRef.sessionId,
                                         host = host,
                                         highlightQuery = if (sessionState.findOpen) sessionState.findQuery else "",
-                                        onLinkClick = { url -> pendingExternalUrl = url },
+                                        onLinkClick = handleMarkdownLink,
                                         onRunShellCommand = { command, notifyAgent ->
                                             sessionModel.runShellCommand(command, notifyAgent)
                                         },
@@ -1720,7 +1771,7 @@ fun SessionScreen(
             sessionId = sessionRef.sessionId,
             sideChat = sessionState.sideChat,
             initialQuote = sideChatInitialQuote,
-            onLinkClick = { url -> pendingExternalUrl = url },
+            onLinkClick = handleMarkdownLink,
             onDismiss = {
                 showSideChat = false
                 sideChatInitialQuote = null
