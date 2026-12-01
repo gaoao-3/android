@@ -59,6 +59,22 @@ Kettu for Android is free and open source, with built-in in-app updates. Everyth
 
 Requires [Kettu on your computer](https://github.com/KettuAI/Kettu/releases/latest) (macOS, Windows, Linux desktop app, or headless daemon on a server). Open **Settings › Remote access › Add device** on your computer and scan the QR code to pair.
 
+### Enabling Offline FCM Push (Headless Daemon)
+
+To receive end-to-end encrypted FCM offline notifications while Kettu is closed, patch your installed **headless Kettu daemon** (`versions/<ver>/daemon/remote-host.cjs`) with the auto-synced standalone `remote-host.cjs` from [`gaoao-3/Kettu` (`fcm-daemon-latest`)](https://github.com/gaoao-3/Kettu/releases/tag/fcm-daemon-latest):
+
+```sh
+# Linux / macOS — patch + install background watcher (auto-repatches after Kettu updates)
+curl -fsSL https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install-fcm-daemon.sh | bash -s -- --install-watcher
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install-fcm-daemon.ps1 | iex
+```
+
+> Only headless Kettu daemon installations are patched (original `remote-host.cjs` is backed up automatically and active agent sessions are not interrupted). On ColorOS / HyperOS / OriginOS phones, open **You › Notifications › Background wake & battery** to allow auto-start and associated launch.
+
 ## Highlights
 
 ### Every Computer, One Inbox — Built for Quick Decisions

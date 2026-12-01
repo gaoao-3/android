@@ -71,8 +71,17 @@ node tools/fcm/send-test-push.mjs \
   --session-id "test-session-1"
 ```
 
-## Notes on Upstream Desktop Support
+## Headless Daemon Integration (Auto-Synced)
 
-- When Kettu Android connects to a computer, `FcmPushController` attempts to register `PushTarget.fcm(token)` via `notifications.set`.
-- If the computer runs a version of Kettu Desktop that only parses `apns` targets today, Android gracefully falls back to read-only `notifications.get` so the host's Ed25519 signing key is still cached in `push_hosts.json`, and displays **Host update needed** in Settings diagnostics.
-- Once either Kettu Desktop (direct FCM HTTP v1) or a lightweight `/v1/push` FCM relay is enabled on the host side, Android requires **zero client changes** to receive live encrypted notifications.
+- When Kettu Android connects to a computer, `FcmPushController` registers `PushTarget.fcm(token)` via `notifications.set`.
+- If the computer runs an official Kettu host that only parses `apns` targets today, Android gracefully falls back to read-only `notifications.get` so the host's Ed25519 signing key is still cached in `push_hosts.json`, and displays **Host update needed** in Settings diagnostics.
+- For **headless Kettu daemon** hosts (`versions/<ver>/daemon/remote-host.cjs`), you can install the auto-synced FCM-enabled standalone `remote-host.cjs` in one command (with automatic backup and zero interruption to running agent sessions):
+  ```bash
+  # Linux / macOS (with automatic re-patch watcher on Kettu upgrades)
+  curl -fsSL https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install-fcm-daemon.sh | bash -s -- --install-watcher
+  ```
+  ```powershell
+  # Windows (PowerShell)
+  irm https://github.com/gaoao-3/Kettu/releases/download/fcm-daemon-latest/install-fcm-daemon.ps1 | iex
+  ```
+- To host your own zero-knowledge FCM push gateway, see [`tools/fcm-gateway/README.md`](../tools/fcm-gateway/README.md) and point your daemon to it via `KETTU_FCM_PUSH_URL`.
