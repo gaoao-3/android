@@ -74,17 +74,29 @@ data class AndroidReleaseInfo(
  * Android 应用内在线更新核心工具：语义版本比较、元数据解析、来源白名单与 SHA-256 校验。
  */
 object AppUpdateHelper {
-    /** 生产环境 Android 更新检查地址。 */
-    const val DEFAULT_LATEST_URL: String = "https://download.kettu.sh/android/latest.json"
+    /** Fork 发布通道 Android 更新检查地址（随 GitHub Latest Release 自动更新）。 */
+    const val DEFAULT_LATEST_URL: String =
+        "https://github.com/gaoao-3/android/releases/latest/download/latest.json"
 
-    private const val TRUSTED_HOST: String = "download.kettu.sh"
+    private const val UPSTREAM_TRUSTED_HOST: String = "download.kettu.sh"
+    private const val GITHUB_HOST: String = "github.com"
+    private val FORK_RELEASE_PATH_PREFIXES = listOf(
+        "/gaoao-3/android/releases/download/",
+        "/gaoao-3/android/releases/latest/download/",
+    )
+    private val GITHUB_RELEASE_CDN_HOSTS = setOf(
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    )
     private val SEMVER_REGEX = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-([0-9A-Za-z.-]+))?(?:\\+.*)?$")
+    private val PRERELEASE_CHUNK_REGEX = Regex("(\\d+|[^\\d.]+)")
     private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
     private val strictJson = Json { ignoreUnknownKeys = true; isLenient = false }
 
     /**
-     * 严格解析 `/android/latest.json` 响应体。
-     * 为保证更新安全，默认仅接受 `https://download.kettu.sh/...` 下载地址（单测可通过 [allowAnyHttpsHost] 放宽）。
+     * 严格解析 `latest.json` 响应体。
+     * 为保证更新安全，默认仅接受 `gaoao-3/android` Releases 及 `download.kettu.sh` 白名单来源
+     * （单测可通过 [allowAnyHttpsHost] 放宽）。
      */
     fun parseLatestJson(
         jsonText: String,
@@ -142,7 +154,33 @@ object AppUpdateHelper {
         if (preA.isEmpty() && preB.isEmpty()) return 0
         if (preA.isEmpty()) return 1
         if (preB.isEmpty()) return -1
-        return preA.compareTo(preB)
+        return comparePrerelease(preA, preB)
+    }
+
+    /** Natural numeric-aware prerelease comparison so `fluid10 > fluid2 > fluid1` and `beta.10 > beta.2`. */
+    private fun comparePrerelease(a: String, b: String): Int {
+        val partsA = a.split('.')
+        val partsB = b.split('.')
+        val len = minOf(partsA.size, partsB.size)
+        for (i in 0 until len) {
+            val chunksA = PRERELEASE_CHUNK_REGEX.findAll(partsA[i]).map { it.value }.toList()
+            val chunksB = PRERELEASE_CHUNK_REGEX.findAll(partsB[i]).map { it.value }.toList()
+            val chunkLen = minOf(chunksA.size, chunksB.size)
+            for (j in 0 until chunkLen) {
+                val ca = chunksA[j]
+                val cb = chunksB[j]
+                val na = ca.toLongOrNull()
+                val nb = cb.toLongOrNull()
+                val diff = when {
+                    na != null && nb != null -> na.compareTo(nb)
+                    else -> ca.compareTo(cb)
+                }
+                if (diff != 0) return diff
+            }
+            val sizeDiff = chunksA.size.compareTo(chunksB.size)
+            if (sizeDiff != 0) return sizeDiff
+        }
+        return partsA.size.compareTo(partsB.size)
     }
 
     /** 判断远端版本 [remoteVersion] 是否严格高于本机版本 [currentVersion]。 */
@@ -151,7 +189,7 @@ object AppUpdateHelper {
         return compareVersions(remoteVersion, currentVersion) > 0
     }
 
-    /** 校验下载地址协议与域名，防止重定向或篡改到非官方来源。 */
+    /** 校验下载地址协议与域名，防止重定向或篡改到非白名单来源。 */
     fun isTrustedDownloadUrl(url: String, allowAnyHttpsHost: Boolean = false): Boolean {
         val uri = try {
             URI(url)
@@ -161,7 +199,13 @@ object AppUpdateHelper {
         if (!uri.scheme.equals("https", ignoreCase = true)) return false
         val host = uri.host?.lowercase(Locale.ROOT) ?: return false
         if (allowAnyHttpsHost) return host.isNotEmpty()
-        return host == TRUSTED_HOST
+        if (host == UPSTREAM_TRUSTED_HOST) return true
+        if (host in GITHUB_RELEASE_CDN_HOSTS) return true
+        if (host == GITHUB_HOST) {
+            val path = uri.rawPath.orEmpty()
+            return FORK_RELEASE_PATH_PREFIXES.any { path.startsWith(it) }
+        }
+        return false
     }
 
     /** 计算字节数组的 64 位小写 SHA-256 十六进制摘要。 */

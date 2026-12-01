@@ -1,13 +1,13 @@
-name: Custom Fluid Branch Release
+name: Fork Main Release
 
 on:
   push:
     branches:
-      - custom/fluid-cache
+      - main
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "Create or update a GitHub Prerelease for this branch"
+        description: "Create or update a GitHub Latest Release for this build"
         type: boolean
         default: true
       release_tag:
@@ -19,12 +19,13 @@ permissions:
   contents: write
 
 concurrency:
-  group: custom-fluid-release-${{ github.ref }}
+  group: fork-main-release-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-and-release:
-    name: Build & Publish Branch Release
+    if: github.repository != 'KettuAI/android'
+    name: Build & Publish Fork Release
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -124,8 +125,10 @@ jobs:
             exit 1
           fi
 
-      - name: Prepare release assets
+      - name: Prepare release assets & latest.json
         id: meta
+        env:
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           VERSION_NAME=$(sed -n 's/^ *versionName *= *"\(.*\)"$/\1/p' app/build.gradle.kts)
@@ -136,9 +139,48 @@ jobs:
 
           mkdir -p build/fluid-release
           cp app/build/outputs/apk/release/app-release.apk "build/fluid-release/${APK_NAME}"
-          (cd build/fluid-release && sha256sum "${APK_NAME}" > SHA256SUMS.txt)
-          SHA256=$(awk '{print $1}' build/fluid-release/SHA256SUMS.txt)
+          cp app/build/outputs/apk/release/app-release.apk "build/fluid-release/Kettu.apk"
+          (cd build/fluid-release && sha256sum "${APK_NAME}" Kettu.apk > SHA256SUMS.txt)
+          SHA256=$(awk -v f="${APK_NAME}" '$2 == f {print $1; exit}' build/fluid-release/SHA256SUMS.txt)
           SIZE_BYTES=$(stat -c%s "build/fluid-release/${APK_NAME}")
+          PUBLISHED_AT_MS=$(($(date +%s) * 1000))
+          SHORT_SHA="${GITHUB_SHA::7}"
+          RECENT_CHANGES=$(git log --no-merges --pretty=format:'- %s (`%h`)' -n 10)
+
+          cat > build/fluid-release/notes.md <<EOF
+          ## Kettu for Android — Community Fork (\`${VERSION_NAME}\`)
+
+          - **Branch**: \`${GITHUB_REF_NAME}\`
+          - **Commit**: \`${SHORT_SHA}\`
+          - **Version**: \`${VERSION_NAME}\` (\`versionCode ${VERSION_CODE}\`)
+          - **Package**: \`sh.kettu.android\`
+          - **APK**: \`${APK_NAME}\` (alias: \`Kettu.apk\`)
+          - **SHA-256**: \`${SHA256}\`
+
+          ### Recent Changes
+          ${RECENT_CHANGES}
+          EOF
+
+          VERSION_NAME="$VERSION_NAME" TAG="$TAG" PUBLISHED_AT_MS="$PUBLISHED_AT_MS" \
+          APK_URL="https://github.com/${GH_REPO}/releases/download/${TAG}/${APK_NAME}" \
+          SIZE_BYTES="$SIZE_BYTES" SHA256="$SHA256" \
+          python3 - <<'PY'
+          import json, os, pathlib
+          notes = pathlib.Path("build/fluid-release/notes.md").read_text(encoding="utf-8").strip()
+          payload = {
+              "version": os.environ["VERSION_NAME"],
+              "tag": os.environ["TAG"],
+              "publishedAt": int(os.environ["PUBLISHED_AT_MS"]),
+              "url": os.environ["APK_URL"],
+              "size": int(os.environ["SIZE_BYTES"]),
+              "sha256": os.environ["SHA256"],
+              "notes": notes,
+          }
+          pathlib.Path("build/fluid-release/latest.json").write_text(
+              json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
 
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
@@ -153,10 +195,12 @@ jobs:
           name: Kettu-${{ steps.meta.outputs.version_name }}-release
           path: |
             build/fluid-release/${{ steps.meta.outputs.apk_name }}
+            build/fluid-release/Kettu.apk
+            build/fluid-release/latest.json
             build/fluid-release/SHA256SUMS.txt
           retention-days: 14
 
-      - name: Publish or update GitHub Branch Prerelease
+      - name: Publish or update GitHub Latest Release
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release == true }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -165,41 +209,28 @@ jobs:
           set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
           VERSION_NAME="${{ steps.meta.outputs.version_name }}"
-          VERSION_CODE="${{ steps.meta.outputs.version_code }}"
           APK_NAME="${{ steps.meta.outputs.apk_name }}"
-          SHA256="${{ steps.meta.outputs.sha256 }}"
-          SHORT_SHA="${GITHUB_SHA::7}"
-
-          RECENT_CHANGES=$(git log --no-merges --pretty=format:'- %s (`%h`)' -n 10)
-          cat > build/fluid-release/notes.md <<EOF
-          ## Kettu Android Custom Branch Build (\`${VERSION_NAME}\`)
-
-          - **Branch**: \`${GITHUB_REF_NAME}\`
-          - **Commit**: \`${SHORT_SHA}\`
-          - **Version**: \`${VERSION_NAME}\` (\`versionCode ${VERSION_CODE}\`)
-          - **Package**: \`sh.kettu.android\`
-          - **APK**: \`${APK_NAME}\`
-          - **SHA-256**: \`${SHA256}\`
-
-          ### Recent Changes
-          ${RECENT_CHANGES}
-          EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" \
-              --title "Kettu ${VERSION_NAME} (${GITHUB_REF_NAME})" \
+              --title "Kettu ${VERSION_NAME}" \
               --notes-file build/fluid-release/notes.md \
-              --prerelease
+              --prerelease=false \
+              --latest
             gh release upload "$TAG" \
               "build/fluid-release/${APK_NAME}" \
+              build/fluid-release/Kettu.apk \
+              build/fluid-release/latest.json \
               build/fluid-release/SHA256SUMS.txt \
               --clobber
           else
             gh release create "$TAG" \
               "build/fluid-release/${APK_NAME}" \
+              build/fluid-release/Kettu.apk \
+              build/fluid-release/latest.json \
               build/fluid-release/SHA256SUMS.txt \
               --target "$GITHUB_SHA" \
-              --title "Kettu ${VERSION_NAME} (${GITHUB_REF_NAME})" \
+              --title "Kettu ${VERSION_NAME}" \
               --notes-file build/fluid-release/notes.md \
-              --prerelease
+              --latest
           fi

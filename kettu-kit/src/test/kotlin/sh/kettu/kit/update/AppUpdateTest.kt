@@ -18,7 +18,40 @@ class AppUpdateTest {
         assertFalse(AppUpdateHelper.isNewer("0.0.1", "0.0.2"))
         assertTrue(AppUpdateHelper.isNewer("0.0.3", "0.0.3-beta.1"))
         assertFalse(AppUpdateHelper.isNewer("0.0.3-beta.1", "0.0.3"))
+        assertTrue(AppUpdateHelper.isNewer("0.0.16-fluid2", "0.0.16-fluid1"))
+        assertTrue(AppUpdateHelper.isNewer("0.0.16-fluid10", "0.0.16-fluid2"))
+        assertFalse(AppUpdateHelper.isNewer("0.0.16-fluid2", "0.0.16-fluid10"))
+        assertTrue(AppUpdateHelper.isNewer("0.0.16-fluid1", "0.0.15-fluid20"))
         assertFalse(AppUpdateHelper.isNewer("not-a-version", "0.0.2"))
+    }
+
+    @Test
+    fun `trusted download url allows fork releases and rejects unrelated github repos`() {
+        assertTrue(
+            AppUpdateHelper.isTrustedDownloadUrl(
+                "https://github.com/gaoao-3/android/releases/download/v0.0.16-fluid2/Kettu-0.0.16-fluid2-release.apk",
+            ),
+        )
+        assertTrue(
+            AppUpdateHelper.isTrustedDownloadUrl(
+                "https://github.com/gaoao-3/android/releases/latest/download/Kettu.apk",
+            ),
+        )
+        assertTrue(
+            AppUpdateHelper.isTrustedDownloadUrl(
+                "https://objects.githubusercontent.com/github-production-release-asset-2e65be/12345/apk",
+            ),
+        )
+        assertTrue(
+            AppUpdateHelper.isTrustedDownloadUrl(
+                "https://release-assets.githubusercontent.com/github-production-release-asset/12345/apk",
+            ),
+        )
+        assertFalse(
+            AppUpdateHelper.isTrustedDownloadUrl(
+                "https://github.com/someone-else/android/releases/download/v1.0.0/Kettu.apk",
+            ),
+        )
     }
 
     @Test

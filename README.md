@@ -6,22 +6,22 @@
     <img src="./assets/lockup-horizontal.svg" alt="Kettu" width="280">
   </picture>
   <br>
-  for Android
+  for Android · Fluid Community Fork
 </h1>
 
 <p>
-  <a href="https://github.com/KettuAI/android/releases/latest"><img src="https://img.shields.io/github/v/release/KettuAI/android?include_prereleases&label=release&style=flat-square&labelColor=3f3f46&color=fa5615" alt="Latest release"></a>
-  <a href="https://github.com/KettuAI/android/releases"><img src="https://img.shields.io/github/downloads/KettuAI/android/total?label=downloads&style=flat-square&labelColor=3f3f46&color=15803d" alt="Downloads"></a>
+  <a href="https://github.com/gaoao-3/android/releases/latest"><img src="https://img.shields.io/github/v/release/gaoao-3/android?include_prereleases&label=release&style=flat-square&labelColor=3f3f46&color=fa5615" alt="Latest release"></a>
+  <a href="https://github.com/gaoao-3/android/releases"><img src="https://img.shields.io/github/downloads/gaoao-3/android/total?label=downloads&style=flat-square&labelColor=3f3f46&color=15803d" alt="Downloads"></a>
+  <a href="https://github.com/KettuAI/android"><img src="https://img.shields.io/badge/upstream-KettuAI%2Fandroid-6366f1?style=flat-square&labelColor=3f3f46" alt="Upstream KettuAI/android"></a>
   <a href="#install"><img src="https://img.shields.io/badge/platform-Android%208.0%2B-2563eb?style=flat-square&labelColor=3f3f46" alt="Android 8.0+"></a>
   <a href="./docs/development.md"><img src="https://img.shields.io/badge/built%20with-Kotlin%20%7C%20Compose-0f766e?style=flat-square&labelColor=3f3f46" alt="Built with Kotlin and Jetpack Compose"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-71717a?style=flat-square&labelColor=3f3f46" alt="AGPL-3.0 License"></a>
 </p>
 
-<h3>Beauty is productivity.</h3>
+<h3>Beauty is productivity — tuned for locked 120 Hz fluidity.</h3>
 
 <p>
-  Native Kotlin &amp; Jetpack Compose companion for <b>Kettu</b> — reach <b>Claude Code</b>, <b>Codex</b>,<br>
-  <b>OpenCode</b>, <b>Pi</b>, and 44 more coding agents on your own computers, end-to-end encrypted.
+  Actively maintained community fork of <a href="https://github.com/KettuAI/android"><b>KettuAI/android</b></a> — continuously synced with upstream releases while adding the <b>Aurora 120 Hz Motion Engine</b>, <b>Android 16+ Live Updates</b>, <b>Zero-Knowledge FCM Offline Push</b>, and direct fork in-app updates.
 </p>
 
 <p>
@@ -55,7 +55,17 @@ Kettu for Android is free and open source, with built-in in-app updates. Everyth
 
 | Channel             | Target & Requirements                                         | Download                                                                                                                                    |
 | :------------------ | :------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Direct APK**      | Android 8.0 (API 26)+ · Signed `Kettu.apk` with auto-updates  | [**Download `Kettu.apk`**](https://download.kettu.sh/android/latest/download/Kettu.apk) · [GitHub Releases](https://github.com/KettuAI/android/releases/latest) |
+| **Fork APK (Latest)** | Android 8.0 (API 26)+ · Signed `Kettu.apk` with fork in-app updates | [**Download `Kettu.apk`**](https://github.com/gaoao-3/android/releases/latest/download/Kettu.apk) · [GitHub Releases](https://github.com/gaoao-3/android/releases/latest) |
+| **Upstream Official** | Official `KettuAI/android` signed build                     | [Upstream Releases](https://github.com/KettuAI/android/releases/latest) |
+
+> **Switching between upstream and this fork**: Because this fork uses its own signing certificate, uninstall the official `KettuAI/android` build once before installing the fork APK; subsequent fork updates upgrade seamlessly in place via **You › About › Software Update**.
+
+### Fork Enhancements (on top of `KettuAI/android`)
+
+- **Aurora 120 Hz Motion Engine & Frame-Budget Scheduler (`KettuMotionScheduler`)**: ColorOS 17-inspired parallel interruptible springs, hyperbolic rubber-band overscroll (`AuroraOverscroll`), 3-layer hot-standby animation buffer (`+`, Search, You) with 1-frame RenderNode pre-bake, idle VSync slice pre-warming for bottom tabs, and adaptive AI streaming patch coalescing during active scrolls and transitions.
+- **Android 16+ Promoted Live Updates & ColorOS Fluid Cloud**: Unified live progress capsules, multi-agent status aggregation, and cold-start notification approval actions (**Allow once / Deny**).
+- **Zero-Knowledge End-to-End Encrypted FCM Offline Push**: Sealed Kettu v1 envelope wake-up when the app is closed, cross-device `withdraw` dismissal, one-tap OEM background-wake settings (ColorOS / HyperOS / OriginOS), and self-hosted zero-dependency gateway ([`tools/fcm-gateway/`](./tools/fcm-gateway/README.md)).
+- **Direct Fork Auto-Updates & Automated Upstream Sync**: SHA-256 verified in-app updates from [`gaoao-3/android` Releases](https://github.com/gaoao-3/android/releases) plus daily automated upstream sync against `KettuAI/android:main` (`upstream-main` mirror + sync PR workflow).
 
 Requires [Kettu on your computer](https://github.com/KettuAI/Kettu/releases/latest) (macOS, Windows, Linux desktop app, or headless daemon on a server). Open **Settings › Remote access › Add device** on your computer and scan the QR code to pair.
 
@@ -118,7 +128,8 @@ Requires **JDK 17** (`JAVA_HOME`) and the **Android SDK** (`ANDROID_HOME`). See 
 | :-------------------------------------------------------------- | :--------------------------------------------------------------------------------------------- |
 | [**KettuAI/Kettu**](https://github.com/KettuAI/Kettu)           | Desktop workbench (macOS, Windows, Linux), headless daemon, and web client                     |
 | [**KettuAI/ios**](https://github.com/KettuAI/ios)               | Native SwiftUI app for iPhone and iPad (iOS 18+)                                               |
-| [**KettuAI/android**](https://github.com/KettuAI/android)       | Native Kotlin & Jetpack Compose app for Android (Android 8.0+) — _this repository_             |
+| [**gaoao-3/android**](https://github.com/gaoao-3/android)       | Community-maintained Fluid fork of Kettu for Android (120 Hz Aurora motion, Live Updates, FCM push) — _this repository_ |
+| [**KettuAI/android**](https://github.com/KettuAI/android)       | Official upstream Kotlin & Jetpack Compose app for Android (Android 8.0+)                      |
 | [**KettuAI/harmonyos**](https://github.com/KettuAI/harmonyos)   | Community-driven native ArkTS & ArkUI app for HarmonyOS NEXT (API 12+)                         |
 | [**KettuAI/relay**](https://github.com/KettuAI/relay)           | Lightweight Go self-hosted relay server (`kettu-relay`) for end-to-end encrypted remote access |
 | [**KettuAI/plugins**](https://github.com/KettuAI/plugins)       | Official sandboxed plugins published to the Kettu Marketplace (`@kettu-labs`)                  |
@@ -127,7 +138,7 @@ Requires **JDK 17** (`JAVA_HOME`) and the **Android SDK** (`ANDROID_HOME`). See 
 
 ## Community & Contributing
 
-- **Issues & feedback**: Open an [issue](https://github.com/KettuAI/android/issues/new) in any language, or use **Settings › Report a Problem…** inside the app.
+- **Issues & feedback**: Open an [issue on `gaoao-3/android`](https://github.com/gaoao-3/android/issues/new) for fork features or bugs, or use **Settings › Report a Problem…** inside the app.
 - **Community**: Join [Discord (`kettu.sh/discord`)](https://kettu.sh/discord), the [Telegram group (`@KettuAI`)](https://t.me/KettuAI), or get the latest WeChat group QR code at [kettu.sh/community](https://www.kettu.sh/community/).
 - **Security**: Report vulnerabilities privately as described in [SECURITY.md](./SECURITY.md).
 
