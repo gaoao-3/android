@@ -87,6 +87,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -680,6 +681,9 @@ fun SessionScreen(
     val density = LocalDensity.current
     var topChromeHeightPx by remember { mutableIntStateOf(0) }
     var bottomChromeHeightPx by remember { mutableIntStateOf(0) }
+    // Transient expanded height of PlanBanner's todo checklist; excluded from topChromeHeightPx
+    // so expanding/collapsing floats over the thread without mutating LazyColumn contentPadding.
+    val planDrawerHeightPx = remember { intArrayOf(0) }
     val topPadDp = if (topChromeHeightPx > 0) with(density) { topChromeHeightPx.toDp() } else 96.dp
     val bottomPadDp = if (bottomChromeHeightPx > 0) with(density) { bottomChromeHeightPx.toDp() } else 148.dp
 
@@ -701,7 +705,11 @@ fun SessionScreen(
         // 2. 顶部状态条组合：PlanBanner / FindBar / 已归档 / 主机离线 / 其他设备打开 / Worktree 状态卡
         val plan = sessionState.plan
         if (plan != null && plan.items.isNotEmpty()) {
-            PlanBanner(plan = plan, backdrop = chatBackdrop)
+            PlanBanner(
+                plan = plan,
+                backdrop = chatBackdrop,
+                onExpandedBodyHeightMeasured = { planDrawerHeightPx[0] = it },
+            )
         }
 
         AnimatedVisibility(
@@ -1374,12 +1382,28 @@ fun SessionScreen(
             }
         }
 
-        // 顶部悬浮导航栏 + 状态条组合
+        // Floating top bar + status strips. Exclude PlanBanner's transient expanded body height
+        // from topChromeHeightPx so expanding/collapsing the todo drawer never mutates
+        // LazyColumn's top contentPadding or triggers per-frame item placement spring jitter.
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .onSizeChanged { if (it.height != topChromeHeightPx) topChromeHeightPx = it.height },
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    if (!isLookingAhead) {
+                        val restingHeight = computeRestingTopChromeHeightPx(
+                            totalChromeHeightPx = placeable.height,
+                            transientOverlayHeightPx = planDrawerHeightPx[0],
+                        )
+                        if (restingHeight != topChromeHeightPx) {
+                            topChromeHeightPx = restingHeight
+                        }
+                    }
+                    layout(placeable.width, placeable.height) {
+                        placeable.place(0, 0)
+                    }
+                },
         ) {
             topChrome()
         }
@@ -2030,15 +2054,30 @@ private fun SessionTopBar(
 // 顶部状态条：PlanBanner / SessionFindBar / 通用状态横条
 // ============================================================================
 
+/**
+ * Computes the resting height of the floating top chrome by subtracting transient expanded
+ * overlay height (such as an unfolded [PlanBanner] checklist), keeping [LazyColumn] top padding
+ * stable while the overlay animates open or closed.
+ */
+internal fun computeRestingTopChromeHeightPx(
+    totalChromeHeightPx: Int,
+    transientOverlayHeightPx: Int,
+): Int = (totalChromeHeightPx - transientOverlayHeightPx.coerceAtLeast(0)).coerceAtLeast(0)
+
 @Composable
 private fun PlanBanner(
     plan: PlanEntry,
     backdrop: GlassBackdrop? = null,
+    onExpandedBodyHeightMeasured: (Int) -> Unit = {},
 ) {
     val colors = Palette.colors
     val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
     val useGlass = effectiveMaterial != SurfaceMaterial.Solid && backdrop != null
     var expanded by remember(plan.id) { mutableStateOf(false) }
+    val currentOnExpandedBodyHeightMeasured by rememberUpdatedState(onExpandedBodyHeightMeasured)
+    DisposableEffect(Unit) {
+        onDispose { currentOnExpandedBodyHeightMeasured(0) }
+    }
     val done = plan.items.count { it.status == PlanItem.Status.COMPLETED }
     val total = plan.items.size
     val active = plan.items.firstOrNull { it.status == PlanItem.Status.IN_PROGRESS }
@@ -2106,42 +2145,56 @@ private fun PlanBanner(
                 modifier = Modifier.graphicsLayer { rotationZ = planChevronRotation.value },
             )
         }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = KettuMotion.expandEnter(),
-            exit = KettuMotion.shrinkExit(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp)
-                    .padding(bottom = if (useGlass) 12.dp else 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (useGlass) {
-                    HorizontalDivider(
-                        color = colors.lineSubtle.copy(alpha = 0.55f),
-                        thickness = 0.5.dp,
-                        modifier = Modifier.padding(bottom = 2.dp),
-                    )
-                }
-                plan.items.forEach { step ->
-                    val (icon, tint) = when (step.status) {
-                        PlanItem.Status.COMPLETED -> KettuIcon.CheckCircle to colors.ok
-                        PlanItem.Status.IN_PROGRESS -> KettuIcon.Clock to colors.control
-                        PlanItem.Status.PENDING -> KettuIcon.Circle to colors.faint
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    if (!isLookingAhead) {
+                        currentOnExpandedBodyHeightMeasured(placeable.height)
                     }
-                    Row(
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        KettuIconView(icon = icon, size = 14.dp, tint = tint, modifier = Modifier.padding(top = 2.dp))
-                        Text(
-                            text = step.content,
-                            style = KettuType.facts,
-                            color = if (step.status == PlanItem.Status.COMPLETED) colors.ink3 else colors.ink,
-                            modifier = Modifier.weight(1f),
+                    layout(placeable.width, placeable.height) {
+                        placeable.place(0, 0)
+                    }
+                },
+        ) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = expanded,
+                enter = KettuMotion.expandEnter(),
+                exit = KettuMotion.shrinkExit(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                        .padding(bottom = if (useGlass) 12.dp else 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (useGlass) {
+                        HorizontalDivider(
+                            color = colors.lineSubtle.copy(alpha = 0.55f),
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(bottom = 2.dp),
                         )
+                    }
+                    plan.items.forEach { step ->
+                        val (icon, tint) = when (step.status) {
+                            PlanItem.Status.COMPLETED -> KettuIcon.CheckCircle to colors.ok
+                            PlanItem.Status.IN_PROGRESS -> KettuIcon.Clock to colors.control
+                            PlanItem.Status.PENDING -> KettuIcon.Circle to colors.faint
+                        }
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            KettuIconView(icon = icon, size = 14.dp, tint = tint, modifier = Modifier.padding(top = 2.dp))
+                            Text(
+                                text = step.content,
+                                style = KettuType.facts,
+                                color = if (step.status == PlanItem.Status.COMPLETED) colors.ink3 else colors.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
