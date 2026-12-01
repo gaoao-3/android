@@ -114,11 +114,13 @@ function readBodyBounded(req, limitBytes) {
 const host = process.env.HOST || '127.0.0.1'
 const port = Number(process.env.PORT || 8787)
 const publicOrigin = process.env.PUBLIC_ORIGIN?.trim() || null
+const allowedHostIds = process.env.ALLOWED_HOST_IDS?.trim() || null
 const serviceAccount = loadServiceAccount()
 const fcmClient = new GoogleFcmClient(serviceAccount, { fetchImpl: buildFetch() })
 const handle = createGatewayHandler({
   fcmClient,
   publicOrigin,
+  allowedHostIds,
   log: (level, msg) => console.log(`[${new Date().toISOString()}] [${level}] ${msg}`),
 })
 
@@ -147,7 +149,7 @@ const server = http.createServer(async (req, res) => {
       headers,
       ...(bodyBuf !== undefined ? { body: bodyBuf } : {}),
     })
-    const webRes = await handle(webReq)
+    const webRes = await handle(webReq, { clientIp: req.socket?.remoteAddress || null })
     const outHeaders = {}
     webRes.headers.forEach((value, key) => {
       outHeaders[key] = value

@@ -276,4 +276,72 @@ class PushTest {
         assertTrue(parsed.hasFcmTarget)
         assertEquals(hostId, parsed.hostId)
     }
+
+    @Test
+    fun `PushHosts isolates accounts and defends against duplicate signing keys`() {
+        val seedA = CryptoPrimitives.randomBytes(32)
+        val pubA = CryptoPrimitives.ed25519PublicKey(seedA)
+        val relayIdA = Relay.hostId(pubA)
+
+        val seedB = CryptoPrimitives.randomBytes(32)
+        val pubB = CryptoPrimitives.ed25519PublicKey(seedB)
+
+        val hostAccA = KnownHost(
+            name = "Mac A",
+            publicKey = NoiseKeyPair.generate().publicKey,
+            signingKey = pubA,
+            accountId = "acc_a",
+            relay = sh.kettu.kit.remote.HostRelay(id = relayIdA, urls = listOf("https://relay.kettu.sh")),
+        )
+        val hostAccB = KnownHost(
+            name = "Mac B",
+            publicKey = NoiseKeyPair.generate().publicKey,
+            signingKey = pubB,
+            accountId = "acc_b",
+        )
+        val hostLocal = KnownHost(
+            name = "Local Box",
+            publicKey = NoiseKeyPair.generate().publicKey,
+            signingKey = CryptoPrimitives.ed25519PublicKey(CryptoPrimitives.randomBytes(32)),
+            accountId = null,
+        )
+
+        // M1: account filtering (matches canonical otherAccount: blocks cross-account, preserves signed-out local pairing)
+        val forA = PushHosts.fromKnownHosts(listOf(hostAccA, hostAccB, hostLocal), currentAccountId = "acc_a")
+        assertEquals(setOf(hostAccA.id, hostLocal.id), forA.hosts.map { it.appId }.toSet())
+
+        val forB = PushHosts.fromKnownHosts(listOf(hostAccA, hostAccB, hostLocal), currentAccountId = "acc_b")
+        assertEquals(setOf(hostAccB.id, hostLocal.id), forB.hosts.map { it.appId }.toSet())
+
+        val signedOut = PushHosts.fromKnownHosts(listOf(hostAccA, hostAccB, hostLocal), currentAccountId = null)
+        assertEquals(setOf(hostAccA.id, hostAccB.id, hostLocal.id), signedOut.hosts.map { it.appId }.toSet())
+
+        // M4: direct-only imposter claiming relay-bound host's signingKey loses to the relay-bound host
+        val imposter = KnownHost(
+            name = "Evil Direct",
+            publicKey = NoiseKeyPair.generate().publicKey,
+            signingKey = pubA,
+            accountId = "acc_a",
+            relay = null,
+        )
+        val resolvedRelayWins = PushHosts.fromKnownHosts(listOf(imposter, hostAccA), currentAccountId = "acc_a")
+        assertEquals(1, resolvedRelayWins.hosts.size)
+        assertEquals(hostAccA.id, resolvedRelayWins.hosts.single().appId)
+
+        // M4: two direct-only hosts claiming the same signingKey are both dropped as ambiguous
+        val direct1 = KnownHost(
+            name = "D1",
+            publicKey = NoiseKeyPair.generate().publicKey,
+            signingKey = pubB,
+            accountId = "acc_b",
+        )
+        val direct2 = KnownHost(
+            name = "D2",
+            publicKey = NoiseKeyPair.generate().publicKey,
+            signingKey = pubB,
+            accountId = "acc_b",
+        )
+        val ambiguous = PushHosts.fromKnownHosts(listOf(direct1, direct2), currentAccountId = "acc_b")
+        assertTrue(ambiguous.hosts.isEmpty())
+    }
 }

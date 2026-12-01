@@ -45,14 +45,14 @@ async function signRequest(host, origin, rawBody) {
   }
 }
 
-test('healthz returns ok and project id without secrets', async () => {
+test('healthz returns ok without exposing project id or secrets', async () => {
   const sa = makeTestServiceAccount()
   const fcmClient = new GoogleFcmClient(sa, { fetchImpl: async () => new Response('{}') })
   const handler = createGatewayHandler({ fcmClient, publicOrigin: ORIGIN })
 
   const res = await handler(new Request(`${ORIGIN}/healthz`))
   assert.equal(res.status, 200)
-  assert.deepEqual(await res.json(), { ok: true, project: 'test-proj-123' })
+  assert.deepEqual(await res.json(), { ok: true })
 })
 
 test('verifies Ed25519 signature, caches OAuth2 token, and forwards alert & background pushes', async () => {
@@ -179,4 +179,80 @@ test('rejects forged signatures, clock skew, malformed payloads, and maps UNREGI
   const resGone = await handler(new Request(`${ORIGIN}${PUSH_PATH}`, { method: 'POST', headers: signedValid.headers, body }))
   assert.equal(resGone.status, 410)
   assert.deepEqual(await resGone.json(), { error: 'unregistered' })
+})
+
+test('enforces IP rate limit, optional hostId allowlist, platform=fcm, and maps SENDER_ID_MISMATCH to 410', async () => {
+  const sa = makeTestServiceAccount()
+  const allowedHost = makeTestHost()
+  const blockedHost = makeTestHost()
+  const allowedHostId = await relayHostId(allowedHost.rawPub)
+  const nowMs = 1_762_560_000_000
+
+  const mockFetch = async (url) => {
+    if (url === sa.token_uri) {
+      return new Response(JSON.stringify({ access_token: 'tok-xyz', expires_in: 3600 }), { status: 200 })
+    }
+    return new Response(
+      JSON.stringify({
+        error: {
+          code: 403,
+          message: 'SenderId mismatch',
+          status: 'PERMISSION_DENIED',
+          details: [{ '@type': 'type.googleapis.com/google.firebase.fcm.v1.FcmError', errorCode: 'SENDER_ID_MISMATCH' }],
+        },
+      }),
+      { status: 403 },
+    )
+  }
+
+  const fcmClient = new GoogleFcmClient(sa, { fetchImpl: mockFetch, now: () => nowMs })
+  const handler = createGatewayHandler({
+    fcmClient,
+    publicOrigin: ORIGIN,
+    allowedHostIds: allowedHostId,
+    ipRateLimitPerMin: 2,
+    now: () => nowMs,
+  })
+
+  // Missing platform is rejected as malformed
+  const missingPlatform = JSON.stringify({
+    time: nowMs,
+    token: 'tok1:APA91b',
+    push: { type: 'alert', sealed: 'AYUg8AmJ', collapse: 'tag1' },
+  })
+  const resMissingPlatform = await handler(
+    new Request(`${ORIGIN}${PUSH_PATH}`, { method: 'POST', body: missingPlatform }),
+    { clientIp: '198.51.100.1' },
+  )
+  assert.equal(resMissingPlatform.status, 400)
+
+  const body = JSON.stringify({
+    time: nowMs,
+    platform: 'fcm',
+    token: 'tok1:APA91b',
+    push: { type: 'alert', sealed: 'AYUg8AmJ', collapse: 'tag1' },
+  })
+
+  // Unlisted host returns 403 forbidden
+  const signedBlocked = await signRequest(blockedHost, ORIGIN, body)
+  const resForbidden = await handler(
+    new Request(`${ORIGIN}${PUSH_PATH}`, { method: 'POST', headers: signedBlocked.headers, body }),
+    { clientIp: '198.51.100.2' },
+  )
+  assert.equal(resForbidden.status, 403)
+
+  // Allowed host hits SENDER_ID_MISMATCH -> 410 unregistered
+  const signedAllowed = await signRequest(allowedHost, ORIGIN, body)
+  const resMismatch = await handler(
+    new Request(`${ORIGIN}${PUSH_PATH}`, { method: 'POST', headers: signedAllowed.headers, body }),
+    { clientIp: '198.51.100.2' },
+  )
+  assert.equal(resMismatch.status, 410)
+
+  // 3rd request from same IP hits IP rate limit (limit=2)
+  const resRateLimited = await handler(
+    new Request(`${ORIGIN}${PUSH_PATH}`, { method: 'POST', headers: signedAllowed.headers, body }),
+    { clientIp: '198.51.100.2' },
+  )
+  assert.equal(resRateLimited.status, 429)
 })

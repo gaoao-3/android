@@ -14,6 +14,8 @@ import sh.kettu.kit.remote.NoiseKeyPair
  */
 object FcmPushProcessor {
     const val DATA_KEY_SEALED = "sealed"
+    const val MAX_PUSH_AGE_MS = 24L * 60L * 60L * 1000L
+    const val MAX_FUTURE_SKEW_MS = 15L * 60L * 1000L
 
     data class ProcessedPush(
         val content: PushContent,
@@ -79,21 +81,27 @@ object FcmPushProcessor {
     /**
      * Decrypts, verifies, and translates an FCM data map.
      * Returns null when the envelope is missing, malformed, encrypted for another device,
-     * from an unpaired host, or fails Ed25519 signature verification.
+     * from an unpaired host, fails Ed25519 signature verification, or is outside freshness bounds.
      */
     fun process(
         data: Map<String, String>,
         deviceKey: NoiseKeyPair,
         pushHosts: PushHosts,
+        nowMs: Long = System.currentTimeMillis(),
     ): ProcessedPush? {
         val sealed = data[DATA_KEY_SEALED]?.trim()?.takeIf {
             it.isNotEmpty() && it.length <= PushCrypto.MAX_SEALED
         } ?: return null
 
         val content = pushHosts.opener(deviceKey).open(sealed) ?: return null
+        if (content.atMs < nowMs - MAX_PUSH_AGE_MS || content.atMs > nowMs + MAX_FUTURE_SKEW_MS) {
+            return null
+        }
         val matchedHost = pushHosts.host(content.host)
         val appHostId = matchedHost?.appId ?: content.host
-        val hostName = content.hostName.ifBlank { matchedHost?.name ?: content.host }
+        // Prefer the locally paired host name over the self-reported payload hostName to prevent display spoofing.
+        val hostName = matchedHost?.name?.takeIf { it.isNotBlank() }
+            ?: content.hostName.ifBlank { content.host }
         val hasDetails = content.title != null && content.body != null
         val title = content.title?.takeIf { it.isNotBlank() } ?: hostName
         val body = content.body.orEmpty()

@@ -846,9 +846,17 @@ class RemoteChannel private constructor(
         }
         val state = NotificationsState.fromJson(result)
             ?: throw PushException(PushException.Reason.INVALID_STATE, "主机返回的通知状态无效")
-        val relayId = synchronized(lock) { _host.relay?.id }
+        val (currentHostId, relayId) = synchronized(lock) { _host.id to _host.relay?.id }
         if (relayId != null && relayId != state.hostId) {
             throw PushException(PushException.Reason.INVALID_STATE, "主机签名公钥与中继 ID 不一致")
+        }
+        val conflictingHost = store?.hosts?.any { other ->
+            other.id != currentHostId &&
+                !other.wasRemoved &&
+                other.signingKey?.let { Relay.hostId(it) == state.hostId } == true
+        } == true
+        if (conflictingHost) {
+            throw PushException(PushException.Reason.INVALID_STATE, "主机签名公钥与已有主机冲突")
         }
         synchronized(lock) {
             if (_host.signingKey == null || !_host.signingKey!!.contentEquals(state.hostKey)) {

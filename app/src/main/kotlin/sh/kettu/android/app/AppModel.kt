@@ -177,6 +177,7 @@ class AppModel(val context: Context) {
         crashReports = crashReports,
         hostLookup = { hostId -> hostModels[hostId] },
         allHostsProvider = { hostModels.values.toList() },
+        currentAccountIdProvider = { (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id },
         onSyncLiveRequested = { scope.launch { syncWidgetsAndLiveNotifications() } },
     )
 
@@ -420,6 +421,7 @@ class AppModel(val context: Context) {
                 // Wait for regions.setActive before rebuilding host channels so initial relay
                 // dials never observe active == false on cold start or sign-in.
                 applyRegionsActive()
+                fcmPush.syncPushHosts(knownHostStore.hosts)
                 rebuildVisibleHosts()
                 // Retry offline/failed hosts immediately once the user signs in or switches accounts.
                 if (signedIn && newAccountId != lastAccountId) {
@@ -457,10 +459,10 @@ class AppModel(val context: Context) {
         val groups = knownHostStore.accountGroups(currentAccountId)
         val desiredIds = groups.current.map { it.id }.toSet()
 
-        // 停止不再可见的旧主机连接
+        // 停止不再可见的旧主机连接（切账号时尽量先清除远端 FCM target，避免旧账号主机继续推垃圾唤醒）
         val toRemove = hostModels.keys.filter { it !in desiredIds && it != demoHostId }
         for (id in toRemove) {
-            hostModels.remove(id)?.stop()
+            hostModels.remove(id)?.let { fcmPush.clearTargetAndStop(it) }
             clearFluidCloudStateForHost(id)
         }
 
@@ -1042,9 +1044,10 @@ class AppModel(val context: Context) {
     fun removeHost(hostId: String) {
         hostModels.remove(hostId)?.let {
             it.stopSavingDrafts()
-            it.stop()
+            fcmPush.clearTargetAndStop(it)
         }
         knownHostStore.remove(hostId)
+        fcmPush.syncPushHosts(knownHostStore.hosts)
         deviceCache.remove(hostId)
         drafts.remove(hostId)
         rebuildVisibleHosts()

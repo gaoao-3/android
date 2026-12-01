@@ -906,12 +906,8 @@ class FluidCloudLiveUpdates(private val context: Context) {
             pendingApprovalsByKey.remove("$hostId:$sessionId")
         }
         val active = pushOverride ?: return
-        val matches = if (!sessionId.isNullOrBlank()) {
-            active.sessionKey == "$hostId:$sessionId"
-        } else {
-            active.sessionKey.startsWith("$hostId:")
-        }
-        if (matches) {
+        val expectedKey = "$hostId:${sessionId.orEmpty()}"
+        if (active.sessionKey == expectedKey) {
             pushOverride = null
             cancel()
         }

@@ -38,11 +38,13 @@ class FcmPushProcessorTest {
         return Base64Url.encode(PushCrypto.seal(bytes, targetDevicePub, signerSeed))
     }
 
+    private val testNowMs = 1762560000000L
+
     private fun basePayload(kind: String, vararg extra: Pair<String, Any?>): JsonObject = jsonObj(
         "v" to 1,
         "host" to relayHostId,
         "hostName" to "Studio Mac",
-        "at" to 1762560000000L,
+        "at" to testNowMs,
         "tag" to "tag-session-1",
         "title" to "Fix build script",
         "body" to "Wants to run ./gradlew test",
@@ -67,6 +69,7 @@ class FcmPushProcessorTest {
             data = mapOf("sealed" to sealed),
             deviceKey = deviceKey,
             pushHosts = pushHosts,
+            nowMs = testNowMs,
         )
         assertNotNull(processed)
         processed!!
@@ -87,6 +90,7 @@ class FcmPushProcessorTest {
             mapOf("sealed" to seal(basePayload("turn-ended", "sessionId" to "s-1"))),
             deviceKey,
             pushHosts,
+            nowMs = testNowMs,
         )!!
         val turnAction = turnEnded.action as FcmPushProcessor.Action.ShowSessionAlert
         assertEquals(HostAttention.Kind.TURN_ENDED, turnAction.kind)
@@ -96,6 +100,7 @@ class FcmPushProcessorTest {
             mapOf("sealed" to seal(basePayload("error", "sessionId" to "s-2"))),
             deviceKey,
             pushHosts,
+            nowMs = testNowMs,
         )!!
         assertEquals(HostAttention.Kind.ERROR, (errPush.action as FcmPushProcessor.Action.ShowSessionAlert).kind)
 
@@ -103,6 +108,7 @@ class FcmPushProcessorTest {
             mapOf("sealed" to seal(basePayload("withdraw", "sessionId" to "s-1"))),
             deviceKey,
             pushHosts,
+            nowMs = testNowMs,
         )!!
         val withdrawAction = withdraw.action as FcmPushProcessor.Action.Withdraw
         assertEquals("tag-session-1", withdrawAction.tag)
@@ -112,6 +118,7 @@ class FcmPushProcessorTest {
             mapOf("sealed" to seal(basePayload("task-waiting", "taskId" to "t-1", "sessionId" to "s-9"))),
             deviceKey,
             pushHosts,
+            nowMs = testNowMs,
         )!!
         val generalAction = task.action as FcmPushProcessor.Action.ShowGeneralAlert
         assertEquals(PushNotice.Kind.TASK, generalAction.notice.kind)
@@ -121,7 +128,7 @@ class FcmPushProcessorTest {
             "v" to 1,
             "host" to relayHostId,
             "hostName" to "Studio Mac",
-            "at" to 1762560000000L,
+            "at" to testNowMs,
             "tag" to "tag-hidden",
             "kind" to "turn-ended",
             "sessionId" to "s-hidden",
@@ -130,24 +137,68 @@ class FcmPushProcessorTest {
             mapOf("sealed" to seal(redactedPayload)),
             deviceKey,
             pushHosts,
+            nowMs = testNowMs,
         )!!
         assertFalse((redacted.action as FcmPushProcessor.Action.ShowSessionAlert).details)
+    }
+
+    @Test
+    fun `rejects stale or future-dated replays and prefers locally paired host name`() {
+        val spoofed = jsonObj(
+            "v" to 1,
+            "host" to relayHostId,
+            "hostName" to "Spoofed Production Server",
+            "at" to testNowMs,
+            "tag" to "tag-spoof",
+            "title" to "Done",
+            "body" to "Finished",
+            "kind" to "turn-ended",
+            "sessionId" to "s-spoof",
+        )
+        val processed = FcmPushProcessor.process(
+            mapOf("sealed" to seal(spoofed)),
+            deviceKey,
+            pushHosts,
+            nowMs = testNowMs,
+        )!!
+        assertEquals("Studio Mac", (processed.action as FcmPushProcessor.Action.ShowSessionAlert).hostName)
+
+        // > 24h old replay is rejected
+        val stale = seal(basePayload("turn-ended", "sessionId" to "s-stale"))
+        assertNull(
+            FcmPushProcessor.process(
+                mapOf("sealed" to stale),
+                deviceKey,
+                pushHosts,
+                nowMs = testNowMs + FcmPushProcessor.MAX_PUSH_AGE_MS + 60_000L,
+            ),
+        )
+
+        // > 15m in the future is rejected
+        assertNull(
+            FcmPushProcessor.process(
+                mapOf("sealed" to stale),
+                deviceKey,
+                pushHosts,
+                nowMs = testNowMs - FcmPushProcessor.MAX_FUTURE_SKEW_MS - 60_000L,
+            ),
+        )
     }
 
     @Test
     fun `rejects missing, forged, wrong-device, tampered, and unpaired payloads`() {
         val validSealed = seal(basePayload("turn-ended", "sessionId" to "s-1"))
 
-        assertNull(FcmPushProcessor.process(emptyMap(), deviceKey, pushHosts))
-        assertNull(FcmPushProcessor.process(mapOf("sealed" to ""), deviceKey, pushHosts))
-        assertNull(FcmPushProcessor.process(mapOf("sealed" to validSealed), NoiseKeyPair.generate(), pushHosts))
-        assertNull(FcmPushProcessor.process(mapOf("sealed" to validSealed), deviceKey, PushHosts()))
+        assertNull(FcmPushProcessor.process(emptyMap(), deviceKey, pushHosts, nowMs = testNowMs))
+        assertNull(FcmPushProcessor.process(mapOf("sealed" to ""), deviceKey, pushHosts, nowMs = testNowMs))
+        assertNull(FcmPushProcessor.process(mapOf("sealed" to validSealed), NoiseKeyPair.generate(), pushHosts, nowMs = testNowMs))
+        assertNull(FcmPushProcessor.process(mapOf("sealed" to validSealed), deviceKey, PushHosts(), nowMs = testNowMs))
 
         val forged = seal(basePayload("turn-ended", "sessionId" to "s-1"), signerSeed = CryptoPrimitives.randomBytes(32))
-        assertNull(FcmPushProcessor.process(mapOf("sealed" to forged), deviceKey, pushHosts))
+        assertNull(FcmPushProcessor.process(mapOf("sealed" to forged), deviceKey, pushHosts, nowMs = testNowMs))
 
         val raw = Base64Url.decode(validSealed)!!
         raw[raw.lastIndex] = (raw[raw.lastIndex].toInt() xor 0xFF).toByte()
-        assertNull(FcmPushProcessor.process(mapOf("sealed" to Base64Url.encode(raw)), deviceKey, pushHosts))
+        assertNull(FcmPushProcessor.process(mapOf("sealed" to Base64Url.encode(raw)), deviceKey, pushHosts, nowMs = testNowMs))
     }
 }

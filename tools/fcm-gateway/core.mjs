@@ -90,7 +90,7 @@ export function parseFcmPushRequest(rawBody) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null
   const { time, platform, token, push } = obj
   if (typeof time !== 'number' || !Number.isSafeInteger(time) || time < 0) return null
-  if (platform !== undefined && platform !== 'fcm') return null
+  if (platform !== 'fcm') return null
   if (typeof token !== 'string' || !FCM_TOKEN_RE.test(token)) return null
   if (!push || typeof push !== 'object' || Array.isArray(push)) return null
 
@@ -147,7 +147,7 @@ function pemToDer(pem) {
   return bytes
 }
 
-/** Simple in-memory fixed-window rate limiter with bounded map size. */
+/** Simple in-memory fixed-window rate limiter with bounded map size and expiry sweep. */
 export class RateLimiter {
   constructor({ limit, windowMs, maxKeys = 10_000 }) {
     this.limit = limit
@@ -159,9 +159,15 @@ export class RateLimiter {
   allow(key, nowMs = Date.now()) {
     const existing = this.buckets.get(key)
     if (!existing || nowMs >= existing.resetAt) {
-      if (this.buckets.size >= this.maxKeys) {
-        const firstKey = this.buckets.keys().next().value
-        if (firstKey !== undefined) this.buckets.delete(firstKey)
+      if (this.buckets.size >= this.maxKeys && !existing) {
+        // Sweep expired buckets first so active rate-limited keys cannot be evicted by key flooding.
+        for (const [k, bucket] of this.buckets) {
+          if (nowMs >= bucket.resetAt) this.buckets.delete(k)
+          if (this.buckets.size < this.maxKeys) break
+        }
+        if (this.buckets.size >= this.maxKeys) {
+          return { ok: false, retryAfterSec: Math.max(1, Math.ceil(this.windowMs / 1000)) }
+        }
       }
       this.buckets.set(key, { count: 1, resetAt: nowMs + this.windowMs })
       return { ok: true, retryAfterSec: 0 }
@@ -322,26 +328,54 @@ function jsonResponse(status, body, extraHeaders = {}) {
   })
 }
 
+/** Parses a comma-separated hostId allowlist env string into a normalized Set (null when open). */
+export function parseAllowedHostIds(raw) {
+  if (!raw) return null
+  const list = Array.isArray(raw) ? raw : String(raw).split(',')
+  const set = new Set(
+    list
+      .map((item) => String(item).trim().toLowerCase())
+      .filter((item) => item.length > 0),
+  )
+  return set.size > 0 ? set : null
+}
+
+function resolveClientIp(request, explicitIp) {
+  if (typeof explicitIp === 'string' && explicitIp.trim()) return explicitIp.trim()
+  const cfIp = request.headers.get('cf-connecting-ip')
+  if (cfIp && cfIp.trim()) return cfIp.trim()
+  const xff = request.headers.get('x-forwarded-for')
+  if (xff) {
+    const first = xff.split(',')[0]?.trim()
+    if (first) return first
+  }
+  return null
+}
+
 /**
- * Creates a standard Web Fetch request handler `(Request) => Promise<Response>`
+ * Creates a standard Web Fetch request handler `(Request, { clientIp }?) => Promise<Response>`
  * usable on both Node.js (`server.mjs`) and Cloudflare Workers (`worker.mjs`).
  */
 export function createGatewayHandler({
   fcmClient,
   publicOrigin = null,
+  allowedHostIds = null,
+  ipRateLimitPerMin = 120,
   hostRateLimitPerMin = 60,
   tokenRateLimitPerMin = 20,
   now = Date.now,
   log = () => {},
 }) {
+  const allowlist = parseAllowedHostIds(allowedHostIds)
+  const ipLimiter = new RateLimiter({ limit: ipRateLimitPerMin, windowMs: 60_000 })
   const hostLimiter = new RateLimiter({ limit: hostRateLimitPerMin, windowMs: 60_000 })
   const tokenLimiter = new RateLimiter({ limit: tokenRateLimitPerMin, windowMs: 60_000 })
 
-  return async function handleRequest(request) {
+  return async function handleRequest(request, meta = {}) {
     const url = new URL(request.url)
 
     if (request.method === 'GET' && url.pathname === HEALTH_PATH) {
-      return jsonResponse(200, { ok: true, project: fcmClient.projectId })
+      return jsonResponse(200, { ok: true })
     }
 
     if (url.pathname !== PUSH_PATH) {
@@ -349,6 +383,15 @@ export function createGatewayHandler({
     }
     if (request.method !== 'POST') {
       return jsonResponse(405, { error: 'method_not_allowed' }, { Allow: 'POST' })
+    }
+
+    const nowMs = now()
+    const clientIp = resolveClientIp(request, meta?.clientIp)
+    if (clientIp) {
+      const ipQuota = ipLimiter.allow(clientIp, nowMs)
+      if (!ipQuota.ok) {
+        return jsonResponse(429, { error: 'too_many' }, { 'Retry-After': String(ipQuota.retryAfterSec) })
+      }
     }
 
     const contentLength = Number(request.headers.get('content-length'))
@@ -366,7 +409,6 @@ export function createGatewayHandler({
       return jsonResponse(400, { error: 'malformed' })
     }
 
-    const nowMs = now()
     if (Math.abs(nowMs - parsed.time) > MAX_CLOCK_SKEW_MS) {
       return jsonResponse(401, { error: 'unauthorized' })
     }
@@ -383,6 +425,10 @@ export function createGatewayHandler({
     })
     if (!hostId) {
       return jsonResponse(401, { error: 'unauthorized' })
+    }
+    if (allowlist && !allowlist.has(hostId)) {
+      log('warn', `fcm rejected unlisted host=${hostId.slice(0, 8)}`)
+      return jsonResponse(403, { error: 'forbidden' })
     }
 
     const hostQuota = hostLimiter.allow(hostId, nowMs)
@@ -402,7 +448,8 @@ export function createGatewayHandler({
       }
       if (
         result.fcmCode === 'UNREGISTERED' ||
-        result.fcmCode === 'INVALID_ARGUMENT' && result.detail?.toLowerCase().includes('registration token')
+        result.fcmCode === 'SENDER_ID_MISMATCH' ||
+        (result.fcmCode === 'INVALID_ARGUMENT' && result.detail?.toLowerCase().includes('registration token'))
       ) {
         log('info', `fcm unregistered host=${hostId.slice(0, 8)} code=${result.fcmCode}`)
         return jsonResponse(410, { error: 'unregistered' })

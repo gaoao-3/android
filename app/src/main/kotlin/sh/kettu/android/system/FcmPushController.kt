@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import sh.kettu.android.BuildConfig
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
@@ -96,6 +97,7 @@ class FcmPushController(
     private val crashReports: CrashReports,
     private val hostLookup: (appHostId: String) -> HostModel?,
     private val allHostsProvider: () -> List<HostModel>,
+    private val currentAccountIdProvider: () -> String? = { null },
     private val onSyncLiveRequested: () -> Unit,
 ) {
     companion object {
@@ -110,6 +112,7 @@ class FcmPushController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val pushHostsFile = File(context.filesDir, PUSH_HOSTS_FILENAME)
+    private val pushHostsWriteLock = Any()
     private val syncingHosts = ConcurrentHashMap.newKeySet<String>()
 
     private val _state = MutableStateFlow(loadInitialState())
@@ -166,15 +169,22 @@ class FcmPushController(
     }
 
     private fun persistPushHosts(knownHosts: List<KnownHost>) {
-        val pushHosts = PushHosts.fromKnownHosts(knownHosts)
-        runCatching { pushHosts.saveTo(pushHostsFile) }
-            .onFailure { crashReports.log("fcm", "push_hosts_save_failed: ${it.message}") }
-        val knownIds = knownHosts.mapTo(HashSet()) { it.id }
+        val currentAccountId = currentAccountIdProvider()
+        val pushHosts = PushHosts.fromKnownHosts(knownHosts, currentAccountId)
+        synchronized(pushHostsWriteLock) {
+            runCatching { pushHosts.saveTo(pushHostsFile) }
+                .onFailure { crashReports.log("fcm", "push_hosts_save_failed: ${it.message}") }
+        }
+        val visibleIds = knownHosts
+            .filter { host ->
+                !host.wasRemoved && (currentAccountId == null || host.accountId == null || host.accountId == currentAccountId)
+            }
+            .mapTo(HashSet()) { it.id }
         val cachedIds = pushHosts.hosts.mapTo(HashSet()) { it.appId }
         _state.update { cur ->
             val refreshedStatuses = LinkedHashMap<String, HostPushSyncStatus>()
             cur.hostStatuses.forEach { (hostId, status) ->
-                if (hostId in knownIds) {
+                if (hostId in visibleIds) {
                     refreshedStatuses[hostId] = status.copy(hasSigningKey = hostId in cachedIds)
                 }
             }
@@ -183,6 +193,26 @@ class FcmPushController(
                 cachedPushHostIds = cachedIds,
                 hostStatuses = refreshedStatuses,
             )
+        }
+    }
+
+    /**
+     * Best-effort clears this device's FCM target on an online host before stopping its channel
+     * (used when switching accounts or removing a host so stale pushes stop promptly).
+     */
+    fun clearTargetAndStop(host: HostModel) {
+        val remote = host.remote
+        if (remote == null || !host.isOnline) {
+            host.stop()
+            return
+        }
+        scope.launch {
+            runCatching {
+                withTimeoutOrNull(2_000L) {
+                    remote.setNotifications(NotificationsUpdate(target = NotificationsUpdate.Target.Clear))
+                }
+            }
+            host.stop()
         }
     }
 
@@ -477,9 +507,9 @@ class FcmPushController(
             crashReports.log("fcm", "drop_no_device_key")
             return false
         }
-        val pushHosts = PushHosts.readFrom(pushHostsFile)
-            ?.takeIf { it.hosts.isNotEmpty() }
-            ?: PushHosts.fromKnownHosts(knownHostStore.hosts)
+        // Build directly from the live KnownHostStore filtered by the active account so removals
+        // and account switches take effect immediately without depending on stale push_hosts.json.
+        val pushHosts = PushHosts.fromKnownHosts(knownHostStore.hosts, currentAccountIdProvider())
         if (pushHosts.hosts.isEmpty()) {
             crashReports.log("fcm", "drop_no_cached_hosts")
             return false
@@ -489,6 +519,7 @@ class FcmPushController(
             data = data,
             deviceKey = deviceKey,
             pushHosts = pushHosts,
+            nowMs = System.currentTimeMillis(),
         ) ?: run {
             crashReports.log("fcm", "drop_unverified_payload")
             return false

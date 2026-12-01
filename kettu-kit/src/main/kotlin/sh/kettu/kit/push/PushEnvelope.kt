@@ -260,20 +260,42 @@ data class PushHosts(
     }
 
     companion object {
-        /** 从已知主机列表提取未移除且已同步 `signingKey` 的主机。 */
-        fun fromKnownHosts(known: List<KnownHost>): PushHosts = PushHosts(
-            hosts = known.mapNotNull { host ->
+        /**
+         * 从已知主机列表提取属于当前账号、未移除且已同步 `signingKey` 的主机。
+         * 当多台主机声称同一 Ed25519 签名公钥时：若仅有一台通过 relay ID 绑定校验，仅保留该主机；
+         * 否则判定冲突并全部忽略，防止直连主机冒认其他主机的签名身份。
+         */
+        fun fromKnownHosts(known: List<KnownHost>, currentAccountId: String? = null): PushHosts {
+            val eligible = known.mapNotNull { host ->
                 val key = host.signingKey
                 if (key == null || host.wasRemoved) return@mapNotNull null
-                Host(
-                    id = Relay.hostId(key),
-                    key = key,
-                    appId = host.id,
-                    name = host.name,
-                    platform = host.platform,
+                val owner = host.accountId
+                // Match Kettu's canonical `otherAccount` rule: exclude only when both the device
+                // and host are bound to Kettu accounts and those accounts differ.
+                if (currentAccountId != null && owner != null && owner != currentAccountId) return@mapNotNull null
+                Relay.hostId(key) to host
+            }
+            val resolved = ArrayList<Host>(eligible.size)
+            for ((relayHostId, group) in eligible.groupBy({ it.first }, { it.second })) {
+                val chosen = if (group.size == 1) {
+                    group.first()
+                } else {
+                    val relayBound = group.filter { it.relay?.id == relayHostId }
+                    if (relayBound.size == 1) relayBound.first() else null
+                } ?: continue
+                val key = chosen.signingKey ?: continue
+                resolved.add(
+                    Host(
+                        id = relayHostId,
+                        key = key,
+                        appId = chosen.id,
+                        name = chosen.name,
+                        platform = chosen.platform,
+                    ),
                 )
-            },
-        )
+            }
+            return PushHosts(hosts = resolved)
+        }
 
         /** 从文件加载缓存，不存在或损坏返回 null。 */
         fun readFrom(file: File): PushHosts? {

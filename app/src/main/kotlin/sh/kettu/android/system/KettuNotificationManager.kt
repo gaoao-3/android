@@ -383,7 +383,7 @@ class KettuNotificationManager(private val context: Context) {
             fluidCloud.recordPendingApproval(hostId, sessionId, allowOnce, requireBiometricForAllow)
         }
         if (!pushTag.isNullOrBlank()) {
-            rememberPushTag(pushTag, notifId)
+            rememberPushTag(hostId, pushTag, notifId)
         }
         post(hostId, sessionId, HostAttention.Kind.PERMISSION, builder.build(), GROUP_ATTENTION)
     }
@@ -453,7 +453,7 @@ class KettuNotificationManager(private val context: Context) {
             .setPublicVersion(lockScreenVersion(CHANNEL_UPDATES, hostName, activity, pi))
             .build()
         if (!pushTag.isNullOrBlank()) {
-            rememberPushTag(pushTag, notifId)
+            rememberPushTag(hostId, pushTag, notifId)
         }
         post(hostId, sessionId, kind, notif, GROUP_UPDATES)
     }
@@ -503,37 +503,39 @@ class KettuNotificationManager(private val context: Context) {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(lockScreenVersion(channel, hostName, activity, pi))
             .build()
-        rememberPushTag(tag, notifId)
+        rememberPushTag(appHostId, tag, notifId)
         runCatching { NotificationManagerCompat.from(context).notify(notifId, notif) }
         syncGroupSummary(groupKey)
     }
 
-    /** Cancels notifications matching an encrypted FCM `withdraw` event by tag and optional session ID. */
+    /** Cancels notifications matching an encrypted FCM `withdraw` event by host-scoped tag and optional session ID. */
     fun cancelPushTag(tag: String, hostId: String?, sessionId: String?) {
         val nm = NotificationManagerCompat.from(context)
         if (!hostId.isNullOrBlank() && !sessionId.isNullOrBlank()) {
             cancelForSession(hostId, sessionId)
         }
-        if (pushTagPrefs.contains(tag)) {
-            val recordedId = pushTagPrefs.getInt(tag, 0)
-            pushTagPrefs.edit().remove(tag).apply()
-            if (recordedId != 0) {
-                runCatching { nm.cancel(recordedId) }
-            }
-        }
         if (!hostId.isNullOrBlank()) {
+            val scopedKey = "$hostId:$tag"
+            if (pushTagPrefs.contains(scopedKey)) {
+                val recordedId = pushTagPrefs.getInt(scopedKey, 0)
+                pushTagPrefs.edit().remove(scopedKey).apply()
+                if (recordedId != 0) {
+                    runCatching { nm.cancel(recordedId) }
+                }
+            }
             runCatching { nm.cancel("push:$hostId:$tag".hashCode()) }
         }
         syncAllGroupSummaries()
     }
 
-    private fun rememberPushTag(tag: String, notifId: Int) {
+    private fun rememberPushTag(hostId: String, tag: String, notifId: Int) {
+        val scopedKey = "$hostId:$tag"
         val all = pushTagPrefs.all
         val editor = pushTagPrefs.edit()
         if (all.size >= 100) {
             all.keys.take(all.size - 80).forEach { editor.remove(it) }
         }
-        editor.putInt(tag, notifId).apply()
+        editor.putInt(scopedKey, notifId).apply()
     }
 
     /**

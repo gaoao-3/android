@@ -22,6 +22,7 @@ function getHandler(env) {
     cachedHandler = createGatewayHandler({
       fcmClient,
       publicOrigin: env.PUBLIC_ORIGIN || null,
+      allowedHostIds: env.ALLOWED_HOST_IDS || null,
       log: (level, msg) => console.log(`[${level}] ${msg}`),
     })
   }

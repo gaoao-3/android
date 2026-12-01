@@ -7,7 +7,7 @@ Runs identically on an **overseas Linux VPS** (`server.mjs`, ~25 MB RAM) or **Cl
 
 - **End-to-end encrypted**: Only relays opaque Kettu v1 `sealed` envelopes (`X25519 + AES-256-GCM + Ed25519`). The gateway never sees session titles, prompts, or commands.
 - **Ed25519 signed requests**: Verifies `Kettu-Host-Key` and `Kettu-Signature` over `kettu-push-request/1\n<origin>\n<hostId>\n<body>` plus ±5 min replay protection.
-- **Quota safety**: Per-host (60/min) and per-token (20/min) rate limits, 8 KiB body cap, and `410 unregistered` feedback so desktop hosts drop uninstalled devices automatically.
+- **Quota safety**: Per-IP (120/min), per-host (60/min), and per-token (20/min) rate limits, optional `ALLOWED_HOST_IDS` comma-separated host allowlist, 8 KiB body cap, and `410 unregistered` feedback (`UNREGISTERED` / `SENDER_ID_MISMATCH`) so desktop hosts drop stale devices automatically.
 
 ## Deploy on Overseas VPS (Recommended)
 
@@ -26,7 +26,7 @@ Runs identically on an **overseas Linux VPS** (`server.mjs`, ~25 MB RAM) or **Cl
 5. Verify:
    ```bash
    curl https://push.yourdomain.com/healthz
-   # {"ok":true,"project":"bblb-21c00"}
+   # {"ok":true}
    ```
 
 ## Deploy on Cloudflare Workers (Optional Alternative)
