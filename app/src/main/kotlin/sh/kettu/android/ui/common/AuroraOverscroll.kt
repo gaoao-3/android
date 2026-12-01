@@ -3,6 +3,7 @@ package sh.kettu.android.ui.common
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.foundation.OverscrollFactory
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -98,17 +99,20 @@ class AuroraOverscrollFactory(
 }
 
 /**
- * Draw-phase rubber-band [OverscrollEffect].
+ * Zero-allocation-per-drag Draw-phase rubber-band [OverscrollEffect].
  *
- * Applies [translationX] / [translationY] inside [LayoutModifierNode.measure]'s `placeWithLayer`
- * block so overscroll drags and spring rebounds incur zero recomposition and zero child relayout.
+ * Drag updates write synchronously to primitive [mutableFloatStateOf] holders read strictly inside
+ * [LayoutModifierNode.measure]'s `placeWithLayer` (Draw phase), eliminating per-touch coroutine
+ * launches and avoiding composition or layout passes during 120 Hz overscroll drags.
  */
 private class AuroraBouncyOverscrollEffect(
     private val scope: CoroutineScope,
     private val maxPullPx: Float,
 ) : OverscrollEffect {
-    private val offsetX = Animatable(0f)
-    private val offsetY = Animatable(0f)
+    private val drawOffsetX = mutableFloatStateOf(0f)
+    private val drawOffsetY = mutableFloatStateOf(0f)
+    private val animX = Animatable(0f)
+    private val animY = Animatable(0f)
 
     private var rawPullX: Float = 0f
     private var rawPullY: Float = 0f
@@ -116,8 +120,8 @@ private class AuroraBouncyOverscrollEffect(
     private var settleJobY: Job? = null
 
     override val isInProgress: Boolean
-        get() = abs(offsetX.value) > 0.5f || abs(offsetY.value) > 0.5f ||
-            offsetX.isRunning || offsetY.isRunning
+        get() = abs(drawOffsetX.floatValue) > 0.5f || abs(drawOffsetY.floatValue) > 0.5f ||
+            settleJobX?.isActive == true || settleJobY?.isActive == true
 
     override val node: DelegatableNode = object : Modifier.Node(), LayoutModifierNode {
         override fun MeasureScope.measure(
@@ -127,8 +131,8 @@ private class AuroraBouncyOverscrollEffect(
             val placeable = measurable.measure(constraints)
             return layout(placeable.width, placeable.height) {
                 placeable.placeWithLayer(0, 0) {
-                    val tx = offsetX.value
-                    val ty = offsetY.value
+                    val tx = drawOffsetX.floatValue
+                    val ty = drawOffsetY.floatValue
                     if (abs(tx) > 0.1f) translationX = tx
                     if (abs(ty) > 0.1f) translationY = ty
                 }
@@ -141,37 +145,38 @@ private class AuroraBouncyOverscrollEffect(
         source: NestedScrollSource,
         performScroll: (Offset) -> Offset,
     ): Offset {
-        // 1. Unwind existing overscroll first when the user pulls back toward rest.
         var consumedPreX = 0f
         var consumedPreY = 0f
 
         if (source == NestedScrollSource.UserInput) {
-            if (delta.x != 0f && abs(offsetX.value) > 0.25f && sign(delta.x) != sign(offsetX.value)) {
+            val curX = drawOffsetX.floatValue
+            if (delta.x != 0f && abs(curX) > 0.25f && sign(delta.x) != sign(curX)) {
                 settleJobX?.cancel()
-                val currentRaw = AuroraOverscrollPhysics.inverseRubberBand(offsetX.value, maxPullPx)
+                val currentRaw = AuroraOverscrollPhysics.inverseRubberBand(curX, maxPullPx)
                 val nextRaw = currentRaw + delta.x
                 if (sign(nextRaw) != sign(currentRaw) || abs(nextRaw) < 0.5f) {
                     consumedPreX = -currentRaw
                     rawPullX = 0f
-                    snapAxis(offsetX, 0f)
+                    drawOffsetX.floatValue = 0f
                 } else {
                     consumedPreX = delta.x
                     rawPullX = nextRaw
-                    snapAxis(offsetX, AuroraOverscrollPhysics.rubberBand(nextRaw, maxPullPx))
+                    drawOffsetX.floatValue = AuroraOverscrollPhysics.rubberBand(nextRaw, maxPullPx)
                 }
             }
-            if (delta.y != 0f && abs(offsetY.value) > 0.25f && sign(delta.y) != sign(offsetY.value)) {
+            val curY = drawOffsetY.floatValue
+            if (delta.y != 0f && abs(curY) > 0.25f && sign(delta.y) != sign(curY)) {
                 settleJobY?.cancel()
-                val currentRaw = AuroraOverscrollPhysics.inverseRubberBand(offsetY.value, maxPullPx)
+                val currentRaw = AuroraOverscrollPhysics.inverseRubberBand(curY, maxPullPx)
                 val nextRaw = currentRaw + delta.y
                 if (sign(nextRaw) != sign(currentRaw) || abs(nextRaw) < 0.5f) {
                     consumedPreY = -currentRaw
                     rawPullY = 0f
-                    snapAxis(offsetY, 0f)
+                    drawOffsetY.floatValue = 0f
                 } else {
                     consumedPreY = delta.y
                     rawPullY = nextRaw
-                    snapAxis(offsetY, AuroraOverscrollPhysics.rubberBand(nextRaw, maxPullPx))
+                    drawOffsetY.floatValue = AuroraOverscrollPhysics.rubberBand(nextRaw, maxPullPx)
                 }
             }
         }
@@ -181,27 +186,26 @@ private class AuroraBouncyOverscrollEffect(
         val consumedByScroll = performScroll(remainingForScroll)
         val leftover = remainingForScroll - consumedByScroll
 
-        // 2. Accumulate unconsumed user drag into rubber-band displacement.
         var consumedPostX = 0f
         var consumedPostY = 0f
         if (source == NestedScrollSource.UserInput) {
             if (abs(leftover.x) > 0.05f) {
                 settleJobX?.cancel()
-                if (rawPullX == 0f && abs(offsetX.value) > 0.25f) {
-                    rawPullX = AuroraOverscrollPhysics.inverseRubberBand(offsetX.value, maxPullPx)
+                if (rawPullX == 0f && abs(drawOffsetX.floatValue) > 0.25f) {
+                    rawPullX = AuroraOverscrollPhysics.inverseRubberBand(drawOffsetX.floatValue, maxPullPx)
                 }
                 rawPullX += leftover.x
                 consumedPostX = leftover.x
-                snapAxis(offsetX, AuroraOverscrollPhysics.rubberBand(rawPullX, maxPullPx))
+                drawOffsetX.floatValue = AuroraOverscrollPhysics.rubberBand(rawPullX, maxPullPx)
             }
             if (abs(leftover.y) > 0.05f) {
                 settleJobY?.cancel()
-                if (rawPullY == 0f && abs(offsetY.value) > 0.25f) {
-                    rawPullY = AuroraOverscrollPhysics.inverseRubberBand(offsetY.value, maxPullPx)
+                if (rawPullY == 0f && abs(drawOffsetY.floatValue) > 0.25f) {
+                    rawPullY = AuroraOverscrollPhysics.inverseRubberBand(drawOffsetY.floatValue, maxPullPx)
                 }
                 rawPullY += leftover.y
                 consumedPostY = leftover.y
-                snapAxis(offsetY, AuroraOverscrollPhysics.rubberBand(rawPullY, maxPullPx))
+                drawOffsetY.floatValue = AuroraOverscrollPhysics.rubberBand(rawPullY, maxPullPx)
             }
         }
 
@@ -212,19 +216,20 @@ private class AuroraBouncyOverscrollEffect(
         velocity: Velocity,
         performFling: suspend (Velocity) -> Velocity,
     ) {
-        val hadOverscrollX = abs(offsetX.value) > 0.5f
-        val hadOverscrollY = abs(offsetY.value) > 0.5f
+        val curX = drawOffsetX.floatValue
+        val curY = drawOffsetY.floatValue
+        val hadOverscrollX = abs(curX) > 0.5f
+        val hadOverscrollY = abs(curY) > 0.5f
 
         if (hadOverscrollX || hadOverscrollY) {
             rawPullX = 0f
             rawPullY = 0f
-            // Pass through zero velocity on already-overscrolled axes while springing back smoothly.
             val forwarded = Velocity(
                 x = if (hadOverscrollX) 0f else velocity.x,
                 y = if (hadOverscrollY) 0f else velocity.y,
             )
-            if (hadOverscrollX) springBackX(initialVelocity = velocity.x * 0.25f)
-            if (hadOverscrollY) springBackY(initialVelocity = velocity.y * 0.25f)
+            if (hadOverscrollX) springBackX(from = curX, initialVelocity = velocity.x * 0.25f)
+            if (hadOverscrollY) springBackY(from = curY, initialVelocity = velocity.y * 0.25f)
             if (forwarded != Velocity.Zero) {
                 performFling(forwarded)
             }
@@ -243,59 +248,73 @@ private class AuroraBouncyOverscrollEffect(
         }
     }
 
-    private fun snapAxis(anim: Animatable<Float, *>, value: Float) {
-        scope.launch {
-            anim.snapTo(value)
-        }
-    }
-
-    private fun springBackX(initialVelocity: Float = 0f) {
+    private fun springBackX(from: Float, initialVelocity: Float = 0f) {
         settleJobX?.cancel()
         settleJobX = scope.launch {
-            offsetX.animateTo(
+            animX.snapTo(from)
+            animX.animateTo(
                 targetValue = 0f,
                 animationSpec = KettuMotion.overscrollSpringFloat(),
                 initialVelocity = initialVelocity,
-            )
+            ) {
+                drawOffsetX.floatValue = value
+            }
+            drawOffsetX.floatValue = 0f
         }
     }
 
-    private fun springBackY(initialVelocity: Float = 0f) {
+    private fun springBackY(from: Float, initialVelocity: Float = 0f) {
         settleJobY?.cancel()
         settleJobY = scope.launch {
-            offsetY.animateTo(
+            animY.snapTo(from)
+            animY.animateTo(
                 targetValue = 0f,
                 animationSpec = KettuMotion.overscrollSpringFloat(),
                 initialVelocity = initialVelocity,
-            )
+            ) {
+                drawOffsetY.floatValue = value
+            }
+            drawOffsetY.floatValue = 0f
         }
     }
 
     private fun triggerFlingBounceX(peakPx: Float) {
         settleJobX?.cancel()
         settleJobX = scope.launch {
-            offsetX.animateTo(
+            animX.snapTo(drawOffsetX.floatValue)
+            animX.animateTo(
                 targetValue = peakPx,
                 animationSpec = KettuMotion.overscrollImpactSpringFloat(),
-            )
-            offsetX.animateTo(
+            ) {
+                drawOffsetX.floatValue = value
+            }
+            animX.animateTo(
                 targetValue = 0f,
                 animationSpec = KettuMotion.overscrollSpringFloat(),
-            )
+            ) {
+                drawOffsetX.floatValue = value
+            }
+            drawOffsetX.floatValue = 0f
         }
     }
 
     private fun triggerFlingBounceY(peakPx: Float) {
         settleJobY?.cancel()
         settleJobY = scope.launch {
-            offsetY.animateTo(
+            animY.snapTo(drawOffsetY.floatValue)
+            animY.animateTo(
                 targetValue = peakPx,
                 animationSpec = KettuMotion.overscrollImpactSpringFloat(),
-            )
-            offsetY.animateTo(
+            ) {
+                drawOffsetY.floatValue = value
+            }
+            animY.animateTo(
                 targetValue = 0f,
                 animationSpec = KettuMotion.overscrollSpringFloat(),
-            )
+            ) {
+                drawOffsetY.floatValue = value
+            }
+            drawOffsetY.floatValue = 0f
         }
     }
 }

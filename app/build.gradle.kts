@@ -33,8 +33,8 @@ android {
         applicationId = "sh.kettu.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 42
-        versionName = "0.0.15-fluid19"
+        versionCode = 43
+        versionName = "0.0.15-fluid20"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true

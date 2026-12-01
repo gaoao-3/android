@@ -162,28 +162,37 @@ object KettuMotion {
     const val EFFECT_STANDARD_MS: Int = 180
     const val EFFECT_EXIT_MS: Int = 150
 
-    /** Fluid page push spring: supple Aurora curve with gentle settle vs critically-damped Standard. */
+    /** Fluid page push spring: supple Aurora curve with crisp 120Hz responsiveness vs critically-damped Standard. */
     fun pagePushSpringFloat(): SpringSpec<Float> =
-        if (isAurora) spring(dampingRatio = 0.87f, stiffness = 350f)
-        else spring(dampingRatio = 0.96f, stiffness = 360f)
+        if (isAurora) spring(dampingRatio = 0.88f, stiffness = 410f, visibilityThreshold = 0.004f)
+        else spring(dampingRatio = 0.96f, stiffness = 360f, visibilityThreshold = 0.004f)
 
     fun pagePushSpringIntOffset(): SpringSpec<IntOffset> =
-        if (isAurora) spring(dampingRatio = 0.87f, stiffness = 350f)
-        else spring(dampingRatio = 0.96f, stiffness = 360f)
+        if (isAurora) spring(dampingRatio = 0.88f, stiffness = 410f, visibilityThreshold = IntOffset(2, 2))
+        else spring(dampingRatio = 0.96f, stiffness = 360f, visibilityThreshold = IntOffset(2, 2))
 
     /** Brisker pop spring so returning feels immediate yet unhurried. */
     fun pagePopSpringFloat(): SpringSpec<Float> =
-        if (isAurora) spring(dampingRatio = 0.90f, stiffness = 400f)
-        else spring(dampingRatio = 0.98f, stiffness = 410f)
+        if (isAurora) spring(dampingRatio = 0.91f, stiffness = 470f, visibilityThreshold = 0.004f)
+        else spring(dampingRatio = 0.98f, stiffness = 410f, visibilityThreshold = 0.004f)
 
     fun pagePopSpringIntOffset(): SpringSpec<IntOffset> =
-        if (isAurora) spring(dampingRatio = 0.90f, stiffness = 400f)
-        else spring(dampingRatio = 0.98f, stiffness = 410f)
+        if (isAurora) spring(dampingRatio = 0.91f, stiffness = 470f, visibilityThreshold = IntOffset(2, 2))
+        else spring(dampingRatio = 0.98f, stiffness = 410f, visibilityThreshold = IntOffset(2, 2))
+
+    /** GPU origin-morph spring for FAB (+ -> NewSession) and Search pill container expansion. */
+    fun containerMorphEnterSpring(): SpringSpec<Float> =
+        if (isAurora) spring(dampingRatio = 0.86f, stiffness = 460f, visibilityThreshold = 0.005f)
+        else spring(dampingRatio = 0.96f, stiffness = 420f, visibilityThreshold = 0.005f)
+
+    fun containerMorphExitSpring(): SpringSpec<Float> =
+        if (isAurora) spring(dampingRatio = 0.94f, stiffness = 560f, visibilityThreshold = 0.01f)
+        else spring(dampingRatio = 0.98f, stiffness = 500f, visibilityThreshold = 0.01f)
 
     /** Parallel velocity-continuous glide for bottom-dock primary tab switches. */
     fun tabSpringFloat(): SpringSpec<Float> =
-        if (isAurora) spring(dampingRatio = 0.84f, stiffness = 390f)
-        else spring(dampingRatio = 0.94f, stiffness = 420f)
+        if (isAurora) spring(dampingRatio = 0.84f, stiffness = 410f, visibilityThreshold = 0.004f)
+        else spring(dampingRatio = 0.94f, stiffness = 420f, visibilityThreshold = 0.004f)
 
     fun tabSpringIntOffset(): SpringSpec<IntOffset> =
         if (isAurora) spring(dampingRatio = 0.84f, stiffness = 390f)
