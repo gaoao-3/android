@@ -301,8 +301,13 @@ class AppModel(val context: Context) {
     }
 
     private fun wireNotificationQuickAnswer() {
-        NotificationActionReceiver.onQuickAnswer = { hostId, sessionId, requestId, optionId, allow ->
-            hostModels[hostId]?.answerFromNotification(sessionId, requestId, optionId, allow)
+        NotificationActionReceiver.onQuickAnswer = { hostId, sessionId, requestId, optionId, allow, onDone ->
+            val host = hostModels[hostId]
+            if (host != null) {
+                host.answerFromNotification(sessionId, requestId, optionId, allow, onDone)
+            } else {
+                onDone()
+            }
         }
         KettuKeepAliveService.liveUpdateProvider = {
             if (android.os.Build.VERSION.SDK_INT >= 36) {
@@ -1047,6 +1052,7 @@ class AppModel(val context: Context) {
         KettuKeepAliveService.stop(context)
         lock.onEnterForeground()
         syncOwnRelays()
+        fcmPush.onNetworkAvailable()
         scope.launch { regions.setForeground(true) }
         hostModels.values.forEach { it.onEnterForeground() }
         if (account.status.value is AccountStatus.SignedIn) {

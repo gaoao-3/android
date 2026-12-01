@@ -11,6 +11,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -22,6 +24,7 @@ import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.push.PushNotice
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Android 原生通知与 Live Updates 管理器（对应 iOS Notifications + Live Activity）。
@@ -221,7 +224,7 @@ class KettuNotificationManager(private val context: Context) {
 
         val showsDetails = details && showLockScreenDetails
         val waiting = KettuStrings.t("Waiting for your answer")
-        val title = if (showsDetails) "$sessionTitle · $hostName" else hostName
+        val title = if (showsDetails) formatNotificationTitle(sessionTitle, hostName) else hostName
         val body = if (showsDetails) summary else waiting
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
@@ -302,7 +305,7 @@ class KettuNotificationManager(private val context: Context) {
         )
         val showsDetails = details && showLockScreenDetails
         val activity = KettuStrings.t("Activity on your computer")
-        val finalTitle = if (showsDetails) "$title · $hostName" else hostName
+        val finalTitle = if (showsDetails) formatNotificationTitle(title, hostName) else hostName
         val finalBody = if (showsDetails) body else activity
         val notif = NotificationCompat.Builder(context, CHANNEL_UPDATES)
             .setSmallIcon(R.drawable.ic_notification_icon)
@@ -348,7 +351,7 @@ class KettuNotificationManager(private val context: Context) {
         )
         val showsDetails = details && showLockScreenDetails
         val activity = KettuStrings.t("Activity on your computer")
-        val finalTitle = if (showsDetails) "$title · $hostName" else hostName
+        val finalTitle = if (showsDetails) formatNotificationTitle(title, hostName) else hostName
         val finalBody = if (showsDetails && body.isNotBlank()) body else activity
         val notif = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification_icon)
@@ -521,14 +524,33 @@ class KettuNotificationManager(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
+
+    private fun formatNotificationTitle(title: String, hostName: String): String {
+        val cleanTitle = title.trim()
+        val cleanHost = hostName.trim()
+        return when {
+            cleanTitle.isEmpty() -> cleanHost
+            cleanHost.isEmpty() || cleanTitle.equals(cleanHost, ignoreCase = true) -> cleanTitle
+            else -> "$cleanTitle · $cleanHost"
+        }
+    }
 }
 
 /** 处理通知栏快捷操作广播，委托给全局应用桥接回调发送授权结果。 */
 class NotificationActionReceiver : BroadcastReceiver() {
     companion object {
+        private const val QUICK_ANSWER_ASYNC_TIMEOUT_MS = 7_500L
+
         @Volatile
         var onQuickAnswer: (
-            (hostId: String, sessionId: String, requestId: String, optionId: String?, allow: Boolean) -> Unit
+            (
+                hostId: String,
+                sessionId: String,
+                requestId: String,
+                optionId: String?,
+                allow: Boolean,
+                onDone: () -> Unit,
+            ) -> Unit
         )? = null
 
         @Volatile
@@ -587,12 +609,25 @@ class NotificationActionReceiver : BroadcastReceiver() {
             return
         }
         NotificationManagerCompat.from(context).cancel(notifId)
-        onQuickAnswer?.invoke(
+        val callback = onQuickAnswer ?: return
+        val pending = goAsync()
+        val finished = AtomicBoolean(false)
+        val mainHandler = Handler(Looper.getMainLooper())
+        val finishOnce = Runnable {
+            if (finished.compareAndSet(false, true)) {
+                runCatching { pending.finish() }
+            }
+        }
+        mainHandler.postDelayed(finishOnce, QUICK_ANSWER_ASYNC_TIMEOUT_MS)
+        callback.invoke(
             hostId,
             sessionId,
             requestId,
             intent.getStringExtra(KettuNotificationManager.EXTRA_OPTION_ID),
             allow,
-        )
+        ) {
+            mainHandler.removeCallbacks(finishOnce)
+            finishOnce.run()
+        }
     }
 }

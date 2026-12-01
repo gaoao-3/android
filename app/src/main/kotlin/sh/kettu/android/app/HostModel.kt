@@ -13,12 +13,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import sh.kettu.android.system.DaemonReleaseCheck
 import sh.kettu.android.system.DaemonUpdateHelper
@@ -1054,42 +1056,78 @@ class HostModel(
      * Answers a request from its notification. Allow once takes the option the computer offered
      * with the notification; Deny reads the request's own options first, since agents name them
      * differently. An answer that does not get through is said in a notification of its own.
+     * On cold-started processes (e.g. woken by FCM), briefly waits for the host link to come online.
      */
-    fun answerFromNotification(sessionId: String, requestId: String, allowOptionId: String?, allow: Boolean) {
+    fun answerFromNotification(
+        sessionId: String,
+        requestId: String,
+        allowOptionId: String?,
+        allow: Boolean,
+        onDone: () -> Unit = {},
+    ) {
         val notSent = { words: String -> app?.notifications?.showAnswerNotSent(id, sessionId, words) }
         // A notification posted before verification was turned on may still offer Allow.
         if (allow && app?.lock?.confirmApprovals?.value == true) {
             notSent(KettuStrings.t("Open Kettu to allow this request."))
+            onDone()
             return
         }
         val didNotGet = {
             notSent(KettuStrings.tf("%@ didn't get your answer. Open the request to answer it.", _state.value.name))
         }
-        if (allow && allowOptionId != null) {
-            answers.send(
-                sessionId = sessionId,
-                requestId = requestId,
-                allows = true,
-                call = { it.respondToPermission(sessionId, requestId, allowOptionId) },
-                onFailed = { didNotGet() },
-            )
-            return
-        }
         scope.launch {
+            if (!isOnline && remote != null) {
+                remote.retry()
+                withTimeoutOrNull(5_500L) {
+                    state.first { it.linkVisual == HostLinkVisual.Online }
+                }
+            }
+            if (allow && allowOptionId != null) {
+                val started = answers.send(
+                    sessionId = sessionId,
+                    requestId = requestId,
+                    allows = true,
+                    call = { it.respondToPermission(sessionId, requestId, allowOptionId) },
+                    onFailed = {
+                        didNotGet()
+                        onDone()
+                    },
+                    onAnswered = { onDone() },
+                )
+                if (!started) onDone()
+                return@launch
+            }
             val request = try {
                 waitingRequest(sessionId, requestId)
             } catch (e: CancellationException) {
+                onDone()
                 throw e
             } catch (e: Throwable) {
                 didNotGet()
+                onDone()
                 return@launch
-            } ?: return@launch
+            }
+            if (request == null) {
+                onDone()
+                return@launch
+            }
             val decision = if (allow) "allow_once" else "reject_once"
             if (answerCall(sessionId, request, decision, emptyMap()) == null) {
                 didNotGet()
+                onDone()
                 return@launch
             }
-            answers.answer(sessionId, request, decision, onFailed = { didNotGet() })
+            val started = answers.answer(
+                sessionId = sessionId,
+                request = request,
+                decision = decision,
+                onFailed = {
+                    didNotGet()
+                    onDone()
+                },
+                onAnswered = { onDone() },
+            )
+            if (!started) onDone()
         }
     }
 

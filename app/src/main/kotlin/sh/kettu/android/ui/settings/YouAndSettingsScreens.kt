@@ -243,12 +243,44 @@ internal fun openAppNotificationSettings(context: Context) {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     runCatching { context.startActivity(intent) }.onFailure {
-        val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.fromParts("package", context.packageName, null)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { context.startActivity(fallback) }
+        openAppDetailsSettings(context)
     }
+}
+
+/** Opens the Android App Info page where OEM ROMs (ColorOS/HyperOS/OriginOS) place auto-start and battery controls. */
+internal fun openAppDetailsSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.fromParts("package", context.packageName, null)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
+}
+
+private fun formatFcmPushKind(kind: String, isZh: Boolean): String = when (kind) {
+    "permission" -> if (isZh) "待审批" else "Approval"
+    "turn-ended" -> if (isZh) "任务完成" else "Turn finished"
+    "error" -> if (isZh) "出错" else "Error"
+    "routine-ended" -> if (isZh) "例程完成" else "Routine finished"
+    "routine-paused" -> if (isZh) "例程暂停" else "Routine paused"
+    "task" -> if (isZh) "工作流任务" else "Task"
+    "plan-limit", "limit" -> if (isZh) "用量提醒" else "Plan limit"
+    "update" -> if (isZh) "版本更新" else "Update"
+    "discovery-request" -> if (isZh) "设备发现" else "Discovery"
+    "withdraw" -> if (isZh) "已撤回" else "Withdrawn"
+    "waiting" -> if (isZh) "待处理更新" else "Waiting"
+    "running" -> if (isZh) "运行中同步" else "Running"
+    "activity" -> if (isZh) "活动同步" else "Activity"
+    else -> kind
+}
+
+private fun formatFcmPushClock(atMs: Long?): String? {
+    if (atMs == null || atMs <= 0L) return null
+    val nowCal = java.util.Calendar.getInstance()
+    val targetCal = java.util.Calendar.getInstance().apply { timeInMillis = atMs }
+    val sameDay = nowCal.get(java.util.Calendar.YEAR) == targetCal.get(java.util.Calendar.YEAR) &&
+        nowCal.get(java.util.Calendar.DAY_OF_YEAR) == targetCal.get(java.util.Calendar.DAY_OF_YEAR)
+    val pattern = if (sameDay) "HH:mm" else "MM-dd HH:mm"
+    return java.text.SimpleDateFormat(pattern, java.util.Locale.getDefault()).format(java.util.Date(atMs))
 }
 
 /** Localized display names for the 6 selectable app icons. */
@@ -2982,6 +3014,13 @@ private fun NotificationsSettingsSubScreen(
 
     var systemGranted by remember { mutableStateOf(app.notifications.hasPermission()) }
     var promotedGranted by remember { mutableStateOf(app.notifications.canPostPromotedNotifications()) }
+    var batteryUnrestricted by remember {
+        mutableStateOf(
+            activity.getSystemService(PowerManager::class.java)
+                ?.isIgnoringBatteryOptimizations(activity.packageName) == true,
+        )
+    }
+    var showFcmDebugKeys by remember { mutableStateOf(false) }
     var masterEnabled by remember { mutableStateOf(app.notifications.enabled) }
     var liveUpdates by remember { mutableStateOf(app.notifications.liveUpdatesEnabled) }
     var keepAliveInBackground by remember { mutableStateOf(app.notifications.keepAliveInBackgroundEnabled) }
@@ -2998,12 +3037,14 @@ private fun NotificationsSettingsSubScreen(
         }
     }
 
-    // 返回页面时重新同步系统通知权限状态
+    // 返回页面时重新同步系统通知与电池权限状态
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 systemGranted = app.notifications.hasPermission()
+                batteryUnrestricted = activity.getSystemService(PowerManager::class.java)
+                    ?.isIgnoringBatteryOptimizations(activity.packageName) == true
                 val nextPromoted = app.notifications.canPostPromotedNotifications()
                 if (nextPromoted != promotedGranted) {
                     promotedGranted = nextPromoted
@@ -3093,8 +3134,16 @@ private fun NotificationsSettingsSubScreen(
 
             // 2. 总开关与系统通知渠道入口
             item(key = "notif_master") {
+                val isZh = KettuStrings.isChinese()
+                val fcmReady = fcm.availability == FcmAvailability.READY
                 val localFooter = if (ui.localMode) {
-                    if (KettuStrings.isChinese()) {
+                    if (fcmReady) {
+                        if (isZh) {
+                            "本地模式下已启用 FCM 端到端加密离线推送，无需登录 Kettu 账号。"
+                        } else {
+                            "In Local mode, offline push notifications stay active via end-to-end encrypted FCM without signing in."
+                        }
+                    } else if (isZh) {
                         "当前处于本地模式，电脑无法通过 Kettu 推送服务发送通知；在「你 › 账号」登录即可开启远程推送。"
                     } else {
                         "In Local mode, your computers can't send push notifications. Sign in under You › Account to receive them."
@@ -3103,12 +3152,20 @@ private fun NotificationsSettingsSubScreen(
                     null
                 }
                 SettingsGroupSection(
-                    header = if (KettuStrings.isChinese()) "通知总控" else "General",
+                    header = if (isZh) "通知总控" else "General",
                     footer = localFooter,
                 ) {
                     SettingsToggleRow(
-                        title = if (KettuStrings.isChinese()) "允许 Kettu 通知" else "Allow notifications",
-                        subtitle = KettuStrings.t("Requests, finished turns and errors while Kettu is open"),
+                        title = if (isZh) "允许 Kettu 通知" else "Allow notifications",
+                        subtitle = if (fcmReady) {
+                            if (isZh) {
+                                "后台或关闭应用时也可接收待审批、任务完成与报错提醒"
+                            } else {
+                                "Requests, finished turns and errors, even when Kettu is closed"
+                            }
+                        } else {
+                            KettuStrings.t("Requests, finished turns and errors while Kettu is open")
+                        },
                         icon = KettuIcon.Bell,
                         checked = masterEnabled && systemGranted,
                         onCheckedChange = { wantOn ->
@@ -3210,7 +3267,15 @@ private fun NotificationsSettingsSubScreen(
                     FcmAvailability.UNAVAILABLE -> if (isZh) "服务不可用" else "Unavailable"
                     FcmAvailability.ERROR -> if (isZh) "获取失败" else "Error"
                 }
-                val registeredCount = fcm.hostStatuses.values.count { it.state == HostPushSyncStatus.State.REGISTERED }
+                val visibleHostIds = hostPairs.mapTo(HashSet()) { it.first.id }
+                val registeredCount = fcm.hostStatuses.values.count {
+                    it.hostId in visibleHostIds && it.state == HostPushSyncStatus.State.REGISTERED
+                }
+                val lastPushLabel = fcm.lastPushKind?.takeIf { it.isNotBlank() }?.let { kind ->
+                    val localized = formatFcmPushKind(kind, isZh)
+                    val clock = formatFcmPushClock(fcm.lastPushAtMs)
+                    if (clock != null) "$localized ($clock)" else localized
+                }
                 val fcmSubtitle = when (fcm.availability) {
                     FcmAvailability.NOT_CONFIGURED -> if (isZh) {
                         "此安装包未内嵌 google-services.json；已缓存 ${fcm.cachedPushHostCount} 台主机验签密钥"
@@ -3219,11 +3284,15 @@ private fun NotificationsSettingsSubScreen(
                     }
                     FcmAvailability.READY -> {
                         val base = if (isZh) {
-                            "已缓存 ${fcm.cachedPushHostCount} 台主机验签密钥 · 已注册 $registeredCount/${hostPairs.size} 台"
+                            "已注册 $registeredCount/${hostPairs.size} 台电脑 · 验签密钥 ${fcm.cachedPushHostCount} 台"
                         } else {
-                            "${fcm.cachedPushHostCount} host keys cached · $registeredCount/${hostPairs.size} registered"
+                            "$registeredCount/${hostPairs.size} registered · ${fcm.cachedPushHostCount} host keys cached"
                         }
-                        if (!fcm.lastPushKind.isNullOrBlank()) "$base · ${fcm.lastPushKind}" else base
+                        if (lastPushLabel != null) {
+                            if (isZh) "$base · 最近：$lastPushLabel" else "$base · Last: $lastPushLabel"
+                        } else {
+                            base
+                        }
                     }
                     else -> fcm.lastError ?: if (isZh) "检查 Google Play 服务或网络代理" else "Check Google Play services or network"
                 }
@@ -3273,6 +3342,60 @@ private fun NotificationsSettingsSubScreen(
                             }
                         },
                     )
+                    hostPairs.forEach { (host, hostUi) ->
+                        SettingsRowDivider()
+                        val st = fcm.hostStatuses[host.id]
+                        val effectiveState = st?.state ?: if (hostUi.linkVisual == HostLinkVisual.Online) {
+                            HostPushSyncStatus.State.PENDING
+                        } else {
+                            HostPushSyncStatus.State.OFFLINE
+                        }
+                        val hasKey = st?.hasSigningKey == true || host.id in fcm.cachedPushHostIds
+                        val stText = when (effectiveState) {
+                            HostPushSyncStatus.State.REGISTERED -> if (isZh) "已注册" else "Registered"
+                            HostPushSyncStatus.State.DISABLED -> if (isZh) "已停用" else "Paused"
+                            HostPushSyncStatus.State.HOST_UNSUPPORTED -> if (isZh) "桌面端暂未支持" else "Host update needed"
+                            HostPushSyncStatus.State.OFFLINE -> KettuStrings.t("Offline")
+                            HostPushSyncStatus.State.PENDING -> if (isZh) "待同步" else "Pending"
+                            HostPushSyncStatus.State.ERROR -> if (isZh) "同步失败" else "Error"
+                        }
+                        val keySub = if (hasKey) {
+                            if (isZh) "已缓存 Ed25519 验签公钥" else "Ed25519 signing key cached"
+                        } else {
+                            if (isZh) "尚未获取验签公钥（上线后自动同步）" else "Signing key not cached yet"
+                        }
+                        SettingsItemRow(
+                            title = hostUi.name,
+                            subtitle = keySub,
+                            icon = if (effectiveState == HostPushSyncStatus.State.REGISTERED) KettuIcon.ShieldCheck else KettuIcon.Shield,
+                            value = stText,
+                            valueColor = when (effectiveState) {
+                                HostPushSyncStatus.State.REGISTERED -> colors.ok
+                                HostPushSyncStatus.State.ERROR -> colors.danger
+                                else -> colors.ink3
+                            },
+                        )
+                    }
+                    if (fcm.availability == FcmAvailability.READY) {
+                        SettingsRowDivider()
+                        SettingsItemRow(
+                            title = if (isZh) "后台唤醒与耗电权限" else "Background wake & battery",
+                            subtitle = if (isZh) {
+                                "一加/OPPO/小米/vivo 请在「耗电管理」开启允许自启动、关联启动与完全后台行为，避免杀后台后收不到推送"
+                            } else {
+                                "Allow auto-start, associated launch, and unrestricted background activity on OEM ROMs so FCM can wake Kettu"
+                            },
+                            icon = KettuIcon.Settings,
+                            value = if (batteryUnrestricted) {
+                                if (isZh) "已放行优化" else "Unrestricted"
+                            } else {
+                                if (isZh) "前往检查" else "Check"
+                            },
+                            valueColor = if (batteryUnrestricted) colors.ok else colors.ink2,
+                            showExternal = true,
+                            onClick = { openAppDetailsSettings(activity) },
+                        )
+                    }
                     SettingsRowDivider()
                     SettingsItemRow(
                         title = if (isZh) "刷新令牌并同步主机密钥" else "Refresh token & sync host keys",
@@ -3287,49 +3410,49 @@ private fun NotificationsSettingsSubScreen(
                             app.showToast(if (isZh) "正在同步推送配置…" else "Syncing push settings…")
                         },
                     )
-                    if (!fcm.token.isNullOrBlank()) {
+                    if (!fcm.token.isNullOrBlank() || !fcm.devicePublicKeyB64.isNullOrBlank()) {
                         SettingsRowDivider()
                         SettingsItemRow(
-                            title = if (isZh) "复制 FCM 令牌" else "Copy FCM token",
-                            subtitle = compactSecret(fcm.token!!),
-                            icon = KettuIcon.Copy,
-                            onClick = { copyPushValue("Kettu FCM Token", fcm.token!!) },
-                        )
-                    }
-                    if (!fcm.devicePublicKeyB64.isNullOrBlank()) {
-                        SettingsRowDivider()
-                        SettingsItemRow(
-                            title = if (isZh) "复制设备加密公钥" else "Copy device push key",
-                            subtitle = compactSecret(fcm.devicePublicKeyB64!!),
-                            icon = KettuIcon.Key,
-                            onClick = { copyPushValue("Kettu Device Push Key", fcm.devicePublicKeyB64!!) },
-                        )
-                    }
-                    fcm.hostStatuses.values.forEach { st ->
-                        SettingsRowDivider()
-                        val stText = when (st.state) {
-                            HostPushSyncStatus.State.REGISTERED -> if (isZh) "已注册" else "Registered"
-                            HostPushSyncStatus.State.HOST_UNSUPPORTED -> if (isZh) "桌面端暂未支持" else "Host update needed"
-                            HostPushSyncStatus.State.OFFLINE -> KettuStrings.t("Offline")
-                            HostPushSyncStatus.State.PENDING -> if (isZh) "待同步" else "Pending"
-                            HostPushSyncStatus.State.ERROR -> if (isZh) "同步失败" else "Error"
-                        }
-                        val keySub = if (st.hasSigningKey) {
-                            if (isZh) "已缓存 Ed25519 验签公钥" else "Ed25519 signing key cached"
-                        } else {
-                            if (isZh) "尚未获取验签公钥（上线后自动同步）" else "Signing key not cached yet"
-                        }
-                        SettingsItemRow(
-                            title = st.hostName,
-                            subtitle = keySub,
-                            icon = KettuIcon.Shield,
-                            value = stText,
-                            valueColor = when (st.state) {
-                                HostPushSyncStatus.State.REGISTERED -> colors.ok
-                                HostPushSyncStatus.State.ERROR -> colors.danger
-                                else -> colors.ink3
+                            title = if (isZh) "开发与调试密钥" else "Diagnostic keys",
+                            subtitle = if (isZh) {
+                                "复制 FCM 令牌或设备 X25519 公钥用于手动测试"
+                            } else {
+                                "Copy FCM token or device X25519 key for CLI testing"
                             },
+                            icon = KettuIcon.Key,
+                            value = if (showFcmDebugKeys) {
+                                if (isZh) "收起" else "Hide"
+                            } else {
+                                if (isZh) "展开" else "Show"
+                            },
+                            onClick = { showFcmDebugKeys = !showFcmDebugKeys },
                         )
+                        AnimatedVisibility(
+                            visible = showFcmDebugKeys,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            Column {
+                                if (!fcm.token.isNullOrBlank()) {
+                                    SettingsRowDivider()
+                                    SettingsItemRow(
+                                        title = if (isZh) "复制 FCM 令牌" else "Copy FCM token",
+                                        subtitle = compactSecret(fcm.token!!),
+                                        icon = KettuIcon.Copy,
+                                        onClick = { copyPushValue("Kettu FCM Token", fcm.token!!) },
+                                    )
+                                }
+                                if (!fcm.devicePublicKeyB64.isNullOrBlank()) {
+                                    SettingsRowDivider()
+                                    SettingsItemRow(
+                                        title = if (isZh) "复制设备加密公钥" else "Copy device push key",
+                                        subtitle = compactSecret(fcm.devicePublicKeyB64!!),
+                                        icon = KettuIcon.Key,
+                                        onClick = { copyPushValue("Kettu Device Push Key", fcm.devicePublicKeyB64!!) },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

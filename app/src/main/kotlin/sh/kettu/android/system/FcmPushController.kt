@@ -53,6 +53,7 @@ data class HostPushSyncStatus(
 ) {
     enum class State {
         REGISTERED,
+        DISABLED,
         HOST_UNSUPPORTED,
         OFFLINE,
         ERROR,
@@ -168,10 +169,14 @@ class FcmPushController(
         val pushHosts = PushHosts.fromKnownHosts(knownHosts)
         runCatching { pushHosts.saveTo(pushHostsFile) }
             .onFailure { crashReports.log("fcm", "push_hosts_save_failed: ${it.message}") }
+        val knownIds = knownHosts.mapTo(HashSet()) { it.id }
         val cachedIds = pushHosts.hosts.mapTo(HashSet()) { it.appId }
         _state.update { cur ->
-            val refreshedStatuses = cur.hostStatuses.mapValues { (hostId, status) ->
-                status.copy(hasSigningKey = hostId in cachedIds)
+            val refreshedStatuses = LinkedHashMap<String, HostPushSyncStatus>()
+            cur.hostStatuses.forEach { (hostId, status) ->
+                if (hostId in knownIds) {
+                    refreshedStatuses[hostId] = status.copy(hasSigningKey = hostId in cachedIds)
+                }
             }
             cur.copy(
                 cachedPushHostCount = pushHosts.hosts.size,
@@ -326,7 +331,28 @@ class FcmPushController(
         try {
             val token = _state.value.token
 
-            if (notifications.enabled && token != null) {
+            if (!notifications.enabled) {
+                runCatching {
+                    val cleared = remote.setNotifications(
+                        NotificationsUpdate(target = NotificationsUpdate.Target.Clear),
+                    )
+                    host.rememberNotificationChoices(cleared.choices)
+                    persistPushHosts(knownHostStore.hosts)
+                }.onFailure { err ->
+                    crashReports.log("fcm", "clear_target_failed host=${host.id.take(8)}: ${err.message}")
+                }
+                recordHostStatus(
+                    HostPushSyncStatus(
+                        hostId = host.id,
+                        hostName = hostName,
+                        state = HostPushSyncStatus.State.DISABLED,
+                        hasSigningKey = hasSigningKey || host.currentKnownHost.signingKey != null,
+                    ),
+                )
+                return
+            }
+
+            if (token != null) {
                 recordHostStatus(
                     HostPushSyncStatus(
                         hostId = host.id,

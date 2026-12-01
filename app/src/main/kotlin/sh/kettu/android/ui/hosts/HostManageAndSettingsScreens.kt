@@ -6761,10 +6761,14 @@ fun HostNotificationsScreen(
                     KettuCard(modifier = Modifier.fillMaxWidth()) {
                         HostSwitchRow(
                             title = KettuStrings.t("Notifications from this computer"),
-                            subtitle = if (state?.signedIn == false) {
-                                KettuStrings.t("Sign in to Kettu on this computer to receive push notifications.")
-                            } else {
-                                KettuStrings.t("Deliver real-time alerts to this phone")
+                            subtitle = when {
+                                state?.hasFcmTarget == true -> if (KettuStrings.isChinese()) {
+                                    "已通过 FCM 端到端加密通道向这台手机发送实时提醒"
+                                } else {
+                                    "Delivering end-to-end encrypted alerts to this phone via FCM"
+                                }
+                                state?.signedIn == false -> KettuStrings.t("Sign in to Kettu on this computer to receive push notifications.")
+                                else -> KettuStrings.t("Deliver real-time alerts to this phone")
                             },
                             checked = masterOn,
                             enabled = !saving,
