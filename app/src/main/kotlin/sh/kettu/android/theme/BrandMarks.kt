@@ -9,7 +9,6 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,8 +30,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser as ComposePathParser
@@ -161,79 +158,13 @@ fun KettuBrandIcon(
     )
 }
 
-/** 主机操作系统矢量图标（macOS / Linux / Windows，对应 iOS HostIcon.swift）。 */
-@Composable
-fun HostSystemIcon(
-    system: String?,
-    kind: String? = null,
-    modifier: Modifier = Modifier,
-    size: Dp = 20.dp,
-    tint: Color = LocalContentColor.current,
-) {
-    val key = when {
-        system.equals("macOS", ignoreCase = true) || system.equals("darwin", ignoreCase = true) -> "macOS"
-        system.equals("Linux", ignoreCase = true) -> "Linux"
-        system.equals("Windows", ignoreCase = true) || system.equals("win32", ignoreCase = true) -> "Windows"
-        else -> null
-    }
-    if (key == null) {
-        val fallback = when (kind) {
-            "laptop" -> KettuIcon.Laptop
-            "server" -> KettuIcon.Server
-            else -> KettuIcon.Computer
-        }
-        KettuIconView(icon = fallback, modifier = modifier, size = size, tint = tint)
-        return
-    }
-    val path = remember(key) { HostVectorPaths.of(key) }
-    val pad = if (key == "Windows") 3.2f else 2.4f
-    val argb = tint.toArgb()
-    Canvas(modifier = modifier.size(size)) {
-        val vbW = 24f + 2f * pad
-        val scale = min(this.size.width, this.size.height) / vbW
-        val matrix = Matrix().apply {
-            postTranslate(pad, pad)
-            postScale(scale, scale)
-        }
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = argb
-        }
-        drawIntoCanvas { canvas ->
-            val native = canvas.nativeCanvas
-            native.save()
-            native.concat(matrix)
-            native.drawPath(path, paint)
-            native.restore()
-        }
-    }
-}
-
-private object HostVectorPaths {
-    private val macOS = parseSvgPathSafe(
-        "M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701",
-    ).apply { fillType = Path.FillType.EVEN_ODD }
-
-    private val linux = parseSvgPathSafe(
-        "M12.504 0c-.155 0-.315.008-.48.021-4.226.333-3.105 4.807-3.17 6.298-.076 1.092-.3 1.953-1.05 3.02-.885 1.051-2.127 2.75-2.716 4.521-.278.832-.41 1.684-.287 2.489a.424.424 0 0 0 -.11.135c-.26.268-.45.6-.663.839-.199.199-.485.267-.797.4-.313.136-.658.269-.864.68-.09.189-.136.394-.132.602 0 .199.027.4.055.536.058.399.116.728.04.97-.249.68-.28 1.145-.106 1.484.174.334.535.47.94.601.81.2 1.91.135 2.774.6.926.466 1.866.67 2.616.47.526-.116.97-.464 1.208-.946.587-.003 1.23-.269 2.26-.334.699-.058 1.574.267 2.577.2.025.134.063.198.114.333l.003.003c.391.778 1.113 1.132 1.884 1.071.771-.06 1.592-.536 2.257-1.306.631-.765 1.683-1.084 2.378-1.503.348-.199.629-.469.649-.853.023-.4-.2-.811-.714-1.376v-.097l-.003-.003c-.17-.2-.25-.535-.338-.926-.085-.401-.182-.786-.492-1.046h-.003c-.059-.054-.123-.067-.188-.135a.357.357 0 0 0 -.19-.064c.431-1.278.264-2.55-.173-3.694-.533-1.41-1.465-2.638-2.175-3.483-.796-1.005-1.576-1.957-1.56-3.368.026-2.152.236-6.133-3.544-6.139zM8.1 15.6a3.9 5.4 0 1 1 7.8 0a3.9 5.4 0 1 1 -7.8 0zM9.55 6.1a0.95 1.1875 0 1 1 1.9 0a0.95 1.1875 0 1 1 -1.9 0zM12.55 6.1a0.95 1.1875 0 1 1 1.9 0a0.95 1.1875 0 1 1 -1.9 0z",
-    ).apply { fillType = Path.FillType.EVEN_ODD }
-
-    private val windows = parseSvgPathSafe(
-        "M0 0h11.4v11.4H0zM12.6 0H24v11.4H12.6zM0 12.6h11.4V24H0zM12.6 12.6H24V24H12.6z",
-    ).apply { fillType = Path.FillType.EVEN_ODD }
-
-    fun of(key: String): Path = when (key) {
-        "macOS" -> macOS
-        "Linux" -> linux
-        else -> windows
-    }
-}
+// HostSystemIcon is implemented in HostSystemIcons.kt (same package) with full OS & Linux distro branding.
 
 /**
  * 规范化 SVG 路径中 `a`/`A` 椭圆弧命令的紧凑标志位（如 `00`、`01`、`10`、`11` 后紧贴坐标），
  * 解决 AndroidX `PathParser` 不支持无分隔弧线标志导致越界或解析失败的问题。
  */
-private fun normalizeSvgArcFlags(d: String): String {
+internal fun normalizeSvgArcFlags(d: String): String {
     if (!d.contains('a') && !d.contains('A')) return d
     val out = StringBuilder(d.length + 24)
     val n = d.length
@@ -326,10 +257,6 @@ private fun normalizeSvgArcFlags(d: String): String {
     }
     return out.toString()
 }
-
-private fun parseSvgPathSafe(d: String): Path = runCatching {
-    PathParser.createPathFromPathData(normalizeSvgArcFlags(d))
-}.getOrNull() ?: Path()
 
 // MARK: Agent 矢量标志数据结构与离屏光栅化缓存（列表滚动零开销）
 
@@ -542,6 +469,16 @@ private fun rasterizeAgentMarkCached(
     }
 }
 
+/** 离屏光栅化并缓存多图层矢量标志（供 Agent 标志与主机操作系统标志共用），避免列表滚动时每帧重绘。 */
+internal fun rasterizeMarkArt(
+    cacheKey: String,
+    art: MarkArt,
+    pxSize: Int,
+    isDark: Boolean,
+    mono: Boolean,
+    inkArgb: Int,
+): ImageBitmap = rasterizeAgentMarkCached(cacheKey, art, pxSize, isDark, mono, inkArgb).imageBitmap
+
 /** 离屏光栅化并缓存 Agent 标志，避免列表滚动时每帧执行渐变/模糊/裁切绘制。 */
 private fun rasterizeAgentMark(
     harness: String,
@@ -550,7 +487,7 @@ private fun rasterizeAgentMark(
     isDark: Boolean,
     mono: Boolean,
     inkArgb: Int,
-): ImageBitmap = rasterizeAgentMarkCached(harness, art, pxSize, isDark, mono, inkArgb).imageBitmap
+): ImageBitmap = rasterizeMarkArt(harness, art, pxSize, isDark, mono, inkArgb)
 
 /** 绘制 Agent 品牌标志（全量 40+ harness 1:1 复刻桌面端与 iOS 端，缺失时回退首字母方块）。 */
 @Composable

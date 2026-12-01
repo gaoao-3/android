@@ -1407,7 +1407,7 @@ private fun WelcomeStepTwoComputers(
                                         .background(colors.subtle),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    HostSystemIcon(system = comp.platform ?: comp.client?.os, size = 18.dp, tint = colors.ink)
+                                    HostSystemIcon(system = comp.client?.os?.takeIf { it.isNotBlank() } ?: comp.platform, size = 18.dp, tint = colors.ink)
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(

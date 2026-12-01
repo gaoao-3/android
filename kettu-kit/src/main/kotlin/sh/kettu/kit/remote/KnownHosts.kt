@@ -42,6 +42,8 @@ data class KnownHost(
     val addresses: List<DirectAddress> = emptyList(),
     /** 主机操作系统平台（如 `darwin`、`linux`、`win32`）。 */
     val platform: String? = null,
+    /** 主机 `host.info` 上报的详细系统/Linux 发行版名称（如 `Ubuntu 26.04.1 LTS`、`Arch Linux`、`macOS 26.1`）。 */
+    val system: String? = null,
     /** 主机端 Kettu 版本号。 */
     val version: String? = null,
     /** 主机给本设备起的名称。 */
@@ -73,6 +75,7 @@ data class KnownHost(
             publicKey.contentEquals(other.publicKey) &&
             addresses == other.addresses &&
             platform == other.platform &&
+            system == other.system &&
             version == other.version &&
             deviceName == other.deviceName &&
             wasRemoved == other.wasRemoved &&
@@ -88,6 +91,7 @@ data class KnownHost(
         result = 31 * result + publicKey.contentHashCode()
         result = 31 * result + addresses.hashCode()
         result = 31 * result + (platform?.hashCode() ?: 0)
+        result = 31 * result + (system?.hashCode() ?: 0)
         result = 31 * result + (version?.hashCode() ?: 0)
         result = 31 * result + (deviceName?.hashCode() ?: 0)
         result = 31 * result + wasRemoved.hashCode()

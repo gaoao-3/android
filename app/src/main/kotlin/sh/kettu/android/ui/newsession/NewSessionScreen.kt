@@ -660,7 +660,7 @@ fun NewSessionScreen(
                                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                                     ) {
                                         HostSystemIcon(
-                                            system = st?.platform,
+                                            system = st?.effectiveSystem,
                                             size = 15.dp,
                                             tint = if (online) colors.ink else colors.disabled,
                                         )

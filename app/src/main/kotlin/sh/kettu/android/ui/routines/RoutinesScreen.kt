@@ -645,7 +645,7 @@ fun RoutinesTabScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    HostSystemIcon(system = hState.platform, size = 16.dp, tint = colors.ink2)
+                                    HostSystemIcon(system = hState.effectiveSystem, size = 16.dp, tint = colors.ink2)
                                     Text(
                                         text = hState.name,
                                         style = KettuType.section.copy(fontWeight = FontWeight.SemiBold),
@@ -2556,7 +2556,7 @@ fun NewRoutineScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                HostSystemIcon(system = hState?.platform, size = 18.dp, tint = colors.ink2)
+                                HostSystemIcon(system = hState?.effectiveSystem, size = 18.dp, tint = colors.ink2)
                                 if (hState != null) {
                                     ConnectionStatusDot(hState.linkVisual, size = 6.dp)
                                 }
@@ -3403,7 +3403,7 @@ private fun HostPickerSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    HostSystemIcon(system = hState.platform, size = 18.dp, tint = colors.ink2)
+                    HostSystemIcon(system = hState.effectiveSystem, size = 18.dp, tint = colors.ink2)
                     Text(
                         text = hState.name,
                         style = KettuType.rowTitle,

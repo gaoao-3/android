@@ -384,7 +384,7 @@ private fun ShareSheetScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            HostSystemIcon(hostState.platform, size = 20.dp, tint = colors.ink)
+                            HostSystemIcon(hostState.effectiveSystem, size = 20.dp, tint = colors.ink)
                             Text(
                                 text = hostState.name,
                                 style = KettuType.rowTitle,

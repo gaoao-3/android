@@ -229,7 +229,7 @@ fun HostDashboardScreen(
                                 .background(colors.subtle),
                             contentAlignment = Alignment.Center,
                         ) {
-                            HostSystemIcon(system = hostUi.platform, size = 26.dp, tint = colors.ink)
+                            HostSystemIcon(system = hostUi.effectiveSystem, size = 26.dp, tint = colors.ink)
                         }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
@@ -239,7 +239,7 @@ fun HostDashboardScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            val sysLabel = details?.system ?: platformDisplayName(hostUi.platform)
+                            val sysLabel = platformDisplayName(hostUi.effectiveSystem)
                             val verLabel = hostUi.effectiveVersion
                             Text(
                                 text = listOfNotNull(sysLabel, verLabel?.let { "Kettu $it" }).joinToString(" · "),

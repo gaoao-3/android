@@ -128,6 +128,8 @@ data class HostUiState(
     val id: String,
     val name: String,
     val platform: String? = null,
+    /** Persisted detailed OS / distribution name from `host.info` (e.g. `"Ubuntu 26.04.1 LTS"`). */
+    val system: String? = null,
     val version: String? = null,
     val deviceName: String? = null,
     val accountId: String? = null,
@@ -210,6 +212,12 @@ data class HostUiState(
     /** 主机当前展示版本号（优先取最新 `host.info` 或 `updates.status` 返回值）。 */
     val effectiveVersion: String?
         get() = hostDetails?.version ?: updateStatus?.current ?: version
+
+    /** Detailed OS / Linux distribution string, preferring live `host.info` over cached `system` and raw `platform`. */
+    val effectiveSystem: String?
+        get() = hostDetails?.system?.takeIf { it.isNotBlank() }
+            ?: system?.takeIf { it.isNotBlank() }
+            ?: platform?.takeIf { it.isNotBlank() }
 
     /** 对外展示的连接状态灯：更新重启预期断连期间柔和展示为重连中，不误报红色失败或离线。 */
     fun effectiveLinkVisual(nowMs: Long = System.currentTimeMillis()): HostLinkVisual =
@@ -493,6 +501,7 @@ class HostModel(
             id = knownHost.id,
             name = currentKnownHost.name,
             platform = currentKnownHost.platform,
+            system = currentKnownHost.system,
             version = currentKnownHost.version,
             deviceName = currentKnownHost.deviceName,
             accountId = currentKnownHost.accountId,
@@ -715,6 +724,7 @@ class HostModel(
                     val updated = cur.copy(
                         name = h.name,
                         platform = h.platform ?: cur.platform,
+                        system = h.system ?: cur.system,
                         version = h.version ?: cur.version,
                         deviceName = h.deviceName ?: cur.deviceName,
                         accountId = h.accountId,
@@ -1316,16 +1326,25 @@ class HostModel(
         }
     }
 
+    private fun applyHostDetails(details: HostDetails) {
+        val sys = details.system.trim().takeIf { it.isNotEmpty() }
+        if (sys != null) {
+            remote?.rememberSystem(sys)
+        }
+        _state.update { cur ->
+            cur.copy(
+                hostDetails = details,
+                system = sys ?: cur.system,
+                version = details.version.takeIf { it.isNotBlank() } ?: cur.version,
+            )
+        }
+    }
+
     /** 并发读取 `host.info` 与 `updates.status`，并对跨断连重启会话执行版本升级和解。 */
     suspend fun refreshUpdateAdminState() {
         val details = runCatching { client.hostDetails() }.getOrNull()
         if (details != null) {
-            _state.update { cur ->
-                cur.copy(
-                    hostDetails = details,
-                    version = details.version.takeIf { it.isNotBlank() } ?: cur.version,
-                )
-            }
+            applyHostDetails(details)
         }
         val supportsUpdates = details?.updates ?: _state.value.hostDetails?.updates ?: true
         val latest = if (supportsUpdates) {
@@ -1359,12 +1378,7 @@ class HostModel(
         if (!isOnline) return Result.success(_state.value.updateStatus)
         val details = runCatching { client.hostDetails() }.getOrNull()
         if (details != null) {
-            _state.update { cur ->
-                cur.copy(
-                    hostDetails = details,
-                    version = details.version.takeIf { it.isNotBlank() } ?: cur.version,
-                )
-            }
+            applyHostDetails(details)
             if (!details.updates) {
                 updateTrackerState { it.reconciledAfterReconnect(details.version, null, nowMs()) }
                 return Result.success(null)

@@ -534,12 +534,29 @@ internal fun formatRelativeMs(epochMs: Double?): String {
     }
 }
 
-/** 将平台标识符规整为友好操作系统名称。 */
-internal fun platformDisplayName(platform: String?): String = when (platform?.lowercase(Locale.ROOT)) {
-    "darwin", "macos" -> "macOS"
-    "win32", "windows" -> "Windows"
-    "linux" -> "Linux"
-    else -> platform?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Computer")
+/** 将平台标识符规整为友好操作系统名称（保留详细版本与 Linux 发行版名）。 */
+internal fun platformDisplayName(platform: String?): String {
+    val trimmed = platform?.trim().orEmpty()
+    if (trimmed.isEmpty()) return KettuStrings.t("Computer")
+    val parts = trimmed.split(Regex("\\s+"), limit = 2)
+    val head = parts[0].lowercase(Locale.ROOT)
+    val rest = parts.getOrNull(1)?.trim().orEmpty()
+    val canonicalHead = when (head) {
+        "darwin", "macos" -> "macOS"
+        "win32", "windows" -> "Windows"
+        "linux" -> "Linux"
+        "ios" -> "iOS"
+        "ipados" -> "iPadOS"
+        "android" -> "Android"
+        "chromeos", "cros" -> "ChromeOS"
+        "freebsd" -> "FreeBSD"
+        else -> null
+    }
+    return when {
+        canonicalHead != null && rest.isNotEmpty() -> "$canonicalHead $rest"
+        canonicalHead != null -> canonicalHead
+        else -> trimmed
+    }
 }
 
 /** 离线使用 ZXing 生成二维码位图（用于远程访问页展示主机配对码）。 */
@@ -831,7 +848,7 @@ fun HostsListScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             ) {
                                                 HostSystemIcon(
-                                                    system = hiddenHost.platform,
+                                                    system = hiddenHost.system ?: hiddenHost.platform,
                                                     size = 16.dp,
                                                     tint = colors.ink3,
                                                 )
@@ -920,7 +937,7 @@ private fun HostListItemCard(
                     .alpha(if (away) 0.5f else 1f),
                 contentAlignment = Alignment.Center,
             ) {
-                HostSystemIcon(system = hostUi.platform, size = 22.dp, tint = colors.ink)
+                HostSystemIcon(system = hostUi.effectiveSystem, size = 22.dp, tint = colors.ink)
             }
 
             Column(modifier = Modifier.weight(1f)) {
@@ -953,7 +970,7 @@ private fun HostListItemCard(
 
                 // 操作系统与版本行
                 val sysParts = buildList {
-                    hostUi.platform?.takeIf { it.isNotBlank() }?.let { add(platformDisplayName(it)) }
+                    hostUi.effectiveSystem?.takeIf { it.isNotBlank() }?.let { add(platformDisplayName(it)) }
                     hostUi.effectiveVersion?.takeIf { it.isNotBlank() }?.let { add("Kettu $it") }
                 }
                 if (sysParts.isNotEmpty()) {
@@ -1672,6 +1689,7 @@ private fun AccountComputerRow(
         verticalAlignment = if (state == AccountComputer.State.RemoteOff) Alignment.Top else Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        val computerSystem = computer.client?.os?.takeIf { it.isNotBlank() } ?: computer.platform
         Box(
             modifier = Modifier
                 .size(36.dp)
@@ -1680,7 +1698,7 @@ private fun AccountComputerRow(
                 .alpha(if (away) 0.6f else 1f),
             contentAlignment = Alignment.Center,
         ) {
-            HostSystemIcon(system = computer.platform ?: computer.client?.os, size = 19.dp, tint = colors.ink)
+            HostSystemIcon(system = computerSystem, size = 19.dp, tint = colors.ink)
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -1702,7 +1720,7 @@ private fun AccountComputerRow(
                 Text(
                     text = when (state) {
                         is AccountComputer.State.Connect ->
-                            "${platformDisplayName(computer.platform)} · ${KettuStrings.t("Online")}"
+                            "${platformDisplayName(computerSystem)} · ${KettuStrings.t("Online")}"
                         is AccountComputer.State.Added -> KettuStrings.t("Added")
                         AccountComputer.State.RemoteOff -> KettuStrings.t("Remote access is off")
                         is AccountComputer.State.Offline -> offlineStatus(state)

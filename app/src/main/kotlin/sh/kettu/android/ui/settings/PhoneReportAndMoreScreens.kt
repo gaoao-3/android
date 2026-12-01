@@ -1408,7 +1408,7 @@ fun PhoneReportScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            HostSystemIcon(system = hostUi.platform, size = 18.dp, tint = colors.ink)
+                                            HostSystemIcon(system = hostUi.effectiveSystem, size = 18.dp, tint = colors.ink)
                                             Text(
                                                 text = hostUi.name,
                                                 style = KettuType.rowTitle,

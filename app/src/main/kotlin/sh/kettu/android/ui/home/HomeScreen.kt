@@ -816,7 +816,7 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            HostSystemIcon(system = hostState.platform, size = 15.dp, tint = colors.ink2)
+                            HostSystemIcon(system = hostState.effectiveSystem, size = 15.dp, tint = colors.ink2)
                             Text(
                                 text = hostState.name,
                                 style = KettuType.section.copy(fontWeight = FontWeight.SemiBold),
@@ -2322,7 +2322,7 @@ private fun SessionParentRow(
 
                     if (showHostTag) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            HostSystemIcon(system = node.hostState.platform, size = 11.dp, tint = colors.ink3)
+                            HostSystemIcon(system = node.hostState.effectiveSystem, size = 11.dp, tint = colors.ink3)
                             Text(
                                 text = node.hostState.name,
                                 style = KettuType.facts,

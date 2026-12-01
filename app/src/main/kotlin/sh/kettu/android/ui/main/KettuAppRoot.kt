@@ -1971,7 +1971,7 @@ private fun PhoneUnifiedTopBar(
         ) {
             if (selectedPair != null) {
                 HostSystemIcon(
-                    system = selectedPair.second.platform,
+                    system = selectedPair.second.effectiveSystem,
                     size = 15.dp,
                     tint = colors.ink.copy(alpha = if (selectedPair.second.linkVisual == HostLinkVisual.Offline) 0.45f else 1f),
                 )
@@ -2744,7 +2744,7 @@ private fun TabletMainShell(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        HostSystemIcon(system = st.platform, size = 15.dp, tint = colors.ink2)
+                        HostSystemIcon(system = st.effectiveSystem, size = 15.dp, tint = colors.ink2)
                         Text(
                             text = st.name,
                             style = KettuType.buttonSmall,
@@ -3058,7 +3058,7 @@ private fun AnimatedVisibilityScope.ComputerMenuOverlay(
                             contentAlignment = Alignment.Center,
                         ) {
                             HostSystemIcon(
-                                system = st.platform,
+                                system = st.effectiveSystem,
                                 size = 18.dp,
                                 tint = colors.ink.copy(alpha = contentAlpha),
                             )

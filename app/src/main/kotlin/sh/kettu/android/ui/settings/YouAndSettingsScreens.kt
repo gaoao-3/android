@@ -986,7 +986,8 @@ fun YouScreen(
                             title = hostUi.name,
                             leading = {
                                 HostSystemIcon(
-                                    system = hostUi.platform,
+                                    system = hostUi.effectiveSystem,
+                                    modifier = Modifier.alpha(if (visualLink == HostLinkVisual.Offline) 0.45f else 1f),
                                     size = 20.dp,
                                     tint = if (visualLink == HostLinkVisual.Offline) colors.ink3 else colors.ink,
                                 )
@@ -2925,7 +2926,7 @@ private fun ConnectionSettingsSubScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Box(modifier = Modifier.width(24.dp), contentAlignment = Alignment.Center) {
-                                    HostSystemIcon(system = hostUi.platform, size = 19.dp, tint = colors.ink)
+                                    HostSystemIcon(system = hostUi.effectiveSystem, size = 19.dp, tint = colors.ink)
                                 }
                                 Text(
                                     text = hostUi.name,
@@ -3283,7 +3284,7 @@ private fun NotificationsSettingsSubScreen(
                                 } else {
                                     KettuStrings.t("Offline")
                                 },
-                                leading = { HostSystemIcon(system = hostUi.platform, size = 20.dp, tint = colors.ink) },
+                                leading = { HostSystemIcon(system = hostUi.effectiveSystem, size = 20.dp, tint = colors.ink) },
                                 trailing = if (hostUi.linkVisual != HostLinkVisual.Online) {
                                     {
                                         ConnectionStatusDot(state = hostUi.linkVisual, size = 7.dp)

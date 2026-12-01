@@ -868,6 +868,22 @@ class RemoteChannel private constructor(
         return state
     }
 
+    /**
+     * Persists the detailed OS / Linux distribution string reported by `host.info`
+     * (e.g. `"Ubuntu 26.04.1 LTS"`, `"Arch Linux"`) so offline cards keep showing the exact system icon.
+     */
+    fun rememberSystem(system: String) {
+        val trimmed = system.trim()
+        if (trimmed.isEmpty()) return
+        synchronized(lock) {
+            if (_host.system != trimmed) {
+                _host = _host.copy(system = trimmed)
+                _hostState.value = _host
+                keepLocked()
+            }
+        }
+    }
+
     /** 永久停止通道，释放连接、定时器与所有等待中的请求。 */
     fun stop() {
         val pairingWaiter: CompletableDeferred<KnownHost>?
@@ -3047,9 +3063,11 @@ class RemoteChannel private constructor(
         if (direct != null && mergedAddresses.none { it.key == direct.key }) {
             mergedAddresses.add(direct)
         }
+        val platformChanged = _host.platform != null && !_host.platform.equals(welcome.platform, ignoreCase = true)
         _host = _host.copy(
             name = welcome.name,
             platform = welcome.platform,
+            system = if (platformChanged) null else _host.system,
             version = welcome.hostVersion,
             deviceName = welcome.deviceName ?: _host.deviceName,
             wasRemoved = false,

@@ -215,7 +215,7 @@ private fun buildPlanCards(hosts: List<HostModel>): List<PlanCardItem> {
                 val hostRef = PlanCardHostRef(
                     hostId = host.id,
                     hostName = hState.name,
-                    platform = hState.platform,
+                    platform = hState.effectiveSystem,
                     agentId = agent.id,
                     isOnline = host.isOnline,
                 )
@@ -263,7 +263,7 @@ private fun buildPlanCards(hosts: List<HostModel>): List<PlanCardItem> {
                 val hostRef = PlanCardHostRef(
                     hostId = host.id,
                     hostName = hState.name,
-                    platform = hState.platform,
+                    platform = hState.effectiveSystem,
                     agentId = agent.id,
                     isOnline = host.isOnline,
                 )

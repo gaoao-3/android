@@ -1502,7 +1502,7 @@ fun OverviewDetailScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            HostSystemIcon(system = hostState.platform, size = 14.dp, tint = colors.ink3)
+                            HostSystemIcon(system = hostState.effectiveSystem, size = 14.dp, tint = colors.ink3)
                             Text(
                                 text = "${hostState.name} · ${item.projectLabel}",
                                 style = KettuType.facts,

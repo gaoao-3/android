@@ -981,7 +981,7 @@ fun ArtifactsTabScreen(
                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
                                             HostSystemIcon(
-                                                system = first.host.state.value.platform,
+                                                system = first.host.state.value.effectiveSystem,
                                                 size = 12.dp,
                                                 tint = colors.ink3,
                                             )
