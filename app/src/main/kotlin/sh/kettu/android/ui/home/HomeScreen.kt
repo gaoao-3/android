@@ -3095,11 +3095,12 @@ internal fun formatRelativeClock(epochMs: Double): String {
 internal fun formatShortAgo(epochMs: Double): String {
     if (epochMs <= 0.0) return ""
     val diffSec = ((System.currentTimeMillis() - epochMs.toLong()) / 1000L).coerceAtLeast(0L)
+    val isZh = KettuStrings.isChinese()
     return when {
         diffSec < 60L -> KettuStrings.t("Now")
-        diffSec < 3600L -> "${diffSec / 60L}m"
-        diffSec < 86_400L -> "${diffSec / 3600L}h"
-        else -> "${diffSec / 86_400L}d"
+        diffSec < 3600L -> if (isZh) "${diffSec / 60L} 分钟" else "${diffSec / 60L}m"
+        diffSec < 86_400L -> if (isZh) "${diffSec / 3600L} 小时" else "${diffSec / 3600L}h"
+        else -> if (isZh) "${diffSec / 86_400L} 天" else "${diffSec / 86_400L}d"
     }
 }
 
@@ -3107,10 +3108,11 @@ internal fun formatElapsedSince(startedAtMs: Double): String {
     val diffSec = ((System.currentTimeMillis() - startedAtMs.toLong()) / 1000L).coerceAtLeast(0L)
     val mins = diffSec / 60L
     val secs = diffSec % 60L
+    val isZh = KettuStrings.isChinese()
     return when {
-        mins >= 60L -> "${mins / 60L}h ${mins % 60L}m"
-        mins > 0L -> "${mins}m ${secs}s"
-        else -> "${secs}s"
+        mins >= 60L -> if (isZh) "${mins / 60L}时${mins % 60L}分" else "${mins / 60L}h ${mins % 60L}m"
+        mins > 0L -> if (isZh) "${mins}分${secs}秒" else "${mins}m ${secs}s"
+        else -> if (isZh) "${secs}秒" else "${secs}s"
     }
 }
 

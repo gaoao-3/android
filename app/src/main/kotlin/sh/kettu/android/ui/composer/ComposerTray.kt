@@ -640,7 +640,9 @@ fun ComposerTray(
                 val effortSuffix = if (ultracodeOn) {
                     null
                 } else {
-                    effortOption?.let(::shownEffortLabel)
+                    effortOption?.let(::shownEffortLabel)?.let {
+                        localizedEffortStopLabel(it, KettuStrings.isChinese())
+                    }
                 }
                 val pillsScroll = rememberScrollState()
 
@@ -2116,7 +2118,7 @@ private fun ComposerFooterMetricsRow(
                         softWrap = false,
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .clickable { onOpenSection(SessionInfoSection.SESSION) }
+                            .clickable { onOpenSection(SessionInfoSection.SPEED) }
                             .padding(horizontal = 4.dp, vertical = 2.dp),
                     )
                 }

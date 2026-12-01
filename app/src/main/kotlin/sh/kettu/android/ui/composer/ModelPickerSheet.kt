@@ -403,6 +403,7 @@ fun ModelPickerSheet(
 
                             // Effort segmented control with normalized stop labels
                             if (effortOption != null && effortStops.isNotEmpty()) {
+                                val isZh = KettuStrings.isChinese()
                                 val effortLocked = !isOnline || (effortOption.idleOnly == true && running)
                                 val effortSelected = effortDial?.shown.orEmpty()
                                 Column(
@@ -413,12 +414,12 @@ fun ModelPickerSheet(
                                     verticalArrangement = Arrangement.spacedBy(7.dp),
                                 ) {
                                     Text(
-                                        text = effortOption.name,
+                                        text = localizedConfigOptionTitle(effortOption.name, isZh),
                                         style = KettuType.facts,
                                         color = colors.ink2,
                                     )
                                     KettuSegmentedControl(
-                                        options = effortStops.map { it.value to it.name },
+                                        options = effortStops.map { it.value to localizedEffortStopLabel(it.name, isZh) },
                                         selected = effortSelected,
                                         onSelect = { nextVal ->
                                             if (!isOnline) {
@@ -438,6 +439,7 @@ fun ModelPickerSheet(
 
                             // Model-configuration segmented selects (e.g. Codex service-tier: Standard / Fast / Ultrafast)
                             modelConfigSelects.forEach { selectOpt ->
+                                val isZh = KettuStrings.isChinese()
                                 val choices = selectOpt.choices.orEmpty()
                                 if (choices.isEmpty()) return@forEach
                                 val locked = !isOnline || (selectOpt.idleOnly == true && running)
@@ -462,7 +464,7 @@ fun ModelPickerSheet(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Text(
-                                            text = selectOpt.name,
+                                            text = localizedConfigOptionTitle(selectOpt.name, isZh),
                                             style = KettuType.facts,
                                             color = colors.ink2,
                                             maxLines = 1,
@@ -480,7 +482,7 @@ fun ModelPickerSheet(
                                         }
                                     }
                                     KettuSegmentedControl(
-                                        options = choices.map { it.value to it.name },
+                                        options = choices.map { it.value to localizedEffortStopLabel(it.name, isZh) },
                                         selected = selectedValue,
                                         onSelect = { nextVal ->
                                             val picked = choices.firstOrNull { it.value == nextVal }
@@ -1195,7 +1197,7 @@ private fun PermissionModeRow(
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = choice.name,
+                text = localizedPermissionModeLabel(choice, KettuStrings.isChinese()),
                 style = KettuType.body.copy(fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal),
                 color = fg,
             )
@@ -1219,13 +1221,14 @@ private fun PermissionModeRow(
 }
 
 // ============================================================================
-// SessionInfoSheet：独立聚焦弹窗（上下文 / 提示词缓存 / 套餐限额 / 本会话）
+// SessionInfoSheet：独立聚焦弹窗（上下文 / 提示词缓存 / 输出速度 / 套餐限额 / 本会话）
 // ============================================================================
 
 /** Focused topic shown inside [SessionInfoSheet] when opened from each footer indicator. */
 enum class SessionInfoSection {
     CONTEXT,
     CACHE,
+    SPEED,
     LIMITS,
     SESSION,
 }
@@ -1298,13 +1301,15 @@ fun SessionInfoSheet(
     val limitWindows = remember(agent, nowMs) { agent?.limits?.cardWindows(nowMs).orEmpty() }
     val hasContext = usage != null && usage.size > 0
     val hasCache = promptCacheInfo != null
+    val hasSpeed = sessionState.outputSpeed != null
     val hasLimits = limitWindows.isNotEmpty()
-    val hasSession = usage?.tokens != null || sessionState.outputSpeed != null || view != null
+    val hasSession = usage?.tokens != null || view != null
 
-    val availableSections = remember(hasContext, hasCache, hasLimits, hasSession) {
+    val availableSections = remember(hasContext, hasCache, hasSpeed, hasLimits, hasSession) {
         buildList {
             if (hasContext) add(SessionInfoSection.CONTEXT)
             if (hasCache) add(SessionInfoSection.CACHE)
+            if (hasSpeed) add(SessionInfoSection.SPEED)
             if (hasLimits) add(SessionInfoSection.LIMITS)
             if (hasSession) add(SessionInfoSection.SESSION)
         }.ifEmpty { listOf(SessionInfoSection.SESSION) }
@@ -1424,6 +1429,9 @@ fun SessionInfoSheet(
                                 tint = if (isWarning) colors.warning else colors.control,
                             )
                         }
+                        SessionInfoSection.SPEED -> {
+                            KettuIconView(icon = KettuIcon.Speed, size = 20.dp, tint = colors.control)
+                        }
                         SessionInfoSection.LIMITS -> {
                             ConcentricLimitRings(
                                 ratios = limitGroups.firstOrNull()?.windows?.take(2)?.map { it.percent / 100f }
@@ -1445,6 +1453,7 @@ fun SessionInfoSheet(
                         val headerTitle = when (activeSection) {
                             SessionInfoSection.CONTEXT -> KettuStrings.t("Context")
                             SessionInfoSection.CACHE -> KettuStrings.t("Prompt cache")
+                            SessionInfoSection.SPEED -> KettuStrings.t("Output speed")
                             SessionInfoSection.LIMITS -> KettuStrings.t("Plan limits")
                             SessionInfoSection.SESSION -> KettuStrings.t("This session")
                         }
@@ -1469,6 +1478,7 @@ fun SessionInfoSheet(
                             val c = if (promptCacheInfo.detailTone == PromptCacheTone.WARNING) colors.warning else colors.control
                             d to c
                         }
+                        SessionInfoSection.SPEED -> KettuStrings.t("Last 12 requests") to colors.ink3
                         SessionInfoSection.LIMITS -> (agent?.account?.planTier ?: agent?.account?.label)?.takeIf { it.isNotBlank() }?.let {
                             it to colors.ink3
                         }
@@ -1500,6 +1510,7 @@ fun SessionInfoSheet(
                         val label = when (sec) {
                             SessionInfoSection.CONTEXT -> KettuStrings.t("Context")
                             SessionInfoSection.CACHE -> if (isZh) "缓存" else "Cache"
+                            SessionInfoSection.SPEED -> if (isZh) "速度" else "Speed"
                             SessionInfoSection.LIMITS -> KettuStrings.t("Limits")
                             SessionInfoSection.SESSION -> KettuStrings.t("Session")
                         }
@@ -1672,6 +1683,13 @@ fun SessionInfoSheet(
                                 }
                             }
 
+                            SessionInfoSection.SPEED -> {
+                                val speed = sessionState.outputSpeed
+                                if (speed != null) {
+                                    OutputSpeedSection(speed = speed)
+                                }
+                            }
+
                             SessionInfoSection.LIMITS -> {
                                 if (limitGroups.isNotEmpty()) {
                                     Column(
@@ -1764,34 +1782,6 @@ fun SessionInfoSheet(
                             }
 
                             SessionInfoSection.SESSION -> {
-                                val speed = sessionState.outputSpeed
-                                if (speed != null) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                        ) {
-                                            KettuIconView(icon = KettuIcon.Speed, size = 15.dp, tint = colors.ink2)
-                                            Text(
-                                                text = KettuStrings.t("Output speed"),
-                                                style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                                                color = colors.ink,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            Text(
-                                                text = KettuStrings.t("Last 12 requests"),
-                                                style = KettuType.facts,
-                                                color = colors.ink3,
-                                            )
-                                        }
-                                        OutputSpeedSection(speed = speed)
-                                    }
-                                    if (usage?.tokens != null || view != null) {
-                                        HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-                                    }
-                                }
-
                                 if (usage?.tokens != null) {
                                     val t = usage.tokens!!
                                     val totalIn = t.input + (t.cacheRead ?: 0) + (t.cacheWrite ?: 0)
@@ -1864,6 +1854,54 @@ private fun localizedContextSourceName(name: String, isZh: Boolean): String {
         "messages" -> "对话消息"
         "tool results" -> "工具结果"
         else -> name
+    }
+}
+
+internal fun localizedConfigOptionTitle(name: String, isZh: Boolean): String {
+    if (!isZh) return name
+    return when (name.trim().lowercase(Locale.ROOT)) {
+        "thinking effort", "reasoning effort", "effort", "thought level", "thinking level" -> "思考力度"
+        "service tier", "speed" -> "输出速度"
+        "permission mode", "mode", "approval mode" -> "权限模式"
+        else -> name
+    }
+}
+
+internal fun localizedEffortStopLabel(name: String, isZh: Boolean): String {
+    if (!isZh) return name
+    val trimmed = name.trim()
+    val lower = trimmed.lowercase(Locale.ROOT)
+    if (lower.startsWith("thinking:")) {
+        val rest = trimmed.substringAfter(":").trim()
+        return "思考：${localizedEffortStopLabel(rest, true)}"
+    }
+    return when (lower) {
+        "off", "none" -> "关闭"
+        "minimal", "min" -> "极简"
+        "low" -> "低"
+        "medium", "med" -> "中"
+        "high" -> "高"
+        "xhigh", "extra high", "very high" -> "超高"
+        "max", "maximum" -> "最高"
+        "auto", "default" -> "自动"
+        "standard", "normal" -> "标准"
+        "fast" -> "快速"
+        "ultrafast", "ultra fast" -> "极速"
+        else -> trimmed
+    }
+}
+
+private fun localizedPermissionModeLabel(choice: ConfigOption.Choice, isZh: Boolean): String {
+    if (!isZh) return choice.name
+    val lowerName = choice.name.trim().lowercase(Locale.ROOT)
+    val lowerVal = choice.value.trim().lowercase(Locale.ROOT)
+    return when {
+        lowerName in setOf("ask before edits", "ask", "default", "suggest") || lowerVal == "default" -> "编辑前询问"
+        lowerName in setOf("auto-accept edits", "auto accept edits", "accept edits", "auto-edit", "auto edit") || lowerVal == "acceptedits" -> "自动接受编辑"
+        lowerName in setOf("plan mode", "plan") || lowerVal == "plan" -> "规划模式"
+        lowerName in setOf("full access", "full-auto", "full auto", "bypass permissions", "dangerously skip permissions", "yolo") || lowerVal == "bypasspermissions" -> "完全访问"
+        lowerName in setOf("read only", "read-only") || lowerVal == "readonly" -> "只读模式"
+        else -> choice.name
     }
 }
 
@@ -2087,8 +2125,9 @@ private fun OutputSpeedSection(speed: OutputSpeed) {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             if (speed.last.firstTokenMs != null) {
+                val secsText = String.format(Locale.US, "%.1f", speed.last.firstTokenMs!! / 1000.0)
                 SpeedStatCell(
-                    value = String.format(Locale.US, "%.1f s", speed.last.firstTokenMs!! / 1000.0),
+                    value = if (KettuStrings.isChinese()) "$secsText 秒" else "$secsText s",
                     label = KettuStrings.t("First token"),
                 )
             }

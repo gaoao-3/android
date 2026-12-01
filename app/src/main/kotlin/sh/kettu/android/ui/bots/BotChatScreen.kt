@@ -383,7 +383,13 @@ fun BotChatScreen(
             it.id.contains("ultra", ignoreCase = true) && (it.value as? ConfigValue.Bool)?.value == true
         }
     }
-    val effortLabel = if (ultracodeOn) null else effortOption?.let(::shownEffortLabel)
+    val effortLabel = if (ultracodeOn) {
+        null
+    } else {
+        effortOption?.let(::shownEffortLabel)?.let {
+            sh.kettu.android.ui.composer.localizedEffortStopLabel(it, KettuStrings.isChinese())
+        }
+    }
 
     var queuePresentation by remember(bot.id, mainSessionId) {
         mutableStateOf(QueuePresentationState(expanded = false))

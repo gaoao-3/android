@@ -1217,7 +1217,7 @@ private fun WelcomeStepOneContent(
 
             if (onDemoClick != null) {
                 Text(
-                    text = "Debug: Load demo workspace",
+                    text = if (KettuStrings.isChinese()) "调试：加载演示工作区" else "Debug: Load demo workspace",
                     style = KettuType.tag,
                     color = colors.ink3,
                     modifier = Modifier
