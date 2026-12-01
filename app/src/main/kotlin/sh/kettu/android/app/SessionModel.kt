@@ -432,7 +432,10 @@ class SessionModel(
         }
     }
 
-    /** 将高频流式补丁按帧（默认 16 ms）合批；首包立即可见，窗口内连续批次合并为单次状态更新。 */
+    /**
+     * 将高频流式补丁按帧合批（空闲 16 ms / 滚动 48 ms / 路由与手势动效期间 96 ms）；
+     * 空闲首包立即可见，动效并发期间自动让渡 120 Hz 帧预算并合并为单次状态更新，绝不丢补丁。
+     */
     private fun enqueuePatchBatch(batch: PatchBatch) {
         if (_state.value.thread == null) return
         pendingPatches.add(batch)
@@ -440,14 +443,23 @@ class SessionModel(
             flushPendingPatches()
             return
         }
+        val effectiveCoalesceMs =
+            sh.kettu.android.ui.common.KettuMotionScheduler.Global.recommendedPatchCoalesceMs(patchCoalesceMs)
         val now = nowMs()
         val elapsed = now - lastPatchFlushMs
-        if (patchFlushJob == null && (lastPatchFlushMs == 0L || elapsed >= patchCoalesceMs)) {
+        if (patchFlushJob == null &&
+            effectiveCoalesceMs <= patchCoalesceMs &&
+            (lastPatchFlushMs == 0L || elapsed >= effectiveCoalesceMs)
+        ) {
             flushPendingPatches()
             return
         }
         if (patchFlushJob == null) {
-            val waitMs = (patchCoalesceMs - elapsed).coerceAtLeast(1L)
+            val waitMs = if (lastPatchFlushMs == 0L) {
+                effectiveCoalesceMs
+            } else {
+                (effectiveCoalesceMs - elapsed).coerceAtLeast(1L)
+            }
             patchFlushJob = scope.launch {
                 delay(waitMs)
                 patchFlushJob = null

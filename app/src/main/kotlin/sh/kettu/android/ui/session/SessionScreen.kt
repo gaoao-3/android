@@ -348,6 +348,24 @@ fun SessionScreen(
     val listState = rememberLazyListState(
         prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 4) },
     )
+    // 滚动对话流期间向全局动画调度器申请 INTERACTIVE 租约，平滑合并高频 AI 流式吐字以锁定 120 Hz 帧率
+    val motionScheduler = sh.kettu.android.ui.common.LocalMotionScheduler.current
+    LaunchedEffect(listState, motionScheduler) {
+        var scrollLease: sh.kettu.android.ui.common.MotionLease? = null
+        try {
+            snapshotFlow { listState.isScrollInProgress }
+                .collect { scrolling ->
+                    if (scrolling && scrollLease == null) {
+                        scrollLease = motionScheduler.beginMotion(sh.kettu.android.ui.common.MotionPriority.INTERACTIVE)
+                    } else if (!scrolling && scrollLease != null) {
+                        scrollLease?.close()
+                        scrollLease = null
+                    }
+                }
+        } finally {
+            scrollLease?.close()
+        }
+    }
     var initialScrollDone by remember(sessionRef) { mutableStateOf(false) }
 
     val isNearBottom by remember {

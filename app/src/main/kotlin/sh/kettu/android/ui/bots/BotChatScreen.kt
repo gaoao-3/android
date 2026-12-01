@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -56,6 +57,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -423,7 +425,27 @@ fun BotChatScreen(
         }
     }
 
-    val listState = rememberLazyListState()
+    @OptIn(ExperimentalFoundationApi::class)
+    val listState = rememberLazyListState(
+        prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 4) },
+    )
+    val motionScheduler = sh.kettu.android.ui.common.LocalMotionScheduler.current
+    LaunchedEffect(listState, motionScheduler) {
+        var scrollLease: sh.kettu.android.ui.common.MotionLease? = null
+        try {
+            snapshotFlow { listState.isScrollInProgress }
+                .collect { scrolling ->
+                    if (scrolling && scrollLease == null) {
+                        scrollLease = motionScheduler.beginMotion(sh.kettu.android.ui.common.MotionPriority.INTERACTIVE)
+                    } else if (!scrolling && scrollLease != null) {
+                        scrollLease?.close()
+                        scrollLease = null
+                    }
+                }
+        } finally {
+            scrollLease?.close()
+        }
+    }
     LaunchedEffect(timelineItems.size) {
         if (timelineItems.isNotEmpty()) {
             val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)

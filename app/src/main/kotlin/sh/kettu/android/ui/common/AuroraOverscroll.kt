@@ -83,19 +83,25 @@ object AuroraOverscrollPhysics {
 class AuroraOverscrollFactory(
     private val scope: CoroutineScope,
     private val density: Density,
+    private val scheduler: KettuMotionScheduler = KettuMotionScheduler.Global,
 ) : OverscrollFactory {
     private val maxPullPx: Float = with(density) { AuroraOverscrollPhysics.DEFAULT_MAX_PULL_DP.dp.toPx() }
 
     override fun createOverscrollEffect(): OverscrollEffect =
-        AuroraBouncyOverscrollEffect(scope = scope, maxPullPx = maxPullPx)
+        AuroraBouncyOverscrollEffect(scope = scope, maxPullPx = maxPullPx, scheduler = scheduler)
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is AuroraOverscrollFactory) return false
-        return scope === other.scope && maxPullPx == other.maxPullPx
+        return scope === other.scope && maxPullPx == other.maxPullPx && scheduler === other.scheduler
     }
 
-    override fun hashCode(): Int = 31 * scope.hashCode() + maxPullPx.hashCode()
+    override fun hashCode(): Int {
+        var result = scope.hashCode()
+        result = 31 * result + maxPullPx.hashCode()
+        result = 31 * result + scheduler.hashCode()
+        return result
+    }
 }
 
 /**
@@ -108,6 +114,7 @@ class AuroraOverscrollFactory(
 private class AuroraBouncyOverscrollEffect(
     private val scope: CoroutineScope,
     private val maxPullPx: Float,
+    private val scheduler: KettuMotionScheduler,
 ) : OverscrollEffect {
     private val drawOffsetX = mutableFloatStateOf(0f)
     private val drawOffsetY = mutableFloatStateOf(0f)
@@ -118,6 +125,17 @@ private class AuroraBouncyOverscrollEffect(
     private var rawPullY: Float = 0f
     private var settleJobX: Job? = null
     private var settleJobY: Job? = null
+    private var dragLease: MotionLease? = null
+
+    private fun syncDragLease() {
+        val pulled = abs(drawOffsetX.floatValue) > 0.5f || abs(drawOffsetY.floatValue) > 0.5f
+        if (pulled && dragLease == null) {
+            dragLease = scheduler.beginMotion(MotionPriority.INTERACTIVE)
+        } else if (!pulled && dragLease != null) {
+            dragLease?.close()
+            dragLease = null
+        }
+    }
 
     override val isInProgress: Boolean
         get() = abs(drawOffsetX.floatValue) > 0.5f || abs(drawOffsetY.floatValue) > 0.5f ||
@@ -207,6 +225,7 @@ private class AuroraBouncyOverscrollEffect(
                 consumedPostY = leftover.y
                 drawOffsetY.floatValue = AuroraOverscrollPhysics.rubberBand(rawPullY, maxPullPx)
             }
+            syncDragLease()
         }
 
         return preConsumed + consumedByScroll + Offset(consumedPostX, consumedPostY)
@@ -251,70 +270,94 @@ private class AuroraBouncyOverscrollEffect(
     private fun springBackX(from: Float, initialVelocity: Float = 0f) {
         settleJobX?.cancel()
         settleJobX = scope.launch {
-            animX.snapTo(from)
-            animX.animateTo(
-                targetValue = 0f,
-                animationSpec = KettuMotion.overscrollSpringFloat(),
-                initialVelocity = initialVelocity,
-            ) {
-                drawOffsetX.floatValue = value
+            scheduler.withMotion(MotionPriority.INTERACTIVE) {
+                try {
+                    animX.snapTo(from)
+                    animX.animateTo(
+                        targetValue = 0f,
+                        animationSpec = KettuMotion.overscrollSpringFloat(),
+                        initialVelocity = initialVelocity,
+                    ) {
+                        drawOffsetX.floatValue = value
+                    }
+                    drawOffsetX.floatValue = 0f
+                } finally {
+                    syncDragLease()
+                }
             }
-            drawOffsetX.floatValue = 0f
         }
     }
 
     private fun springBackY(from: Float, initialVelocity: Float = 0f) {
         settleJobY?.cancel()
         settleJobY = scope.launch {
-            animY.snapTo(from)
-            animY.animateTo(
-                targetValue = 0f,
-                animationSpec = KettuMotion.overscrollSpringFloat(),
-                initialVelocity = initialVelocity,
-            ) {
-                drawOffsetY.floatValue = value
+            scheduler.withMotion(MotionPriority.INTERACTIVE) {
+                try {
+                    animY.snapTo(from)
+                    animY.animateTo(
+                        targetValue = 0f,
+                        animationSpec = KettuMotion.overscrollSpringFloat(),
+                        initialVelocity = initialVelocity,
+                    ) {
+                        drawOffsetY.floatValue = value
+                    }
+                    drawOffsetY.floatValue = 0f
+                } finally {
+                    syncDragLease()
+                }
             }
-            drawOffsetY.floatValue = 0f
         }
     }
 
     private fun triggerFlingBounceX(peakPx: Float) {
         settleJobX?.cancel()
         settleJobX = scope.launch {
-            animX.snapTo(drawOffsetX.floatValue)
-            animX.animateTo(
-                targetValue = peakPx,
-                animationSpec = KettuMotion.overscrollImpactSpringFloat(),
-            ) {
-                drawOffsetX.floatValue = value
+            scheduler.withMotion(MotionPriority.INTERACTIVE) {
+                try {
+                    animX.snapTo(drawOffsetX.floatValue)
+                    animX.animateTo(
+                        targetValue = peakPx,
+                        animationSpec = KettuMotion.overscrollImpactSpringFloat(),
+                    ) {
+                        drawOffsetX.floatValue = value
+                    }
+                    animX.animateTo(
+                        targetValue = 0f,
+                        animationSpec = KettuMotion.overscrollSpringFloat(),
+                    ) {
+                        drawOffsetX.floatValue = value
+                    }
+                    drawOffsetX.floatValue = 0f
+                } finally {
+                    syncDragLease()
+                }
             }
-            animX.animateTo(
-                targetValue = 0f,
-                animationSpec = KettuMotion.overscrollSpringFloat(),
-            ) {
-                drawOffsetX.floatValue = value
-            }
-            drawOffsetX.floatValue = 0f
         }
     }
 
     private fun triggerFlingBounceY(peakPx: Float) {
         settleJobY?.cancel()
         settleJobY = scope.launch {
-            animY.snapTo(drawOffsetY.floatValue)
-            animY.animateTo(
-                targetValue = peakPx,
-                animationSpec = KettuMotion.overscrollImpactSpringFloat(),
-            ) {
-                drawOffsetY.floatValue = value
+            scheduler.withMotion(MotionPriority.INTERACTIVE) {
+                try {
+                    animY.snapTo(drawOffsetY.floatValue)
+                    animY.animateTo(
+                        targetValue = peakPx,
+                        animationSpec = KettuMotion.overscrollImpactSpringFloat(),
+                    ) {
+                        drawOffsetY.floatValue = value
+                    }
+                    animY.animateTo(
+                        targetValue = 0f,
+                        animationSpec = KettuMotion.overscrollSpringFloat(),
+                    ) {
+                        drawOffsetY.floatValue = value
+                    }
+                    drawOffsetY.floatValue = 0f
+                } finally {
+                    syncDragLease()
+                }
             }
-            animY.animateTo(
-                targetValue = 0f,
-                animationSpec = KettuMotion.overscrollSpringFloat(),
-            ) {
-                drawOffsetY.floatValue = value
-            }
-            drawOffsetY.floatValue = 0f
         }
     }
 }

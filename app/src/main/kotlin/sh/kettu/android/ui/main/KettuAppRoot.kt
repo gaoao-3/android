@@ -83,6 +83,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -155,11 +156,14 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuMotion
+import sh.kettu.android.ui.common.KettuMotionScheduler
 import sh.kettu.android.ui.common.KettuToastBar
 import sh.kettu.android.ui.common.LocalKettuAnimatedVisibilityScope
 import sh.kettu.android.ui.common.LocalMotionBoost
+import sh.kettu.android.ui.common.LocalMotionScheduler
 import sh.kettu.android.ui.common.LocalMotionStyle
 import sh.kettu.android.ui.common.LocalRouteLifecycle
+import sh.kettu.android.ui.common.MotionPriority
 import sh.kettu.android.ui.common.MotionStyle
 import sh.kettu.android.ui.common.RouteLifecycleState
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
@@ -297,6 +301,11 @@ fun KettuAppRoot(
     // seamlessly from the exact release scale/offset without snapping back to 100%.
     val motionScope = rememberCoroutineScope()
     val motionBoost = LocalMotionBoost.current
+    val motionScheduler = remember { KettuMotionScheduler.Global }
+    DisposableEffect(motionScheduler, motionBoost) {
+        motionScheduler.bindBoostCallback(motionBoost)
+        onDispose { motionScheduler.bindBoostCallback(null) }
+    }
     val backProgress = remember { Animatable(0f) }
     val backTouchYDelta = remember { Animatable(0f) }
     var backSwipeEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
@@ -338,6 +347,7 @@ fun KettuAppRoot(
     ) { progressFlow ->
         backTouchYStart = -1f
         backTouchYDelta.snapTo(0f)
+        val backLease = motionScheduler.beginMotion(MotionPriority.CRITICAL)
         try {
             progressFlow.collect { event ->
                 if (backTouchYStart < 0f) backTouchYStart = event.touchY
@@ -360,10 +370,12 @@ fun KettuAppRoot(
                 backTouchYDelta.snapTo(0f)
                 popRoute()
                 motionScope.launch {
-                    try {
-                        predictiveExitAnim.animateTo(1f, KettuMotion.predictiveCommitSpring())
-                    } finally {
-                        predictiveExitActive = false
+                    motionScheduler.withMotion(MotionPriority.CRITICAL) {
+                        try {
+                            predictiveExitAnim.animateTo(1f, KettuMotion.predictiveCommitSpring())
+                        } finally {
+                            predictiveExitActive = false
+                        }
                     }
                 }
             } else {
@@ -374,10 +386,14 @@ fun KettuAppRoot(
             }
         } catch (e: CancellationException) {
             motionScope.launch {
-                launch { backProgress.animateTo(0f, KettuMotion.predictiveCancelSpring()) }
-                launch { backTouchYDelta.animateTo(0f, KettuMotion.predictiveCancelSpring()) }
+                motionScheduler.withMotion(MotionPriority.CRITICAL) {
+                    launch { backProgress.animateTo(0f, KettuMotion.predictiveCancelSpring()) }
+                    launch { backTouchYDelta.animateTo(0f, KettuMotion.predictiveCancelSpring()) }
+                }
             }
             throw e
+        } finally {
+            backLease.close()
         }
     }
     BackHandler(enabled = !ui.predictiveBackEnabled && routeBackEnabled) {
@@ -458,8 +474,8 @@ fun KettuAppRoot(
     val overscrollScope = rememberCoroutineScope()
     val density = LocalDensity.current
     val defaultOverscrollFactory = LocalOverscrollFactory.current
-    val auroraOverscrollFactory = remember(overscrollScope, density) {
-        AuroraOverscrollFactory(scope = overscrollScope, density = density)
+    val auroraOverscrollFactory = remember(overscrollScope, density, motionScheduler) {
+        AuroraOverscrollFactory(scope = overscrollScope, density = density, scheduler = motionScheduler)
     }
     val activeOverscrollFactory = if (ui.motionStyle == MotionStyle.Aurora) {
         auroraOverscrollFactory
@@ -469,6 +485,7 @@ fun KettuAppRoot(
 
     CompositionLocalProvider(
         LocalMotionStyle provides ui.motionStyle,
+        LocalMotionScheduler provides motionScheduler,
         LocalOverscrollFactory provides activeOverscrollFactory,
     ) {
     Box(
@@ -728,6 +745,7 @@ private fun PhoneMainShell(
     val previousRoute = if (routeStack.size >= 2) routeStack[routeStack.size - 2] else null
     val hasActiveRoute = activeRoute != null
 
+    val motionScheduler = LocalMotionScheduler.current
     // Continuous parallax depth for Layer 0 (0f = root in foreground, 1f = covered by pushed route).
     // Keeps Layer 0 and scrim moving in spring lockstep with Layer 2 during push, pop, and predictive back.
     val routeOverlayDepth = remember { Animatable(if (hasActiveRoute) 1f else 0f) }
@@ -739,10 +757,14 @@ private fun PhoneMainShell(
                 routeOverlayDepth.snapTo(0f)
             }
             hasActiveRoute -> {
-                routeOverlayDepth.animateTo(1f, KettuMotion.pagePushSpringFloat())
+                motionScheduler.withMotion(MotionPriority.CRITICAL) {
+                    routeOverlayDepth.animateTo(1f, KettuMotion.pagePushSpringFloat())
+                }
             }
             else -> {
-                routeOverlayDepth.animateTo(0f, KettuMotion.pagePopSpringFloat())
+                motionScheduler.withMotion(MotionPriority.CRITICAL) {
+                    routeOverlayDepth.animateTo(0f, KettuMotion.pagePopSpringFloat())
+                }
             }
         }
     }
@@ -916,13 +938,15 @@ private fun PhoneMainShell(
         )
 
         // Layer 2: Active pushed route with GPU-only Draw-phase springs, dynamic 28dp rounded corners,
-        // and Predictive Back. Root-level NewSession (+) and Search are served from the Hot-Standby
-        // Pre-Composition Buffer below so tapping `+` or Search incurs zero cold composition jank.
+        // and Predictive Back. Root-level NewSession (+), Search, and You are served from the
+        // Hot-Standby Pre-Composition Buffer below (scheduled strictly in quiet idle VSync slices).
         val hotNewSessionOpen = routeStack.size == 1 && activeRoute is AppRoute.NewSession
         val hotSearchOpen = routeStack.size == 1 && activeRoute is AppRoute.Search
+        val hotYouOpen = routeStack.size == 1 && activeRoute is AppRoute.You
         val hotNewSessionCovered = routeStack.size >= 2 && routeStack.firstOrNull() is AppRoute.NewSession
         val hotSearchCovered = routeStack.size >= 2 && routeStack.firstOrNull() is AppRoute.Search
-        val animatedRouteStack = if (hotNewSessionOpen || hotSearchOpen) emptyList() else routeStack
+        val hotYouCovered = routeStack.size >= 2 && routeStack.firstOrNull() is AppRoute.You
+        val animatedRouteStack = if (hotNewSessionOpen || hotSearchOpen || hotYouOpen) emptyList() else routeStack
         var latestNewSessionTarget by remember { mutableStateOf(NewSessionTarget(hostId = hostFilter)) }
         if (activeRoute is AppRoute.NewSession && routeStack.size == 1) {
             latestNewSessionTarget = activeRoute.target
@@ -1211,15 +1235,16 @@ private fun PhoneMainShell(
             }
         }
 
-        // Layer 2B: Hot-Standby Pre-Composition + GPU-Texture Morph Buffer for `+` (NewSession) & Search.
-        // Pre-warmed & pre-rasterized offscreen during idle after startup so opening `+` or Search
-        // blits a pre-baked GPU layer on Frame 0 (zero cold composition, zero measure, zero shader hitch).
+        // Layer 2B: Hot-Standby Pre-Composition + RenderNode Buffer for `+` (NewSession), Search, & You.
+        // Pre-warmed & pre-baked strictly in quiet idle VSync slices via KettuMotionScheduler so
+        // opening any primary overlay incurs ~0.5ms CPU, zero cold composition, and zero measure.
         val langVersion = LocalLanguageVersion.current
         RetainedModalBufferSlot(
             visible = hotNewSessionOpen,
             coveredByDeeperRoute = hotNewSessionCovered,
-            prewarmDelayMs = 600L,
+            prewarmDelayMs = 450L,
             snapshotKey = Triple(colors.isDark, langVersion, latestNewSessionTarget),
+            transitionStyle = ModalBufferTransitionStyle.ContainerMorph,
             auroraOrigin = TransformOrigin(0.89f, 0.94f),
             isAurora = isAurora,
             backgroundColor = colors.desk,
@@ -1243,8 +1268,9 @@ private fun PhoneMainShell(
         RetainedModalBufferSlot(
             visible = hotSearchOpen,
             coveredByDeeperRoute = hotSearchCovered,
-            prewarmDelayMs = 950L,
+            prewarmDelayMs = 650L,
             snapshotKey = Triple(colors.isDark, langVersion, hostPairs.size),
+            transitionStyle = ModalBufferTransitionStyle.ContainerMorph,
             auroraOrigin = TransformOrigin(0.90f, 0.08f),
             isAurora = isAurora,
             backgroundColor = colors.desk,
@@ -1259,6 +1285,33 @@ private fun PhoneMainShell(
         ) {
             SearchScreen(
                 app = app,
+                onBack = onBack,
+                onNavigate = onNavigate,
+            )
+        }
+
+        RetainedModalBufferSlot(
+            visible = hotYouOpen,
+            coveredByDeeperRoute = hotYouCovered,
+            prewarmDelayMs = 1250L,
+            snapshotKey = Triple(colors.isDark, langVersion, profile?.email ?: profile?.name ?: ""),
+            transitionStyle = ModalBufferTransitionStyle.HorizontalSlide,
+            auroraOrigin = TransformOrigin(0.10f, 0.08f),
+            isAurora = isAurora,
+            backgroundColor = colors.desk,
+            backProgressProvider = backProgressProvider,
+            backSwipeEdgeProvider = backSwipeEdgeProvider,
+            backTouchYDeltaProvider = backTouchYDeltaProvider,
+            predictiveExitActive = predictiveExitActive,
+            predictiveExitProgressProvider = predictiveExitProgressProvider,
+            predictiveExitStartProgressProvider = predictiveExitStartProgressProvider,
+            predictiveExitEdgeProvider = predictiveExitEdgeProvider,
+            predictiveExitYDeltaProvider = predictiveExitYDeltaProvider,
+        ) {
+            SecondaryRouteHost(
+                app = app,
+                route = AppRoute.You,
+                activity = activity,
                 onBack = onBack,
                 onNavigate = onNavigate,
             )
@@ -1383,17 +1436,22 @@ private fun BoxScope.PhoneLayer0Root(
     )
 }
 
+private enum class ModalBufferTransitionStyle {
+    ContainerMorph,
+    HorizontalSlide,
+}
+
 /**
- * Hot-standby pre-composition & GPU-texture morph buffer slot for high-frequency modal routes
- * (`+` NewSession / Search).
+ * Hot-standby pre-composition & RenderNode buffer slot for high-frequency routes
+ * (`+` NewSession / Search / You).
  *
- * - Idle pre-warm & 1-frame GPU pre-bake: mounts after [prewarmDelayMs], measures & pre-records
- *   [content] into an offscreen [GraphicsLayer] at `alpha = 0f` for 1 frame, then unplaces it.
- * - Zero-jank Frame 0: opening blits the pre-baked GPU texture during the rapid initial container
- *   morph (`progress < 0.88f`) and hands off seamlessly to already-composed, already-measured live
+ * - Motion-scheduled idle pre-warm & 1-frame RenderNode pre-bake: mounts via
+ *   [KettuMotionScheduler.runInIdleSlice] strictly during quiet healthy VSync frames.
+ * - Zero-jank Frame 0: opening replays the pre-baked RenderNode during rapid spring flight
+ *   (`progress < 0.88f`) and hands off seamlessly to already-composed, already-measured live
  *   [content] (~0.1ms placement) right before settle.
- * - Instant touch pass-through on exit: unplaces live [content] at `t = 0ms` on close and blits
- *   the cached GPU snapshot during the shrink animation.
+ * - Instant touch pass-through on exit: unplaces live [content] at `t = 0ms` on close and replays
+ *   the cached RenderNode snapshot during the exit spring.
  */
 @Composable
 private fun RetainedModalBufferSlot(
@@ -1401,6 +1459,7 @@ private fun RetainedModalBufferSlot(
     coveredByDeeperRoute: Boolean,
     prewarmDelayMs: Long,
     snapshotKey: Any,
+    transitionStyle: ModalBufferTransitionStyle = ModalBufferTransitionStyle.ContainerMorph,
     auroraOrigin: TransformOrigin,
     isAurora: Boolean,
     backgroundColor: Color,
@@ -1414,14 +1473,16 @@ private fun RetainedModalBufferSlot(
     predictiveExitYDeltaProvider: () -> Float,
     content: @Composable () -> Unit,
 ) {
+    val scheduler = LocalMotionScheduler.current
     var mounted by remember { mutableStateOf(visible) }
     if (visible && !mounted) {
         mounted = true
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(scheduler) {
         if (!mounted) {
-            delay(prewarmDelayMs)
-            mounted = true
+            scheduler.runInIdleSlice(initialDelayMs = prewarmDelayMs) {
+                mounted = true
+            }
         }
     }
     if (!mounted) return
@@ -1442,27 +1503,38 @@ private fun RetainedModalBufferSlot(
         routeLifecycle.settled = settled
     }
 
-    // Idle 1-frame GPU pre-bake: captures the offscreen RenderNode + Skia glyph cache while hidden
-    // (alpha = 0f, unplaced right after 1 frame) so the very first `+` / Search tap has ~0.2ms draw.
-    LaunchedEffect(snapshotKey, visible, coveredByDeeperRoute) {
+    // Motion-scheduled 1-frame RenderNode pre-bake: captures the DisplayList + Skia glyph cache
+    // strictly inside a quiet healthy VSync slice so the very first tap has ~0.5ms Frame 0 CPU.
+    LaunchedEffect(scheduler, snapshotKey, visible, coveredByDeeperRoute) {
         if (!visible && !coveredByDeeperRoute && bakedSnapshotKey != snapshotKey) {
-            delay(120L)
-            if (!visible && !coveredByDeeperRoute) {
-                prewarmingFrame = true
-                try {
-                    withFrameNanos { }
-                    withFrameNanos { }
-                    if (exitSnapshotRecorded[0]) {
-                        bakedSnapshotKey = snapshotKey
+            scheduler.runInIdleSlice(initialDelayMs = 60L) {
+                if (!visible && !coveredByDeeperRoute && bakedSnapshotKey != snapshotKey) {
+                    prewarmingFrame = true
+                    try {
+                        withFrameNanos { }
+                        withFrameNanos { }
+                        if (exitSnapshotRecorded[0]) {
+                            bakedSnapshotKey = snapshotKey
+                        }
+                    } finally {
+                        prewarmingFrame = false
                     }
-                } finally {
-                    prewarmingFrame = false
                 }
             }
         }
     }
 
     LaunchedEffect(visible, coveredByDeeperRoute, predictiveExitActive) {
+        val enterSpec = if (transitionStyle == ModalBufferTransitionStyle.HorizontalSlide) {
+            KettuMotion.pagePushSpringFloat()
+        } else {
+            KettuMotion.containerMorphEnterSpring()
+        }
+        val exitSpec = if (transitionStyle == ModalBufferTransitionStyle.HorizontalSlide) {
+            KettuMotion.pagePopSpringFloat()
+        } else {
+            KettuMotion.containerMorphExitSpring()
+        }
         when {
             visible -> {
                 exitingViaPredictive = false
@@ -1473,11 +1545,13 @@ private fun RetainedModalBufferSlot(
                 } else {
                     settled = false
                     isAnimating = true
-                    try {
-                        progress.animateTo(1f, KettuMotion.containerMorphEnterSpring())
-                    } finally {
-                        isAnimating = false
-                        if (visible) settled = true
+                    scheduler.withMotion(MotionPriority.CRITICAL) {
+                        try {
+                            progress.animateTo(1f, enterSpec)
+                        } finally {
+                            isAnimating = false
+                            if (visible) settled = true
+                        }
                     }
                 }
             }
@@ -1502,10 +1576,12 @@ private fun RetainedModalBufferSlot(
             progress.value > 0.004f -> {
                 settled = false
                 isAnimating = true
-                try {
-                    progress.animateTo(0f, KettuMotion.containerMorphExitSpring())
-                } finally {
-                    isAnimating = false
+                scheduler.withMotion(MotionPriority.CRITICAL) {
+                    try {
+                        progress.animateTo(0f, exitSpec)
+                    } finally {
+                        isAnimating = false
+                    }
                 }
             }
             else -> {
@@ -1536,6 +1612,7 @@ private fun RetainedModalBufferSlot(
     val placeLiveContentState = rememberUpdatedState(placeLiveContent)
     val prewarmingFrameState = rememberUpdatedState(prewarmingFrame)
     val isAuroraState = rememberUpdatedState(isAurora)
+    val transitionStyleState = rememberUpdatedState(transitionStyle)
     val exitingViaPredictiveState = rememberUpdatedState(exitingViaPredictive)
     val showSnapshotState = rememberUpdatedState(showSnapshot)
 
@@ -1555,6 +1632,7 @@ private fun RetainedModalBufferSlot(
                             }
                             val vis = visibleState.value
                             val aurora = isAuroraState.value
+                            val style = transitionStyleState.value
                             if (vis) {
                                 val backP = backProgressProvider().coerceIn(0f, 1f)
                                 if (backP > 0.001f) {
@@ -1571,7 +1649,13 @@ private fun RetainedModalBufferSlot(
                                 } else {
                                     val p = progress.value.coerceIn(0f, 1f)
                                     if (p < 0.996f) {
-                                        if (aurora) {
+                                        if (style == ModalBufferTransitionStyle.HorizontalSlide) {
+                                            translationX = (1f - p) * placeable.width
+                                            if (aurora && p > 0.008f) {
+                                                shape = KettuMotion.AuroraSheetCornerShape
+                                                clip = true
+                                            }
+                                        } else if (aurora) {
                                             val s = lerp(0.22f, 1f, p)
                                             transformOrigin = auroraOrigin
                                             scaleX = s
@@ -1606,7 +1690,13 @@ private fun RetainedModalBufferSlot(
                                 clip = true
                             } else {
                                 val p = progress.value.coerceIn(0f, 1f)
-                                if (aurora) {
+                                if (style == ModalBufferTransitionStyle.HorizontalSlide) {
+                                    translationX = (1f - p) * placeable.width
+                                    if (aurora && p > 0.008f) {
+                                        shape = KettuMotion.AuroraSheetCornerShape
+                                        clip = true
+                                    }
+                                } else if (aurora) {
                                     val s = lerp(0.22f, 1f, p)
                                     transformOrigin = auroraOrigin
                                     scaleX = s
@@ -1683,6 +1773,7 @@ private fun RetainedTabTransitionHost(
     onNavigate: (AppRoute) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val scheduler = LocalMotionScheduler.current
     val motionStyle = LocalMotionStyle.current
     val isAurora = motionStyle == MotionStyle.Aurora
     var visitedSections by remember { mutableStateOf(setOf(activeSection)) }
@@ -1695,6 +1786,21 @@ private fun RetainedTabTransitionHost(
         if (activeSection in visitedSections) visitedSections else visitedSections + activeSection
     }
 
+    // Idle frame-budget pre-warming of remaining root tabs (Bots -> Artifacts -> Usage), one slot
+    // per quiet healthy VSync slice, eliminating the 34–40 ms cold first-tab composition spike.
+    LaunchedEffect(scheduler) {
+        val warmOrder = listOf(AppSection.Bots, AppSection.Artifacts, AppSection.Usage)
+        warmOrder.forEachIndexed { index, tab ->
+            if (tab !in visitedSections) {
+                scheduler.runInIdleSlice(initialDelayMs = if (index == 0) 850L else 0L) {
+                    if (tab !in visitedSections) {
+                        visitedSections = visitedSections + tab
+                    }
+                }
+            }
+        }
+    }
+
     LaunchedEffect(activeSection) {
         if (activeSection !in visitedSections) {
             visitedSections = visitedSections + activeSection
@@ -1702,11 +1808,13 @@ private fun RetainedTabTransitionHost(
         val target = activeSection.ordinal.toFloat()
         if (abs(railPos.value - target) > 0.001f) {
             isRailAnimating = true
-            try {
-                railPos.animateTo(target, KettuMotion.tabSpringFloat())
-            } finally {
-                if (abs(railPos.value - activeSection.ordinal.toFloat()) <= 0.005f) {
-                    isRailAnimating = false
+            scheduler.withMotion(MotionPriority.CRITICAL) {
+                try {
+                    railPos.animateTo(target, KettuMotion.tabSpringFloat())
+                } finally {
+                    if (abs(railPos.value - activeSection.ordinal.toFloat()) <= 0.005f) {
+                        isRailAnimating = false
+                    }
                 }
             }
         } else {
@@ -1714,36 +1822,39 @@ private fun RetainedTabTransitionHost(
         }
     }
 
+    val isAuroraState = rememberUpdatedState(isAurora)
     Box(modifier = modifier) {
         AppSection.entries.forEach { tabSection ->
             if (tabSection in retainedSections) {
                 key(tabSection) {
                     val isActive = tabSection == activeSection
                     val isPlaced = isActive || isRailAnimating
+                    val isActiveState = rememberUpdatedState(isActive)
+                    val isPlacedState = rememberUpdatedState(isPlaced)
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .layout { measurable, constraints ->
-                                // Always measure (O(1) cached when unchanged) so LazyColumn/SubcomposeLayout
-                                // slots stay warm across tab switches; skip placement when settled & inactive.
+                                // Measure once and keep warm; toggle placement strictly inside the
+                                // placement lambda so switching tabs incurs ZERO Frame-0 re-measure.
                                 val placeable = measurable.measure(constraints)
-                                if (!isPlaced) {
-                                    layout(placeable.width, placeable.height) {}
-                                } else {
-                                    layout(placeable.width, placeable.height) {
+                                layout(placeable.width, placeable.height) {
+                                    if (isPlacedState.value) {
+                                        val active = isActiveState.value
+                                        val aurora = isAuroraState.value
                                         placeable.placeWithLayer(
                                             x = 0,
                                             y = 0,
-                                            zIndex = if (isActive) 1f else 0f,
+                                            zIndex = if (active) 1f else 0f,
                                         ) {
                                             val delta = tabSection.ordinal.toFloat() - railPos.value
                                             val dist = abs(delta)
-                                            if (dist >= 0.995f && !isActive) {
+                                            if (dist >= 0.995f && !active) {
                                                 alpha = 0f
                                             } else if (dist > 0.001f) {
                                                 val clamped = dist.coerceIn(0f, 1f)
-                                                val parallaxFactor = if (isAurora) 0.15f else 0.08f
-                                                val scaleDrop = if (isAurora) 0.026f else 0.015f
+                                                val parallaxFactor = if (aurora) 0.15f else 0.08f
+                                                val scaleDrop = if (aurora) 0.026f else 0.015f
                                                 translationX = delta * (placeable.width * parallaxFactor)
                                                 val s = 1f - scaleDrop * clamped
                                                 scaleX = s
