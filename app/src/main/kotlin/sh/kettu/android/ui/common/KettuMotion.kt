@@ -25,6 +25,10 @@ import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -65,6 +69,26 @@ enum class MotionStyle(val key: String) {
 
 /** Active [MotionStyle] propagated through Composition (read on style switch, never per frame). */
 val LocalMotionStyle = staticCompositionLocalOf { MotionStyle.Aurora }
+
+/**
+ * Mutable-state lifecycle holder for a route slot provided via [LocalRouteLifecycle].
+ *
+ * Providing a single stable instance (instead of toggling primitive `staticCompositionLocalOf`
+ * booleans) ensures flipping [visible] or [settled] during 120 Hz hot-standby open/close triggers
+ * ZERO subtree recomposition inside pre-composed screens. Consumers observe [visible]/[settled]
+ * inside `LaunchedEffect` via `snapshotFlow`.
+ */
+@Stable
+class RouteLifecycleState(
+    initialVisible: Boolean = true,
+    initialSettled: Boolean = true,
+) {
+    var visible by mutableStateOf(initialVisible)
+    var settled by mutableStateOf(initialSettled)
+}
+
+/** Route slot lifecycle holder; reference stays constant for the lifetime of the slot. */
+val LocalRouteLifecycle = staticCompositionLocalOf { RouteLifecycleState() }
 
 /**
  * Signal propagated from [sh.kettu.android.app.MainActivity] so programmatic transitions and

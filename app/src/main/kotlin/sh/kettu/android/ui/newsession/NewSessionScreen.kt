@@ -57,7 +57,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.kettu.android.app.AppModel
@@ -87,6 +90,7 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
+import sh.kettu.android.ui.common.LocalRouteLifecycle
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
@@ -258,51 +262,68 @@ fun NewSessionScreen(
     var starState by remember(selectedHostId) { mutableStateOf<GitHubStarState?>(null) }
     var starring by remember { mutableStateOf(false) }
 
-    // 加载所选项目的 Git 分支与 Worktree 模板配置
-    LaunchedEffect(selectedHost?.id, selectedProjectPath, isOnline) {
+    val routeLifecycle = LocalRouteLifecycle.current
+
+    // 加载所选项目的 Git 分支与 Worktree 模板配置（通过 snapshotFlow 观察热待机生命周期，零首帧重组）
+    LaunchedEffect(routeLifecycle, selectedHost?.id, selectedProjectPath, isOnline) {
         val h = selectedHost ?: return@LaunchedEffect
         val path = selectedProjectPath ?: return@LaunchedEffect
         if (!isOnline) return@LaunchedEffect
-        loadingBranches = true
-        runCatching { h.client.worktreeSettings(path) }.onSuccess { worktreeSettings = it }
-        runCatching { h.client.gitStatus(path) }.onSuccess { status ->
-            gitStatus = status
-            if (worktree.base == null) {
-                val base = status.head.branch ?: status.defaultBranch
-                if (base != null) worktree = worktree.copy(base = base)
+        snapshotFlow { routeLifecycle.visible && routeLifecycle.settled }
+            .distinctUntilChanged()
+            .collectLatest { ready ->
+                if (!ready) return@collectLatest
+                loadingBranches = true
+                runCatching { h.client.worktreeSettings(path) }.onSuccess { worktreeSettings = it }
+                runCatching { h.client.gitStatus(path) }.onSuccess { status ->
+                    gitStatus = status
+                    if (worktree.base == null) {
+                        val base = status.head.branch ?: status.defaultBranch
+                        if (base != null) worktree = worktree.copy(base = base)
+                    }
+                }
+                runCatching { h.client.gitBranches(path) }.onSuccess { list ->
+                    branchList = list
+                    if (worktree.base == null) {
+                        val cur = list.branches.firstOrNull { it.current }?.name ?: list.branches.firstOrNull()?.name
+                        if (cur != null) worktree = worktree.copy(base = cur)
+                    }
+                }
+                loadingBranches = false
             }
-        }
-        runCatching { h.client.gitBranches(path) }.onSuccess { list ->
-            branchList = list
-            if (worktree.base == null) {
-                val cur = list.branches.firstOrNull { it.current }?.name ?: list.branches.firstOrNull()?.name
-                if (cur != null) worktree = worktree.copy(base = cur)
-            }
-        }
-        loadingBranches = false
     }
 
     // 切换到 Workflow 模式时拉取主机 Workflow 列表
-    LaunchedEffect(composeKind, selectedHost?.id, isOnline) {
+    LaunchedEffect(routeLifecycle, composeKind, selectedHost?.id, isOnline) {
         val h = selectedHost ?: return@LaunchedEffect
         if (composeKind != ComposeKind.Workflow || !isOnline) return@LaunchedEffect
-        loadingWorkflows = true
-        runCatching { h.client.workflows() }
-            .onSuccess { entries ->
-                val usable = entries.filter { it.usable }
-                workflowList = usable
-                if (selectedWorkflowId == null || usable.none { it.id == selectedWorkflowId }) {
-                    selectedWorkflowId = usable.firstOrNull()?.id
-                }
+        snapshotFlow { routeLifecycle.visible && routeLifecycle.settled }
+            .distinctUntilChanged()
+            .collectLatest { ready ->
+                if (!ready) return@collectLatest
+                loadingWorkflows = true
+                runCatching { h.client.workflows() }
+                    .onSuccess { entries ->
+                        val usable = entries.filter { it.usable }
+                        workflowList = usable
+                        if (selectedWorkflowId == null || usable.none { it.id == selectedWorkflowId }) {
+                            selectedWorkflowId = usable.firstOrNull()?.id
+                        }
+                    }
+                loadingWorkflows = false
             }
-        loadingWorkflows = false
     }
 
-    // 拉取 GitHub Star 状态（仅当未关闭提醒时）
-    LaunchedEffect(selectedHost?.id, isOnline, ui.starDismissed) {
+    // 拉取 GitHub Star 状态（仅当未关闭提醒且动效已落地时）
+    LaunchedEffect(routeLifecycle, selectedHost?.id, isOnline, ui.starDismissed) {
         val h = selectedHost ?: return@LaunchedEffect
         if (ui.starDismissed || !isOnline) return@LaunchedEffect
-        runCatching { h.client.starState() }.onSuccess { starState = it }
+        snapshotFlow { routeLifecycle.visible && routeLifecycle.settled }
+            .distinctUntilChanged()
+            .collectLatest { ready ->
+                if (!ready) return@collectLatest
+                runCatching { h.client.starState() }.onSuccess { starState = it }
+            }
     }
 
     // 最近 3 条可快速继续的会话

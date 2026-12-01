@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -567,7 +568,10 @@ fun HomeScreen(
     var projectActionTarget by remember { mutableStateOf<Pair<HostModel, Project>?>(null) }
     var iconPickerTarget by remember { mutableStateOf<Pair<HostModel, Project>?>(null) }
     var openedSwipeKey by remember { mutableStateOf<String?>(null) }
-    val listState = rememberLazyListState()
+    @OptIn(ExperimentalFoundationApi::class)
+    val listState = rememberLazyListState(
+        prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 4) },
+    )
 
     // 列表开始纵向滚动时，自动收回已展开的侧滑操作按钮
     LaunchedEffect(listState.isScrollInProgress) {

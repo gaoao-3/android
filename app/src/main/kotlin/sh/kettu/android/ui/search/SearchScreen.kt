@@ -39,6 +39,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,6 +60,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostManagePage
@@ -84,6 +87,7 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuTag
+import sh.kettu.android.ui.common.LocalRouteLifecycle
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
 import sh.kettu.android.ui.home.displayTitle
@@ -267,22 +271,29 @@ fun SearchScreen(
     }
     val multipleHosts = ui.hosts.size > 1
 
-    // 异步拉取各在线主机的 Artifacts 与 Routines 用于本地即时筛选
+    // 异步拉取各在线主机的 Artifacts 与 Routines 用于本地即时筛选（通过 snapshotFlow 观察，零首帧重组）
+    val routeLifecycle = LocalRouteLifecycle.current
     val hostArtifacts = remember { mutableStateMapOf<String, List<ArtifactSummary>>() }
     val hostRoutines = remember { mutableStateMapOf<String, List<Routine>>() }
-    LaunchedEffect(onlineHosts.map { it.id }) {
-        coroutineScope {
-            onlineHosts.forEach { host ->
-                async {
-                    runCatching { host.client.artifacts(deleted = false) }
-                        .onSuccess { hostArtifacts[host.id] = it }
-                }
-                async {
-                    runCatching { host.client.routines().routines }
-                        .onSuccess { hostRoutines[host.id] = it }
+    LaunchedEffect(routeLifecycle, onlineHosts.map { it.id }) {
+        if (onlineHosts.isEmpty()) return@LaunchedEffect
+        snapshotFlow { routeLifecycle.visible && routeLifecycle.settled }
+            .distinctUntilChanged()
+            .collectLatest { ready ->
+                if (!ready) return@collectLatest
+                coroutineScope {
+                    onlineHosts.forEach { host ->
+                        async {
+                            runCatching { host.client.artifacts(deleted = false) }
+                                .onSuccess { hostArtifacts[host.id] = it }
+                        }
+                        async {
+                            runCatching { host.client.routines().routines }
+                                .onSuccess { hostRoutines[host.id] = it }
+                        }
+                    }
                 }
             }
-        }
     }
 
     // 远程全文对话检索状态（250ms 防抖，至少 2 个字符触发）
@@ -292,9 +303,19 @@ fun SearchScreen(
 
     val trimmedQuery = query.trim()
 
-    LaunchedEffect(Unit) {
-        delay(80L)
-        runCatching { focusRequester.requestFocus() }
+    // 热待机隐藏时自动收起键盘并重置检索态；待进场动效落地后再聚焦输入框，避免 IME 弹出打断 120Hz 首帧
+    LaunchedEffect(routeLifecycle) {
+        snapshotFlow { routeLifecycle.visible to routeLifecycle.settled }
+            .distinctUntilChanged()
+            .collectLatest { (visible, settled) ->
+                if (!visible) {
+                    keyboard?.hide()
+                    if (query.isNotEmpty()) query = ""
+                    if (scopeFilter != SearchScope.All) scopeFilter = SearchScope.All
+                } else if (settled) {
+                    runCatching { focusRequester.requestFocus() }
+                }
+            }
     }
 
     LaunchedEffect(trimmedQuery, onlineHosts.map { it.id }) {
