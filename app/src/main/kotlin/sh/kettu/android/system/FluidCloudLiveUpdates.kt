@@ -761,6 +761,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
             if (KettuStrings.isChinese()) "Live Updates 实时更新" else "Live Updates",
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
+            group = KettuNotificationManager.CHANNEL_GROUP_LIVE
             description = if (KettuStrings.isChinese()) {
                 "在状态栏胶囊与锁屏实时展示会话进度、待审批与完成状态"
             } else {
@@ -1104,6 +1105,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
             .setOnlyAlertOnce(true)
             .setVisibility(if (showDetails) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
             .setCategory(if (snap.kind == FluidCloudReducer.Kind.RUNNING) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_STATUS)
+            .setGroup(KettuNotificationManager.GROUP_LIVE)
             .setContentIntent(contentPi)
             .setDeleteIntent(dismissPi)
 
@@ -1520,6 +1522,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
             .setContentText(text)
             .setColor(accent)
             .setOngoing(true)
+            .setGroup(KettuNotificationManager.GROUP_LIVE)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(contentPi)
         if (Build.VERSION.SDK_INT >= 36 && snap.shortChip.isNotBlank()) {

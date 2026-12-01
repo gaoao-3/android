@@ -288,6 +288,7 @@ class KettuKeepAliveService : Service() {
                 KettuStrings.t("Background connection"),
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
+                group = KettuNotificationManager.CHANNEL_GROUP_LIVE
                 description = KettuStrings.t("Keeps live host links active while sessions run in the background")
                 setShowBadge(false)
                 setSound(null, null)
@@ -459,6 +460,7 @@ class KettuKeepAliveService : Service() {
                 .setOnlyAlertOnce(true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .setGroup(KettuNotificationManager.GROUP_LIVE)
                 .setContentIntent(openPi)
                 .addAction(0, stopLabel, stopPi)
                 .build()

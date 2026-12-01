@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
+import android.app.NotificationChannelGroup
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -35,20 +36,77 @@ import java.util.concurrent.atomic.AtomicBoolean
 class KettuNotificationManager(private val context: Context) {
 
     companion object {
+        const val CHANNEL_GROUP_ALERTS = "kettu_group_alerts"
+        const val CHANNEL_GROUP_LIVE = "kettu_group_live"
+
         const val CHANNEL_ATTENTION = "kettu_attention"
         const val CHANNEL_UPDATES = "kettu_updates"
         const val CHANNEL_LIVE = "kettu_live_updates"
 
+        const val GROUP_ATTENTION = "sh.kettu.android.group.ATTENTION"
+        const val GROUP_UPDATES = "sh.kettu.android.group.UPDATES"
+        const val GROUP_LIVE = "sh.kettu.android.group.LIVE"
+
         const val ACTION_ALLOW_ONCE = "sh.kettu.android.action.ALLOW_ONCE"
         const val ACTION_DENY = "sh.kettu.android.action.DENY"
+        const val ACTION_NOTIFICATION_DISMISSED = "sh.kettu.android.action.NOTIFICATION_DISMISSED"
         const val EXTRA_HOST_ID = "host_id"
         const val EXTRA_SESSION_ID = "session_id"
         const val EXTRA_REQUEST_ID = "request_id"
         const val EXTRA_OPTION_ID = "option_id"
         const val EXTRA_NOTIFICATION_ID = "notification_id"
+        const val EXTRA_GROUP_KEY = "group_key"
         const val EXTRA_OPEN_OVERVIEW = "open_overview"
 
         private const val LIVE_NOTIFICATION_ID = 90001
+        private const val SUMMARY_ATTENTION_ID = 90101
+        private const val SUMMARY_UPDATES_ID = 90102
+
+        internal fun buildGroupSummaryPlan(
+            groupKey: String,
+            items: List<GroupSummaryItem>,
+            showDetails: Boolean,
+            zh: Boolean,
+        ): GroupSummaryPlan? {
+            if (items.size < 2) return null
+            val isAttention = groupKey == GROUP_ATTENTION
+            val count = items.size
+            val title = if (isAttention) {
+                if (zh) "$count 项待审批请求" else "$count approval requests"
+            } else {
+                if (zh) "$count 条会话动态" else "$count session updates"
+            }
+            val summaryText = if (isAttention) {
+                if (zh) "待你处理 · $count 项" else "Needs attention · $count"
+            } else {
+                if (zh) "会话动态 · $count 条" else "Session updates · $count"
+            }
+            val redactedText = if (isAttention) {
+                if (zh) "有 $count 项请求等待你确认" else "$count requests waiting for your answer"
+            } else {
+                if (zh) "有 $count 条来自电脑的新动态" else "$count new updates from your computers"
+            }
+            val lines = if (showDetails) {
+                items.take(5).mapNotNull { item ->
+                    val t = item.title.trim()
+                    val b = item.body.trim()
+                    when {
+                        t.isNotEmpty() && b.isNotEmpty() -> "$t · $b"
+                        t.isNotEmpty() -> t
+                        b.isNotEmpty() -> b
+                        else -> null
+                    }
+                }
+            } else {
+                emptyList()
+            }
+            return GroupSummaryPlan(
+                title = title,
+                summaryText = summaryText,
+                inboxLines = lines,
+                redactedText = redactedText,
+            )
+        }
 
         /** Opens a session of a computer in Kettu. */
         fun sessionIntent(context: Context, hostId: String, sessionId: String): Intent =
@@ -65,6 +123,19 @@ class KettuNotificationManager(private val context: Context) {
                 putExtra(EXTRA_OPEN_OVERVIEW, true)
             }
     }
+
+    /** Pure-JVM plan for rendering a bundled Android notification group summary. */
+    internal data class GroupSummaryItem(
+        val title: String,
+        val body: String,
+    )
+
+    internal data class GroupSummaryPlan(
+        val title: String,
+        val summaryText: String,
+        val inboxLines: List<String>,
+        val redactedText: String,
+    )
 
     private class Shown(val kind: HostAttention.Kind, var applied: Boolean = false)
 
@@ -188,14 +259,28 @@ class KettuNotificationManager(private val context: Context) {
             }
         }
 
-    /** 创建通知渠道（Android 8.0+；API 36+ 仅创建 Promoted Live Updates 渠道，低版本仅创建旧版低优通道）。 */
+    /** 创建通知渠道与系统设置分组（Android 8.0+；保留旧渠道 ID 完全向后兼容）。 */
     fun ensureChannels() {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        val zh = KettuStrings.isChinese()
+        nm.createNotificationChannelGroups(
+            listOf(
+                NotificationChannelGroup(
+                    CHANNEL_GROUP_ALERTS,
+                    if (zh) "会话提醒" else "Session alerts",
+                ),
+                NotificationChannelGroup(
+                    CHANNEL_GROUP_LIVE,
+                    if (zh) "实时状态" else "Live status",
+                ),
+            ),
+        )
         val attention = NotificationChannel(
             CHANNEL_ATTENTION,
             KettuStrings.t("Needs your answer"),
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
+            group = CHANNEL_GROUP_ALERTS
             description = KettuStrings.t("Permission approvals, questions, and plan reviews")
             enableVibration(true)
         }
@@ -204,6 +289,7 @@ class KettuNotificationManager(private val context: Context) {
             KettuStrings.t("Session updates"),
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
+            group = CHANNEL_GROUP_ALERTS
             description = KettuStrings.t("Finished turns and errors")
         }
         val channels = mutableListOf(attention, updates)
@@ -213,6 +299,7 @@ class KettuNotificationManager(private val context: Context) {
                 KettuStrings.t("Live updates"),
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
+                group = CHANNEL_GROUP_LIVE
                 description = KettuStrings.t("Ongoing requests waiting for your answer")
                 setShowBadge(false)
             }
@@ -270,6 +357,9 @@ class KettuNotificationManager(private val context: Context) {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
+            .setGroup(GROUP_ATTENTION)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setDeleteIntent(dismissedPendingIntent(GROUP_ATTENTION, notifId))
             .setContentIntent(contentPi)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(lockScreenVersion(CHANNEL_ATTENTION, hostName, waiting, contentPi))
@@ -295,7 +385,7 @@ class KettuNotificationManager(private val context: Context) {
         if (!pushTag.isNullOrBlank()) {
             rememberPushTag(pushTag, notifId)
         }
-        post(hostId, sessionId, HostAttention.Kind.PERMISSION, builder.build())
+        post(hostId, sessionId, HostAttention.Kind.PERMISSION, builder.build(), GROUP_ATTENTION)
     }
 
     /** An answer from a notification that did not get through: it opens the request and offers no answers. */
@@ -316,10 +406,13 @@ class KettuNotificationManager(private val context: Context) {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
+            .setGroup(GROUP_ATTENTION)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setDeleteIntent(dismissedPendingIntent(GROUP_ATTENTION, notifId))
             .setContentIntent(contentPi)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
-        post(hostId, sessionId, HostAttention.Kind.PERMISSION, notification)
+        post(hostId, sessionId, HostAttention.Kind.PERMISSION, notification, GROUP_ATTENTION)
     }
 
     /** A session's turn that finished or failed. */
@@ -352,6 +445,9 @@ class KettuNotificationManager(private val context: Context) {
             .setContentText(finalBody)
             .setStyle(NotificationCompat.BigTextStyle().bigText(finalBody))
             .setAutoCancel(true)
+            .setGroup(GROUP_UPDATES)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setDeleteIntent(dismissedPendingIntent(GROUP_UPDATES, notifId))
             .setContentIntent(pi)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(lockScreenVersion(CHANNEL_UPDATES, hostName, activity, pi))
@@ -359,7 +455,7 @@ class KettuNotificationManager(private val context: Context) {
         if (!pushTag.isNullOrBlank()) {
             rememberPushTag(pushTag, notifId)
         }
-        post(hostId, sessionId, kind, notif)
+        post(hostId, sessionId, kind, notif, GROUP_UPDATES)
     }
 
     /** Shows an encrypted FCM push alert that is not tied to a regular chat session (e.g. task, limit, update, discovery). */
@@ -376,6 +472,7 @@ class KettuNotificationManager(private val context: Context) {
         ensureChannels()
         val highPriority = notice.kind == PushNotice.Kind.DISCOVERY_REQUEST || notice.kind == PushNotice.Kind.TASK
         val channel = if (highPriority) CHANNEL_ATTENTION else CHANNEL_UPDATES
+        val groupKey = if (highPriority) GROUP_ATTENTION else GROUP_UPDATES
         val notifId = "push:$appHostId:$tag".hashCode()
         val launchIntent = if (!notice.sessionId.isNullOrBlank()) {
             sessionIntent(context, appHostId, notice.sessionId!!)
@@ -399,12 +496,16 @@ class KettuNotificationManager(private val context: Context) {
             .setStyle(NotificationCompat.BigTextStyle().bigText(finalBody))
             .setPriority(if (highPriority) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
+            .setGroup(groupKey)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setDeleteIntent(dismissedPendingIntent(groupKey, notifId))
             .setContentIntent(pi)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(lockScreenVersion(channel, hostName, activity, pi))
             .build()
         rememberPushTag(tag, notifId)
         runCatching { NotificationManagerCompat.from(context).notify(notifId, notif) }
+        syncGroupSummary(groupKey)
     }
 
     /** Cancels notifications matching an encrypted FCM `withdraw` event by tag and optional session ID. */
@@ -423,6 +524,7 @@ class KettuNotificationManager(private val context: Context) {
         if (!hostId.isNullOrBlank()) {
             runCatching { nm.cancel("push:$hostId:$tag".hashCode()) }
         }
+        syncAllGroupSummaries()
     }
 
     private fun rememberPushTag(tag: String, notifId: Int) {
@@ -458,6 +560,7 @@ class KettuNotificationManager(private val context: Context) {
         fluidCloud.clearPendingApproval(hostId, sessionId)
         fluidCloud.withdrawFromPush(hostId, sessionId)
         NotificationManagerCompat.from(context).cancel(notificationId(hostId, sessionId))
+        syncAllGroupSummaries()
     }
 
     /** 更新或结束常驻 Live Updates 通知（对应 iOS 灵动岛等待授权状态）。 */
@@ -506,6 +609,7 @@ class KettuNotificationManager(private val context: Context) {
             .setContentText(body)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setGroup(GROUP_LIVE)
             .setWhen(waitingSince)
             .setShowWhen(true)
             .setUsesChronometer(true)
@@ -520,9 +624,99 @@ class KettuNotificationManager(private val context: Context) {
 
     private fun notificationId(hostId: String, sessionId: String) = key(hostId, sessionId).hashCode()
 
-    private fun post(hostId: String, sessionId: String, kind: HostAttention.Kind, notification: Notification) {
+    private fun post(
+        hostId: String,
+        sessionId: String,
+        kind: HostAttention.Kind,
+        notification: Notification,
+        groupKey: String,
+    ) {
         shown[key(hostId, sessionId)] = Shown(kind)
         runCatching { NotificationManagerCompat.from(context).notify(notificationId(hostId, sessionId), notification) }
+        syncGroupSummary(groupKey)
+    }
+
+    /** Reconciles both alert and update group summaries against currently active shade notifications. */
+    fun syncAllGroupSummaries() {
+        syncGroupSummary(GROUP_ATTENTION)
+        syncGroupSummary(GROUP_UPDATES)
+    }
+
+    /**
+     * Posts/updates an `InboxStyle` group summary when 2+ child notifications are active in [groupKey],
+     * or cancels the summary cleanly when 0–1 remain so no orphan summary lingers in the shade.
+     */
+    fun syncGroupSummary(groupKey: String) {
+        val summaryId = when (groupKey) {
+            GROUP_ATTENTION -> SUMMARY_ATTENTION_ID
+            GROUP_UPDATES -> SUMMARY_UPDATES_ID
+            else -> return
+        }
+        val channelId = if (groupKey == GROUP_ATTENTION) CHANNEL_ATTENTION else CHANNEL_UPDATES
+        val systemNm = context.getSystemService(NotificationManager::class.java) ?: return
+        val activeChildren = runCatching {
+            systemNm.activeNotifications.filter { sbn ->
+                sbn.notification.group == groupKey &&
+                    (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0 &&
+                    sbn.id != summaryId
+            }.sortedByDescending { it.postTime }
+        }.getOrDefault(emptyList())
+
+        val items = activeChildren.map { sbn ->
+            val extras = sbn.notification.extras
+            val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+            val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+            GroupSummaryItem(title = title, body = text)
+        }
+        val plan = buildGroupSummaryPlan(
+            groupKey = groupKey,
+            items = items,
+            showDetails = showLockScreenDetails,
+            zh = KettuStrings.isChinese(),
+        )
+        if (plan == null || !enabled || !hasPermission()) {
+            runCatching { NotificationManagerCompat.from(context).cancel(summaryId) }
+            return
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            summaryId,
+            overviewIntent(context),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val inbox = NotificationCompat.InboxStyle()
+            .setBigContentTitle(plan.title)
+            .setSummaryText(plan.summaryText)
+        plan.inboxLines.forEach { inbox.addLine(it) }
+        val summaryNotification = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_notification_icon)
+            .setContentTitle(plan.title)
+            .setContentText(if (showLockScreenDetails) plan.summaryText else plan.redactedText)
+            .setStyle(inbox)
+            .setNumber(activeChildren.size)
+            .setGroup(groupKey)
+            .setGroupSummary(true)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(pi)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(lockScreenVersion(channelId, "Kettu", plan.redactedText, pi))
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(summaryId, summaryNotification) }
+    }
+
+    private fun dismissedPendingIntent(groupKey: String, notifId: Int): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_NOTIFICATION_DISMISSED
+            putExtra(EXTRA_GROUP_KEY, groupKey)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            notifId * 31 + 7,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     /** What a secure Lock Screen shows in place of a notification: no session, request or reply. */
@@ -602,9 +796,17 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
         @Volatile
         var onQuickReply: ((hostId: String, sessionId: String, text: String, isRunning: Boolean) -> Unit)? = null
+
+        @Volatile
+        var onNotificationDismissed: ((groupKey: String) -> Unit)? = null
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == KettuNotificationManager.ACTION_NOTIFICATION_DISMISSED) {
+            val groupKey = intent.getStringExtra(KettuNotificationManager.EXTRA_GROUP_KEY) ?: return
+            onNotificationDismissed?.invoke(groupKey)
+            return
+        }
         if (intent.action == KettuKeepAliveService.ACTION_STOP_BROADCAST) {
             KettuKeepAliveService.stop(context)
             runCatching { NotificationManagerCompat.from(context).cancel(KettuKeepAliveService.NOTIFICATION_ID) }
@@ -650,6 +852,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
             return
         }
         NotificationManagerCompat.from(context).cancel(notifId)
+        onNotificationDismissed?.invoke(KettuNotificationManager.GROUP_ATTENTION)
         val callback = onQuickAnswer ?: return
         val pending = goAsync()
         val finished = AtomicBoolean(false)

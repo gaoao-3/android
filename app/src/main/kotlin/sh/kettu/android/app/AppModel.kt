@@ -324,6 +324,9 @@ class AppModel(val context: Context) {
         NotificationActionReceiver.onDismissIsland = {
             notifications.dismissFluidCloud()
         }
+        NotificationActionReceiver.onNotificationDismissed = { groupKey ->
+            notifications.syncGroupSummary(groupKey)
+        }
         NotificationActionReceiver.onQuickReply = { hostId, sessionId, text, isRunning ->
             notifications.recordFluidCloudQuickReply(hostId, sessionId, text)
             syncWidgetsAndLiveNotifications()
