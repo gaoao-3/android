@@ -683,6 +683,7 @@ class HostModel(
             if (shownSessionIds.isNotEmpty() || lastReportedShownIds == null) {
                 syncShownSessions()
             }
+            app?.fcmPush?.onHostOnline(this)
             sessionModels.values.toList().forEach { model ->
                 if (shouldRefreshIfOnline) {
                     runCatching { model.onHostReconnected() }

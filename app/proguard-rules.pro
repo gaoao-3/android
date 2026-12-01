@@ -24,6 +24,9 @@
 -keep class sh.kettu.kit.account.AccountUsage { *; }
 -keep class sh.kettu.kit.remote.HostRelay { *; }
 -keep class sh.kettu.kit.remote.KnownHost { *; }
+-keep class sh.kettu.kit.push.PushHosts { *; }
+-keep class sh.kettu.kit.push.PushHosts$Host { *; }
+-keep class sh.kettu.kit.push.PushNotice { *; }
 -keep class sh.kettu.kit.model.HostSettings$Remote { *; }
 -keep class sh.kettu.kit.model.HostSettings$RelayChoice { *; }
 -keep class sh.kettu.kit.model.HostSettings$OwnRelaySettings { *; }

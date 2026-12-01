@@ -32,6 +32,7 @@ import sh.kettu.android.system.AppLocaleBridge
 import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.AppUpdateController
 import sh.kettu.android.system.CrashReports
+import sh.kettu.android.system.FcmPushController
 import sh.kettu.android.system.FrameRateMode
 import sh.kettu.android.system.KettuAppIcon
 import sh.kettu.android.system.FluidCloudLiveUpdates
@@ -167,6 +168,17 @@ class AppModel(val context: Context) {
     val notifications = KettuNotificationManager(context)
     val crashReports = CrashReports(context)
     val updater = AppUpdateController(context)
+    val fcmPush = FcmPushController(
+        context = context,
+        deviceKeyStore = deviceKeyStore,
+        knownHostStore = knownHostStore,
+        notifications = notifications,
+        lock = lock,
+        crashReports = crashReports,
+        hostLookup = { hostId -> hostModels[hostId] },
+        allHostsProvider = { hostModels.values.toList() },
+        onSyncLiveRequested = { scope.launch { syncWidgetsAndLiveNotifications() } },
+    )
 
     val accountService = AccountService()
     val account = KettuAccount(
@@ -225,6 +237,7 @@ class AppModel(val context: Context) {
         KettuStrings.currentLocale = _state.value.language
         crashReports.install()
         notifications.ensureChannels()
+        fcmPush.initialize()
         wireNotificationQuickAnswer()
         observeRegions()
         observeAccountAndHosts()
@@ -408,7 +421,8 @@ class AppModel(val context: Context) {
             }
         }
         scope.launch {
-            knownHostStore.hostsFlow.collect {
+            knownHostStore.hostsFlow.collect { hosts ->
+                fcmPush.syncPushHosts(hosts)
                 rebuildVisibleHosts()
             }
         }
@@ -511,6 +525,7 @@ class AppModel(val context: Context) {
         }
         scope.launch {
             hostModels.values.toList().forEach { it.remote?.networkChanged(cellularOnly = cellularOnly) }
+            fcmPush.onNetworkAvailable()
         }
     }
 

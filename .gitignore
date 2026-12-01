@@ -16,3 +16,8 @@ captures/
 *.apk
 *.aab
 *.idsig
+
+# Firebase client and service-account credentials never enter the repository
+google-services.json
+app/google-services.json
+*firebase-adminsdk*.json

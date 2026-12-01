@@ -20,6 +20,7 @@ import sh.kettu.android.app.MainActivity
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.push.HostAttention
+import sh.kettu.kit.push.PushNotice
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -65,6 +66,7 @@ class KettuNotificationManager(private val context: Context) {
     private class Shown(val kind: HostAttention.Kind, var applied: Boolean = false)
 
     private val prefs = context.getSharedPreferences("kettu_notify_prefs", Context.MODE_PRIVATE)
+    private val pushTagPrefs = context.getSharedPreferences("kettu_push_tags", Context.MODE_PRIVATE)
     private val shown = ConcurrentHashMap<String, Shown>()
     private val fluidCloud = FluidCloudLiveUpdates(context)
     private var waitingSince = 0L
@@ -205,6 +207,7 @@ class KettuNotificationManager(private val context: Context) {
         allowOnce: HostAttention.AllowOnce?,
         details: Boolean = true,
         requireBiometricForAllow: Boolean = false,
+        pushTag: String? = null,
     ) {
         if (!enabled || !hasPermission()) return
         ensureChannels()
@@ -247,6 +250,9 @@ class KettuNotificationManager(private val context: Context) {
             builder.addAction(0, KettuStrings.t("Deny"), denyPi)
         }
 
+        if (!pushTag.isNullOrBlank()) {
+            rememberPushTag(pushTag, notifId)
+        }
         post(hostId, sessionId, HostAttention.Kind.PERMISSION, builder.build())
     }
 
@@ -283,6 +289,7 @@ class KettuNotificationManager(private val context: Context) {
         body: String,
         kind: HostAttention.Kind,
         details: Boolean = true,
+        pushTag: String? = null,
     ) {
         if (!enabled || !hasPermission()) return
         ensureChannels()
@@ -307,7 +314,82 @@ class KettuNotificationManager(private val context: Context) {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(lockScreenVersion(CHANNEL_UPDATES, hostName, activity, pi))
             .build()
+        if (!pushTag.isNullOrBlank()) {
+            rememberPushTag(pushTag, notifId)
+        }
         post(hostId, sessionId, kind, notif)
+    }
+
+    /** Shows an encrypted FCM push alert that is not tied to a regular chat session (e.g. task, limit, update, discovery). */
+    fun showPushGeneralNotification(
+        appHostId: String,
+        hostName: String,
+        tag: String,
+        title: String,
+        body: String,
+        notice: PushNotice,
+        details: Boolean = true,
+    ) {
+        if (!enabled || !hasPermission()) return
+        ensureChannels()
+        val highPriority = notice.kind == PushNotice.Kind.DISCOVERY_REQUEST || notice.kind == PushNotice.Kind.TASK
+        val channel = if (highPriority) CHANNEL_ATTENTION else CHANNEL_UPDATES
+        val notifId = "push:$appHostId:$tag".hashCode()
+        val launchIntent = if (!notice.sessionId.isNullOrBlank()) {
+            sessionIntent(context, appHostId, notice.sessionId!!)
+        } else {
+            overviewIntent(context)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            notifId,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val showsDetails = details && showLockScreenDetails
+        val activity = KettuStrings.t("Activity on your computer")
+        val finalTitle = if (showsDetails) "$title · $hostName" else hostName
+        val finalBody = if (showsDetails && body.isNotBlank()) body else activity
+        val notif = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_notification_icon)
+            .setContentTitle(finalTitle)
+            .setContentText(finalBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(finalBody))
+            .setPriority(if (highPriority) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(lockScreenVersion(channel, hostName, activity, pi))
+            .build()
+        rememberPushTag(tag, notifId)
+        runCatching { NotificationManagerCompat.from(context).notify(notifId, notif) }
+    }
+
+    /** Cancels notifications matching an encrypted FCM `withdraw` event by tag and optional session ID. */
+    fun cancelPushTag(tag: String, hostId: String?, sessionId: String?) {
+        val nm = NotificationManagerCompat.from(context)
+        if (!hostId.isNullOrBlank() && !sessionId.isNullOrBlank()) {
+            cancelForSession(hostId, sessionId)
+        }
+        if (pushTagPrefs.contains(tag)) {
+            val recordedId = pushTagPrefs.getInt(tag, 0)
+            pushTagPrefs.edit().remove(tag).apply()
+            if (recordedId != 0) {
+                runCatching { nm.cancel(recordedId) }
+            }
+        }
+        if (!hostId.isNullOrBlank()) {
+            runCatching { nm.cancel("push:$hostId:$tag".hashCode()) }
+        }
+    }
+
+    private fun rememberPushTag(tag: String, notifId: Int) {
+        val all = pushTagPrefs.all
+        val editor = pushTagPrefs.edit()
+        if (all.size >= 100) {
+            all.keys.take(all.size - 80).forEach { editor.remove(it) }
+        }
+        editor.putInt(tag, notifId).apply()
     }
 
     /**

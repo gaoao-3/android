@@ -8,6 +8,23 @@ plugins {
     alias(libs.plugins.baselineprofile)
 }
 
+// Apply Google Services only when local Firebase config is present so OSS/CI builds work without secrets.
+// Also supports auto-loading from KETTU_GOOGLE_SERVICES_JSON or ~/.config/kettu/google-services.json.
+val localGoogleServicesFile = file("google-services.json")
+if (!localGoogleServicesFile.isFile) {
+    val externalCandidates = listOfNotNull(
+        System.getenv("KETTU_GOOGLE_SERVICES_JSON")?.takeIf { it.isNotBlank() }?.let(::File),
+        File(System.getProperty("user.home"), ".config/kettu/google-services.json"),
+    )
+    externalCandidates.firstOrNull { it.isFile }?.let { src ->
+        src.copyTo(localGoogleServicesFile, overwrite = true)
+    }
+}
+val hasGoogleServicesJson = localGoogleServicesFile.isFile
+if (hasGoogleServicesJson) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 android {
     namespace = "sh.kettu.android"
     compileSdk = 37
@@ -16,14 +33,16 @@ android {
         applicationId = "sh.kettu.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 37
-        versionName = "0.0.15-fluid14"
+        versionCode = 38
+        versionName = "0.0.15-fluid15"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
 
         // True only in the build types the benches and the Baseline Profile generator install.
         buildConfigField("boolean", "BENCH", "false")
+        // True only when app/google-services.json was present at build time.
+        buildConfigField("boolean", "FCM_CONFIGURED", hasGoogleServicesJson.toString())
     }
 
     buildTypes {
@@ -124,6 +143,8 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.androidx.glance.appwidget)
     implementation(libs.androidx.glance.material3)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.messaging)
 
     baselineProfile(project(":macrobenchmark"))
 

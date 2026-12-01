@@ -245,4 +245,35 @@ class PushTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `FCM PushTarget and NotificationsState roundtrip and validation`() {
+        val sampleFcm = "dG9rZW4tYWJj:APA91bF_example-token_1234567890"
+        val fcmOnly = PushTarget.fcm(sampleFcm)
+        val encoded = fcmOnly.toJson()
+        assertEquals(jsonObj("fcm" to jsonObj("token" to sampleFcm)), encoded)
+        assertEquals(fcmOnly, PushTarget.fromJson(encoded))
+
+        // Invalid FCM targets rejected
+        assertNull(PushTarget.fromJson(jsonObj("fcm" to jsonObj("token" to ""))))
+        assertNull(PushTarget.fromJson(jsonObj("fcm" to jsonObj("token" to "bad token with space"))))
+        assertNull(PushTarget.fromJson(jsonObj("fcm" to "not-an-object")))
+        assertNull(PushTarget.fromJson(jsonObj()))
+
+        // NotificationsState parses both legacy APNs-only and FCM target flags
+        val hostSeed = CryptoPrimitives.randomBytes(32)
+        val hostPub = CryptoPrimitives.ed25519PublicKey(hostSeed)
+        val hostId = Relay.hostId(hostPub)
+        val stateJson = jsonObj(
+            "choices" to jsonObj("permission" to true),
+            "target" to jsonObj("apns" to false, "fcm" to true, "activityStart" to false, "activityUpdate" to false),
+            "signedIn" to true,
+            "host" to jsonObj("id" to hostId, "key" to Base64Url.encode(hostPub)),
+        )
+        val parsed = NotificationsState.fromJson(stateJson)
+        assertNotNull(parsed)
+        assertTrue(parsed!!.hasTarget)
+        assertTrue(parsed.hasFcmTarget)
+        assertEquals(hostId, parsed.hostId)
+    }
 }

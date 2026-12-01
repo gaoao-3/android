@@ -32,19 +32,39 @@ enum class ApnsEnvironment(val rawValue: String) {
 }
 
 /**
- * 设备的推送投递目标（支持 APNs 令牌、Live Activity 令牌以及可选 FCM 令牌扩展）。
+ * Push delivery target for a paired device.
+ * Supports iOS APNs tokens (plus optional Live Activity tokens), Android FCM registration tokens,
+ * or both simultaneously.
  */
 data class PushTarget(
-    val token: String,
-    val environment: ApnsEnvironment,
+    val token: String? = null,
+    val environment: ApnsEnvironment? = null,
     val activityStart: String? = null,
     val activityUpdate: String? = null,
     val fcmToken: String? = null,
 ) {
-    /** 转为 `notifications.set` 使用的协议 JSON 对象。 */
+    init {
+        val hasApns = token != null || environment != null
+        if (hasApns) {
+            require(isValidApnsToken(token)) { "Invalid APNs token" }
+            require(environment != null) { "APNs environment is required when APNs token is set" }
+        } else {
+            require(activityStart == null && activityUpdate == null) {
+                "Live Activity tokens require an APNs target"
+            }
+        }
+        if (fcmToken != null) {
+            require(isValidFcmToken(fcmToken)) { "Invalid FCM registration token" }
+        }
+        require(hasApns || fcmToken != null) { "PushTarget requires at least an APNs or FCM token" }
+    }
+
+    /** Serializes into the `notifications.set` protocol JSON object. */
     fun toJson(): JsonObject {
         val map = LinkedHashMap<String, JsonElement>()
-        map["apns"] = jsonObj("token" to token, "environment" to environment.rawValue)
+        if (token != null && environment != null) {
+            map["apns"] = jsonObj("token" to token, "environment" to environment.rawValue)
+        }
         val activity = LinkedHashMap<String, JsonElement>()
         if (activityStart != null) activity["start"] = JsonPrimitive(activityStart)
         if (activityUpdate != null) activity["update"] = JsonPrimitive(activityUpdate)
@@ -55,24 +75,41 @@ data class PushTarget(
 
     companion object {
         private val APNS_TOKEN_REGEX = Regex("^(?:[0-9a-f]{2}){16,200}$")
+        private const val MAX_FCM_TOKEN_LENGTH = 4096
 
-        /** 校验是否为合法的小写十六进制推送令牌（16~200 字节）。 */
+        /** Creates an Android FCM-only push target. */
+        fun fcm(token: String): PushTarget = PushTarget(fcmToken = token)
+
+        /** Validates a lowercase hex APNs device token (16..200 bytes). */
         fun isValidApnsToken(value: String?): Boolean =
             value != null && APNS_TOKEN_REGEX.matches(value)
 
-        /** 将原始令牌字节格式化为小写十六进制字符串。 */
+        /** Validates a Firebase Cloud Messaging registration token (non-empty printable ASCII without whitespace). */
+        fun isValidFcmToken(value: String?): Boolean =
+            value != null &&
+                value.length in 1..MAX_FCM_TOKEN_LENGTH &&
+                value.all { ch -> ch.code in 0x21..0x7E }
+
+        /** Encodes raw APNs token bytes as lowercase hex. */
         fun hex(token: ByteArray): String = HexCodec.encode(token)
 
-        /** 按主机协议严格校验并解析 `PushTarget` JSON，非法返回 null。 */
+        /** Strictly validates and parses a `PushTarget` JSON payload; returns null on invalid input. */
         fun fromJson(json: JsonElement?): PushTarget? {
             val obj = json as? JsonObject ?: return null
-            val apns = obj.obj("apns") ?: return null
-            val token = apns.str("token")?.takeIf { isValidApnsToken(it) } ?: return null
-            val env = ApnsEnvironment.fromRawValue(apns.str("environment")) ?: return null
+
+            var apnsToken: String? = null
+            var env: ApnsEnvironment? = null
+            if ("apns" in obj) {
+                val apns = obj.obj("apns") ?: return null
+                apnsToken = apns.str("token")?.takeIf { isValidApnsToken(it) } ?: return null
+                env = ApnsEnvironment.fromRawValue(apns.str("environment")) ?: return null
+            }
+
             val activityElem = obj["activity"]
             var start: String? = null
             var update: String? = null
             if (activityElem != null) {
+                if (apnsToken == null) return null
                 val actObj = activityElem as? JsonObject ?: return null
                 if ("start" in actObj) {
                     start = actObj.str("start")?.takeIf { isValidApnsToken(it) } ?: return null
@@ -81,9 +118,16 @@ data class PushTarget(
                     update = actObj.str("update")?.takeIf { isValidApnsToken(it) } ?: return null
                 }
             }
-            val fcmToken = obj.obj("fcm")?.str("token")?.takeIf { it.isNotEmpty() }
+
+            var fcmToken: String? = null
+            if ("fcm" in obj) {
+                val fcm = obj.obj("fcm") ?: return null
+                fcmToken = fcm.str("token")?.takeIf { isValidFcmToken(it) } ?: return null
+            }
+
+            if (apnsToken == null && fcmToken == null) return null
             return PushTarget(
-                token = token,
+                token = apnsToken,
                 environment = env,
                 activityStart = start,
                 activityUpdate = update,
@@ -212,6 +256,7 @@ data class NotificationsState(
     val signedIn: Boolean,
     val hostId: String,
     val hostKey: ByteArray,
+    val hasFcmTarget: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean =
         this === other || (other is NotificationsState &&
@@ -221,7 +266,8 @@ data class NotificationsState(
             hasActivityUpdate == other.hasActivityUpdate &&
             signedIn == other.signedIn &&
             hostId == other.hostId &&
-            hostKey.contentEquals(other.hostKey))
+            hostKey.contentEquals(other.hostKey) &&
+            hasFcmTarget == other.hasFcmTarget)
 
     override fun hashCode(): Int {
         var r = choices.hashCode()
@@ -231,6 +277,7 @@ data class NotificationsState(
         r = 31 * r + signedIn.hashCode()
         r = 31 * r + hostId.hashCode()
         r = 31 * r + hostKey.contentHashCode()
+        r = 31 * r + hasFcmTarget.hashCode()
         return r
     }
 
@@ -245,9 +292,13 @@ data class NotificationsState(
                 return null
             }
             val targetObj = obj.obj("target") ?: return null
-            val apns = targetObj.bool("apns") ?: return null
-            val start = targetObj.bool("activityStart") ?: return null
-            val update = targetObj.bool("activityUpdate") ?: return null
+            val hasApnsKey = "apns" in targetObj
+            val hasFcmKey = "fcm" in targetObj
+            if (!hasApnsKey && !hasFcmKey) return null
+            val apns = if (hasApnsKey) targetObj.bool("apns") ?: return null else false
+            val fcm = if (hasFcmKey) targetObj.bool("fcm") ?: return null else false
+            val start = if ("activityStart" in targetObj) targetObj.bool("activityStart") ?: return null else false
+            val update = if ("activityUpdate" in targetObj) targetObj.bool("activityUpdate") ?: return null else false
             val signedIn = obj.bool("signedIn") ?: return null
             val hostObj = obj.obj("host") ?: return null
             val id = hostObj.str("id") ?: return null
@@ -257,12 +308,13 @@ data class NotificationsState(
             if (Relay.hostId(keyBytes) != id) return null
             return NotificationsState(
                 choices = choices,
-                hasTarget = apns,
+                hasTarget = apns || fcm,
                 hasActivityStart = start,
                 hasActivityUpdate = update,
                 signedIn = signedIn,
                 hostId = id,
                 hostKey = keyBytes,
+                hasFcmTarget = fcm,
             )
         }
     }

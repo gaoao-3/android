@@ -1,6 +1,8 @@
 package sh.kettu.android.ui.settings
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -98,7 +100,9 @@ import sh.kettu.android.app.RelayDisplay
 import sh.kettu.android.app.YouSubPage
 import sh.kettu.android.system.BiometricHelper
 import sh.kettu.android.system.DisplayFrameRateController
+import sh.kettu.android.system.FcmAvailability
 import sh.kettu.android.system.FrameRateMode
+import sh.kettu.android.system.HostPushSyncStatus
 import sh.kettu.android.system.KettuAppIcon
 import sh.kettu.android.system.KettuHaptic
 import sh.kettu.android.system.LocalKettuHaptics
@@ -2972,6 +2976,7 @@ private fun NotificationsSettingsSubScreen(
 ) {
     val _lang = LocalLanguageVersion.current
     val ui by app.state.collectAsState()
+    val fcm by app.fcmPush.state.collectAsState()
     val colors = Palette.colors
     val hostPairs = ui.hosts.map { it to it.state.collectAsState().value }
 
@@ -3119,6 +3124,7 @@ private fun NotificationsSettingsSubScreen(
                             if (wantOn) {
                                 app.notifications.ensureChannels()
                             }
+                            app.fcmPush.syncAllHosts()
                             app.syncWidgetsAndLiveNotifications()
                         },
                     )
@@ -3184,6 +3190,146 @@ private fun NotificationsSettingsSubScreen(
                                 onClick = { onNavigate(AppRoute.HostNotifications(host.id)) },
                             )
                         }
+                    }
+                }
+            }
+
+            // 3.5. 远程离线推送（FCM）状态与诊断
+            item(key = "notif_fcm_push") {
+                val isZh = KettuStrings.isChinese()
+                val fcmVisual = when (fcm.availability) {
+                    FcmAvailability.READY -> HostLinkVisual.Online
+                    FcmAvailability.FETCHING_TOKEN -> HostLinkVisual.Reconnecting
+                    FcmAvailability.NOT_CONFIGURED -> HostLinkVisual.Offline
+                    FcmAvailability.UNAVAILABLE, FcmAvailability.ERROR -> HostLinkVisual.Failed
+                }
+                val fcmStatusLabel = when (fcm.availability) {
+                    FcmAvailability.READY -> if (isZh) "已就绪" else "Ready"
+                    FcmAvailability.FETCHING_TOKEN -> if (isZh) "获取中…" else "Fetching…"
+                    FcmAvailability.NOT_CONFIGURED -> if (isZh) "构建未配置" else "Not configured"
+                    FcmAvailability.UNAVAILABLE -> if (isZh) "服务不可用" else "Unavailable"
+                    FcmAvailability.ERROR -> if (isZh) "获取失败" else "Error"
+                }
+                val registeredCount = fcm.hostStatuses.values.count { it.state == HostPushSyncStatus.State.REGISTERED }
+                val fcmSubtitle = when (fcm.availability) {
+                    FcmAvailability.NOT_CONFIGURED -> if (isZh) {
+                        "此安装包未内嵌 google-services.json；已缓存 ${fcm.cachedPushHostCount} 台主机验签密钥"
+                    } else {
+                        "Built without google-services.json; ${fcm.cachedPushHostCount} host signing keys cached"
+                    }
+                    FcmAvailability.READY -> {
+                        val base = if (isZh) {
+                            "已缓存 ${fcm.cachedPushHostCount} 台主机验签密钥 · 已注册 $registeredCount/${hostPairs.size} 台"
+                        } else {
+                            "${fcm.cachedPushHostCount} host keys cached · $registeredCount/${hostPairs.size} registered"
+                        }
+                        if (!fcm.lastPushKind.isNullOrBlank()) "$base · ${fcm.lastPushKind}" else base
+                    }
+                    else -> fcm.lastError ?: if (isZh) "检查 Google Play 服务或网络代理" else "Check Google Play services or network"
+                }
+                val fcmFooter = when (fcm.availability) {
+                    FcmAvailability.NOT_CONFIGURED -> if (isZh) {
+                        "放入 app/google-services.json 并重新编译即可启用 FCM 离线推送；无此文件时仍可正常编译并通过保活通道接收通知。"
+                    } else {
+                        "Add app/google-services.json and rebuild to enable offline FCM push. Builds without it still compile and use foreground links."
+                    }
+                    else -> if (isZh) {
+                        "端到端加密：FCM 仅透传密文信封，由本机 X25519 私钥与主机 Ed25519 公钥在本地解密验签。"
+                    } else {
+                        "End-to-end encrypted: FCM carries only sealed envelopes decrypted and verified locally on this device."
+                    }
+                }
+                fun copyPushValue(label: String, value: String) {
+                    val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText(label, value))
+                    app.showToast(KettuStrings.t("Copied"))
+                }
+                fun compactSecret(raw: String): String =
+                    if (raw.length <= 24) raw else "${raw.take(12)}…${raw.takeLast(8)}"
+
+                SettingsGroupSection(
+                    header = if (isZh) "远程推送 (FCM)" else "Remote push (FCM)",
+                    footer = fcmFooter,
+                ) {
+                    SettingsItemRow(
+                        title = if (isZh) "FCM 推送通道" else "FCM push channel",
+                        subtitle = fcmSubtitle,
+                        icon = KettuIcon.Cloud,
+                        trailing = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                ConnectionStatusDot(state = fcmVisual, size = 7.dp)
+                                Text(
+                                    text = fcmStatusLabel,
+                                    style = KettuType.facts,
+                                    color = when (fcm.availability) {
+                                        FcmAvailability.READY -> colors.ok
+                                        FcmAvailability.UNAVAILABLE, FcmAvailability.ERROR -> colors.danger
+                                        else -> colors.ink2
+                                    },
+                                )
+                            }
+                        },
+                    )
+                    SettingsRowDivider()
+                    SettingsItemRow(
+                        title = if (isZh) "刷新令牌并同步主机密钥" else "Refresh token & sync host keys",
+                        subtitle = if (isZh) {
+                            "重新拉取 FCM 令牌并同步已在线电脑的 Ed25519 验签公钥"
+                        } else {
+                            "Re-fetch FCM token and sync Ed25519 signing keys from online computers"
+                        },
+                        icon = KettuIcon.Refresh,
+                        onClick = {
+                            app.fcmPush.refreshAndSync()
+                            app.showToast(if (isZh) "正在同步推送配置…" else "Syncing push settings…")
+                        },
+                    )
+                    if (!fcm.token.isNullOrBlank()) {
+                        SettingsRowDivider()
+                        SettingsItemRow(
+                            title = if (isZh) "复制 FCM 令牌" else "Copy FCM token",
+                            subtitle = compactSecret(fcm.token!!),
+                            icon = KettuIcon.Copy,
+                            onClick = { copyPushValue("Kettu FCM Token", fcm.token!!) },
+                        )
+                    }
+                    if (!fcm.devicePublicKeyB64.isNullOrBlank()) {
+                        SettingsRowDivider()
+                        SettingsItemRow(
+                            title = if (isZh) "复制设备加密公钥" else "Copy device push key",
+                            subtitle = compactSecret(fcm.devicePublicKeyB64!!),
+                            icon = KettuIcon.Key,
+                            onClick = { copyPushValue("Kettu Device Push Key", fcm.devicePublicKeyB64!!) },
+                        )
+                    }
+                    fcm.hostStatuses.values.forEach { st ->
+                        SettingsRowDivider()
+                        val stText = when (st.state) {
+                            HostPushSyncStatus.State.REGISTERED -> if (isZh) "已注册" else "Registered"
+                            HostPushSyncStatus.State.HOST_UNSUPPORTED -> if (isZh) "桌面端暂未支持" else "Host update needed"
+                            HostPushSyncStatus.State.OFFLINE -> KettuStrings.t("Offline")
+                            HostPushSyncStatus.State.PENDING -> if (isZh) "待同步" else "Pending"
+                            HostPushSyncStatus.State.ERROR -> if (isZh) "同步失败" else "Error"
+                        }
+                        val keySub = if (st.hasSigningKey) {
+                            if (isZh) "已缓存 Ed25519 验签公钥" else "Ed25519 signing key cached"
+                        } else {
+                            if (isZh) "尚未获取验签公钥（上线后自动同步）" else "Signing key not cached yet"
+                        }
+                        SettingsItemRow(
+                            title = st.hostName,
+                            subtitle = keySub,
+                            icon = KettuIcon.Shield,
+                            value = stText,
+                            valueColor = when (st.state) {
+                                HostPushSyncStatus.State.REGISTERED -> colors.ok
+                                HostPushSyncStatus.State.ERROR -> colors.danger
+                                else -> colors.ink3
+                            },
+                        )
                     }
                 }
             }
