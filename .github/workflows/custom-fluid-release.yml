@@ -73,6 +73,18 @@ jobs:
             echo "No ANDROID_DEBUG_KEYSTORE_BASE64 secret set; using runner default debug keystore."
           fi
 
+      - name: Restore optional Firebase google-services.json
+        env:
+          GOOGLE_SERVICES_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "$GOOGLE_SERVICES_B64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_B64" | base64 --decode > app/google-services.json
+            echo "Restored app/google-services.json for FCM push build."
+          else
+            echo "No GOOGLE_SERVICES_JSON_B64 secret set; building without embedded FCM config."
+          fi
+
       - name: Run unit tests and assemble Release APK
         run: |
           set -euo pipefail
