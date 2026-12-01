@@ -19,9 +19,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -129,6 +131,8 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.MotionStyle
+import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
@@ -518,11 +522,24 @@ internal fun SettingsItemRow(
     onClick: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
+    val rowInteraction = remember { MutableInteractionSource() }
+    val clickableEnabled = onClick != null && enabled
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .kettuPressScale(rowInteraction, enabled = clickableEnabled, pressedScale = 0.985f)
             .alpha(if (enabled) 1f else 0.45f)
-            .then(if (onClick != null && enabled) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(
+                if (clickableEnabled) {
+                    Modifier.clickable(
+                        interactionSource = rowInteraction,
+                        indication = LocalIndication.current,
+                        onClick = onClick!!,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1221,7 +1238,9 @@ fun YouScreen(
             // 6. Experimental（实验性入口 → 二级设置页）
             item(key = "you_experimental") {
                 val isZh = KettuStrings.isChinese()
-                val enabledCount = (if (ui.hapticsEnabled) 1 else 0) + (if (ui.predictiveBackEnabled) 1 else 0)
+                val enabledCount = (if (ui.hapticsEnabled) 1 else 0) +
+                    (if (ui.predictiveBackEnabled) 1 else 0) +
+                    (if (ui.motionStyle == MotionStyle.Aurora) 1 else 0)
                 val summaryValue = when {
                     enabledCount == 0 -> if (isZh) "已关闭" else "Off"
                     isZh -> "${enabledCount} 项已开启"
@@ -1797,6 +1816,35 @@ private fun ExperimentalSettingsSubScreen(
                             )
                         },
                         onClick = { toggleHaptics(!ui.hapticsEnabled) },
+                    )
+                }
+            }
+
+            item(key = "exp_motion_style") {
+                SettingsGroupSection(
+                    header = if (isZh) "极光非线性动效" else "Fluid Motion Engine",
+                    footer = when (ui.motionStyle) {
+                        MotionStyle.Aurora -> if (isZh) {
+                            "极光灵动模式启用并行可打断弹簧转场、进出场动态屏幕圆角、容器原地生长形变（+ / 搜索）、锚点弹窗与列表越界弹性回弹。"
+                        } else {
+                            "Aurora enables parallel interruptible spring transitions, dynamic screen corner morphing, shared container transforms (+ / Search), anchor-pivot popups, and rubber-band list overscroll."
+                        }
+                        MotionStyle.Standard -> if (isZh) {
+                            "标准克制模式采用无过冲临界阻尼过渡与系统原生越界拉伸效果。"
+                        } else {
+                            "Standard uses critically damped transitions with zero overshoot and system stretch overscroll."
+                        }
+                    },
+                    contentPadding = PaddingValues(12.dp),
+                ) {
+                    KettuSegmentedControl(
+                        options = listOf(
+                            MotionStyle.Aurora to if (isZh) "极光灵动" else "Aurora",
+                            MotionStyle.Standard to if (isZh) "标准克制" else "Standard",
+                        ),
+                        selected = ui.motionStyle,
+                        onSelect = { app.setMotionStyle(it) },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }

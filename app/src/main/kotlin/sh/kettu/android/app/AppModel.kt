@@ -50,7 +50,9 @@ import sh.kettu.kit.push.NotificationChoices
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.KettuColorTheme
 import sh.kettu.android.theme.TextSizeStep
+import sh.kettu.android.ui.common.KettuMotion
 import sh.kettu.android.ui.common.KettuToast
+import sh.kettu.android.ui.common.MotionStyle
 import sh.kettu.android.ui.glass.SurfaceMaterial
 import sh.kettu.android.widget.WidgetPlanAccount
 import sh.kettu.android.widget.WidgetPlanSnapshot
@@ -113,6 +115,7 @@ data class AppUiState(
     val showTabBarLabels: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val predictiveBackEnabled: Boolean = true,
+    val motionStyle: MotionStyle = MotionStyle.Aurora,
     val frameRateMode: FrameRateMode = FrameRateMode.Auto,
     val surfaceMaterial: SurfaceMaterial = SurfaceMaterial.defaultFor(),
     val language: String = "system",
@@ -236,6 +239,7 @@ class AppModel(val context: Context) {
 
     init {
         KettuStrings.currentLocale = _state.value.language
+        KettuMotion.style = _state.value.motionStyle
         crashReports.install()
         notifications.ensureChannels()
         fcmPush.initialize()
@@ -292,6 +296,7 @@ class AppModel(val context: Context) {
             showTabBarLabels = prefs.getBoolean("showTabBarLabels", true),
             hapticsEnabled = prefs.getBoolean("hapticsEnabled", true),
             predictiveBackEnabled = prefs.getBoolean("predictiveBackEnabled", true),
+            motionStyle = MotionStyle.fromKey(prefs.getString("motionStyle", MotionStyle.Aurora.key)),
             frameRateMode = FrameRateMode.fromKey(prefs.getString("frameRateMode", FrameRateMode.Auto.key)),
             surfaceMaterial = SurfaceMaterial.fromKey(prefs.getString("surfaceMaterial", null)),
             language = effectiveLanguage,
@@ -786,6 +791,13 @@ class AppModel(val context: Context) {
     fun setPredictiveBackEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("predictiveBackEnabled", enabled).apply()
         _state.update { it.copy(predictiveBackEnabled = enabled) }
+    }
+
+    /** Switches app-wide motion physics style (Aurora parallel springs + bouncy overscroll vs Standard). */
+    fun setMotionStyle(style: MotionStyle) {
+        KettuMotion.style = style
+        prefs.edit().putString("motionStyle", style.key).apply()
+        _state.update { it.copy(motionStyle = style) }
     }
 
     /** 切换应用刷新率策略：自动（交互时自适应高刷、静置回落）或跟随系统。 */

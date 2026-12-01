@@ -41,6 +41,30 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppRoute
+import kotlin.math.PI
+import kotlin.math.sin
+
+/**
+ * Global motion personality preset selectable in Gestures & Motion settings:
+ * - [Aurora]: ColorOS 15–17 inspired parallel interruptible springs, dynamic screen corner morphing,
+ *   rubber-band overscroll rebound, anchor-pivot menus, and shared container transforms.
+ * - [Standard]: Critically-damped minimalist transitions with zero overshoot and system overscroll.
+ */
+enum class MotionStyle(val key: String) {
+    Aurora("aurora"),
+    Standard("standard"),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): MotionStyle = when (raw) {
+            Standard.key -> Standard
+            else -> Aurora
+        }
+    }
+}
+
+/** Active [MotionStyle] propagated through Composition (read on style switch, never per frame). */
+val LocalMotionStyle = staticCompositionLocalOf { MotionStyle.Aurora }
 
 /**
  * Signal propagated from [sh.kettu.android.app.MainActivity] so programmatic transitions and
@@ -55,10 +79,14 @@ val LocalKettuSharedTransitionScope = staticCompositionLocalOf<SharedTransitionS
 /** Active [AnimatedVisibilityScope] for the current route/sheet container transition. */
 val LocalKettuAnimatedVisibilityScope = staticCompositionLocalOf<AnimatedVisibilityScope?> { null }
 
-/** Shared bounds spring matching Kettu's critically-damped fluid page physics. */
+/** Shared bounds spring adapting to the active [MotionStyle] (supple Aurora vs critically-damped Standard). */
 @OptIn(ExperimentalSharedTransitionApi::class)
 val KettuSharedBoundsTransform = BoundsTransform { _, _ ->
-    spring<Rect>(dampingRatio = 0.92f, stiffness = 420f)
+    if (KettuMotion.isAurora) {
+        spring<Rect>(dampingRatio = 0.86f, stiffness = 390f)
+    } else {
+        spring<Rect>(dampingRatio = 0.94f, stiffness = 430f)
+    }
 }
 
 /**
@@ -112,54 +140,89 @@ fun Modifier.kettuSharedElement(
  * cleanly across 60 Hz, 90 Hz, 120 Hz, and 144 Hz LTPO displays without frame-rate hardcoding.
  */
 object KettuMotion {
+    /** Global motion style synchronized with [sh.kettu.android.app.AppUiState.motionStyle]. */
+    @Volatile
+    var style: MotionStyle = MotionStyle.Aurora
+
+    val isAurora: Boolean
+        get() = style == MotionStyle.Aurora
+
     /** Emphatic decelerate curve matching Material 3 / fluid sheet settle. */
     val StandardEasing = FastOutSlowInEasing
     val DecelerateEasing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
     val AccelerateEasing = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
 
-    /** Pre-allocated shapes reused inside Draw-phase predictive back layers (zero per-frame alloc). */
+    /** Pre-allocated shapes reused inside Draw-phase predictive back and dynamic corner layers. */
     val PredictiveBackCardShape = RoundedCornerShape(28.dp)
     val PredictiveTabBackShape = RoundedCornerShape(20.dp)
+    val AuroraSheetCornerShape = RoundedCornerShape(28.dp)
+    val AuroraUnderlayCornerShape = RoundedCornerShape(22.dp)
 
     const val EFFECT_FAST_MS: Int = 140
     const val EFFECT_STANDARD_MS: Int = 180
     const val EFFECT_EXIT_MS: Int = 150
 
-    /** Critically-damped fluid page push spring (zero overshoot, silky deceleration across 60–144 Hz). */
+    /** Fluid page push spring: supple Aurora curve with gentle settle vs critically-damped Standard. */
     fun pagePushSpringFloat(): SpringSpec<Float> =
-        spring(dampingRatio = 0.96f, stiffness = 360f)
+        if (isAurora) spring(dampingRatio = 0.87f, stiffness = 350f)
+        else spring(dampingRatio = 0.96f, stiffness = 360f)
 
     fun pagePushSpringIntOffset(): SpringSpec<IntOffset> =
-        spring(dampingRatio = 0.96f, stiffness = 360f)
+        if (isAurora) spring(dampingRatio = 0.87f, stiffness = 350f)
+        else spring(dampingRatio = 0.96f, stiffness = 360f)
 
-    /** Slightly brisker critically-damped pop spring so returning feels immediate yet unhurried. */
+    /** Brisker pop spring so returning feels immediate yet unhurried. */
     fun pagePopSpringFloat(): SpringSpec<Float> =
-        spring(dampingRatio = 0.98f, stiffness = 410f)
+        if (isAurora) spring(dampingRatio = 0.90f, stiffness = 400f)
+        else spring(dampingRatio = 0.98f, stiffness = 410f)
 
     fun pagePopSpringIntOffset(): SpringSpec<IntOffset> =
-        spring(dampingRatio = 0.98f, stiffness = 410f)
+        if (isAurora) spring(dampingRatio = 0.90f, stiffness = 400f)
+        else spring(dampingRatio = 0.98f, stiffness = 410f)
 
-    /** Airy directional glide for bottom-dock primary tab switches. */
+    /** Parallel velocity-continuous glide for bottom-dock primary tab switches. */
     fun tabSpringFloat(): SpringSpec<Float> =
-        spring(dampingRatio = 0.94f, stiffness = 420f)
+        if (isAurora) spring(dampingRatio = 0.84f, stiffness = 390f)
+        else spring(dampingRatio = 0.94f, stiffness = 420f)
 
     fun tabSpringIntOffset(): SpringSpec<IntOffset> =
-        spring(dampingRatio = 0.94f, stiffness = 420f)
+        if (isAurora) spring(dampingRatio = 0.84f, stiffness = 390f)
+        else spring(dampingRatio = 0.94f, stiffness = 420f)
 
     fun spatialSpringFloat(): SpringSpec<Float> =
-        spring(dampingRatio = 0.90f, stiffness = 460f)
+        if (isAurora) spring(dampingRatio = 0.83f, stiffness = 430f)
+        else spring(dampingRatio = 0.90f, stiffness = 460f)
 
     fun spatialSpringIntOffset(): SpringSpec<IntOffset> =
-        spring(dampingRatio = 0.90f, stiffness = 460f)
+        if (isAurora) spring(dampingRatio = 0.83f, stiffness = 430f)
+        else spring(dampingRatio = 0.90f, stiffness = 460f)
 
     fun spatialSpringIntSize(): SpringSpec<IntSize> =
-        spring(dampingRatio = 0.90f, stiffness = 460f)
+        if (isAurora) spring(dampingRatio = 0.83f, stiffness = 430f)
+        else spring(dampingRatio = 0.90f, stiffness = 460f)
+
+    /** Spring for anchor-pivoted menus & dropdown sheets growing from their trigger control. */
+    fun anchorPopupSpringFloat(): SpringSpec<Float> =
+        if (isAurora) spring(dampingRatio = 0.80f, stiffness = 480f)
+        else spring(dampingRatio = 0.92f, stiffness = 500f)
+
+    /** ColorOS-style spring-back for rubber-band list overscroll release. */
+    fun overscrollSpringFloat(): SpringSpec<Float> =
+        spring(dampingRatio = 0.78f, stiffness = 360f)
+
+    /** Quick momentum impulse spring when a fast fling hits a list edge. */
+    fun overscrollImpactSpringFloat(): SpringSpec<Float> =
+        spring(dampingRatio = 0.92f, stiffness = 780f)
 
     fun expandEnter(): EnterTransition =
         expandVertically(animationSpec = spatialSpringIntSize()) + fadeIn(effectStandard())
 
     fun shrinkExit(): ExitTransition =
-        shrinkVertically(animationSpec = tween(190, easing = StandardEasing)) + fadeOut(effectExit())
+        if (isAurora) {
+            shrinkVertically(animationSpec = spatialSpringIntSize()) + fadeOut(effectExit())
+        } else {
+            shrinkVertically(animationSpec = tween(190, easing = StandardEasing)) + fadeOut(effectExit())
+        }
 
     fun floatingPillEnter(): EnterTransition =
         slideInVertically(animationSpec = spatialSpringIntOffset()) { it / 2 } +
@@ -167,23 +230,40 @@ object KettuMotion {
             fadeIn(effectFast())
 
     fun floatingPillExit(): ExitTransition =
-        slideOutVertically(animationSpec = tween(170, easing = StandardEasing)) { it / 2 } +
-            scaleOut(animationSpec = tween(150, easing = StandardEasing), targetScale = 0.88f) +
-            fadeOut(effectExit())
+        if (isAurora) {
+            slideOutVertically(animationSpec = spatialSpringIntOffset()) { it / 2 } +
+                scaleOut(animationSpec = snappySpringFloat(), targetScale = 0.88f) +
+                fadeOut(effectExit())
+        } else {
+            slideOutVertically(animationSpec = tween(170, easing = StandardEasing)) { it / 2 } +
+                scaleOut(animationSpec = tween(150, easing = StandardEasing), targetScale = 0.88f) +
+                fadeOut(effectExit())
+        }
 
     fun snappySpringFloat(): SpringSpec<Float> =
-        spring(dampingRatio = 0.85f, stiffness = 560f)
+        if (isAurora) spring(dampingRatio = 0.78f, stiffness = 520f)
+        else spring(dampingRatio = 0.85f, stiffness = 560f)
 
     fun microSpringFloat(): SpringSpec<Float> =
-        spring(dampingRatio = 0.76f, stiffness = 620f)
+        if (isAurora) spring(dampingRatio = 0.68f, stiffness = 580f)
+        else spring(dampingRatio = 0.76f, stiffness = 620f)
 
     /** Smooth spring-back when the user cancels a predictive-back swipe. */
     fun predictiveCancelSpring(): SpringSpec<Float> =
-        spring(dampingRatio = 0.88f, stiffness = 520f)
+        if (isAurora) spring(dampingRatio = 0.80f, stiffness = 460f)
+        else spring(dampingRatio = 0.88f, stiffness = 520f)
 
     /** Smooth exit continuation when the user commits a predictive-back swipe. */
     fun predictiveCommitSpring(): SpringSpec<Float> =
-        spring(dampingRatio = 0.96f, stiffness = 420f)
+        if (isAurora) spring(dampingRatio = 0.88f, stiffness = 390f)
+        else spring(dampingRatio = 0.96f, stiffness = 420f)
+
+    /** Smooth corner-radius envelope (0 -> maxDp -> 0) for mid-flight route transitions. */
+    fun dynamicCornerRadiusDp(progress: Float, maxDp: Float = 28f): Float {
+        val p = progress.coerceIn(0f, 1f)
+        if (p <= 0.002f || p >= 0.998f) return 0f
+        return maxDp * sin(p * PI).toFloat()
+    }
 
     fun <T> effectFast(): TweenSpec<T> =
         tween(durationMillis = EFFECT_FAST_MS, easing = StandardEasing)

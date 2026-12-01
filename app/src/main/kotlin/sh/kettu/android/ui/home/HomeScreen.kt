@@ -8,10 +8,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -112,6 +114,7 @@ import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuMotion
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.PlanProgressRing
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
@@ -2111,6 +2114,7 @@ private fun SessionParentRow(
     onOpenSubagents: () -> Unit,
 ) {
     val colors = Palette.colors
+    val rowInteraction = remember { MutableInteractionSource() }
     val isRunning = summary.isWorking || node.subagents.any { it.isWorking }
     val runningSubCount = node.subagents.count { it.isWorking }
     val showSubBadge = runningSubCount > 0 || (showFinishedSubAgents && node.subagents.isNotEmpty())
@@ -2118,8 +2122,14 @@ private fun SessionParentRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .kettuPressScale(rowInteraction, pressedScale = 0.982f)
             .background(colors.app)
-            .combinedClickable(onClick = onOpen, onLongClick = onLongPress)
+            .combinedClickable(
+                interactionSource = rowInteraction,
+                indication = LocalIndication.current,
+                onClick = onOpen,
+                onLongClick = onLongPress,
+            )
             .padding(start = 4.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.Top,
     ) {
@@ -2321,6 +2331,7 @@ private fun TaskParentRow(
     onOpen: () -> Unit,
 ) {
     val colors = Palette.colors
+    val rowInteraction = remember { MutableInteractionSource() }
     val runningSteps = task.steps.filter { it.state == StepState.RUNNING || it.state == StepState.NEEDS_YOU }
     val activeStepText = when {
         runningSteps.size > 1 -> "${runningSteps.first().name} +${runningSteps.size - 1}"
@@ -2331,7 +2342,12 @@ private fun TaskParentRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .kettuPressScale(rowInteraction, pressedScale = 0.982f)
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = LocalIndication.current,
+                onClick = onOpen,
+            )
             .padding(start = 4.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.Top,
     ) {
