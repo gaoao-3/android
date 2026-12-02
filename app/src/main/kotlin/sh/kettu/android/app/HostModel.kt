@@ -26,6 +26,7 @@ import sh.kettu.android.system.DaemonReleaseCheck
 import sh.kettu.android.system.DaemonUpdateHelper
 import sh.kettu.android.system.DaemonUpdateState
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.kit.account.DaemonDelegationMode
 import sh.kettu.kit.client.HostClient
 import sh.kettu.kit.client.MobileDeviceClient
 import sh.kettu.kit.client.SessionListDelta
@@ -171,6 +172,10 @@ data class HostUiState(
     val projects: List<Project> = emptyList(),
     val agents: List<AgentStatus> = emptyList(),
     val agentOptions: List<AgentOptions> = emptyList(),
+    /** Connection-scoped prepared session used by New Session to discover live model options. */
+    val prepared: SessionSummary? = null,
+    /** Increments on each fresh online connection so screens can re-open prepared sessions. */
+    val connectionEpoch: Long = 0L,
     val openRequests: List<OpenRequests> = emptyList(),
     val planLimits: List<PlanLimit> = emptyList(),
     val loaded: Boolean = false,
@@ -446,6 +451,10 @@ class HostModel(
     private var refreshJob: Job? = null
     private var refreshPending = false
     private var updateAdminRefreshJob: Job? = null
+    private val daemonBackfillMutex = Mutex()
+    private var daemonBackfillJob: Job? = null
+    private var daemonBackfillAttempts = 0
+    private var daemonBackfillLimitHit = false
     private var listEventRevision = 0L
     /** 已同步到的主机 `sessions.list` 修订号（支持 `session-list-delta` 时用于增量拉取；清空/移除时重置为 null）。 */
     internal var sessionsRevision: Long? = null
@@ -458,6 +467,14 @@ class HostModel(
     private var loadRenewJob: Job? = null
     private var savesDrafts = true
     private var notificationChoices: NotificationChoices? = null
+    /** Target key (`hostId\nagentId\nprojectPath`) associated with the held prepared session. */
+    private var preparedKey: String? = null
+    /** Reference counts of screens currently claiming a prepared session per target key. */
+    private val preparedClaims = HashMap<String, Int>()
+
+    /** Callback notified whenever a fresh [HostUpdateStatus] arrives, used by fleet updates. */
+    @Volatile
+    var onUpdateStatusChanged: ((HostUpdateStatus) -> Unit)? = null
 
     /** 本设备在当前主机上的稳定设备标识（由设备静态公钥派生，非远程通道时为 null）。 */
     internal val ownDeviceId: String?
@@ -686,6 +703,9 @@ class HostModel(
         }
         if (st is ConnectionState.Online) {
             if (shouldRefreshIfOnline) {
+                preparedKey = null
+                hostCache.clearPrepared()
+                _state.update { it.copy(prepared = null, connectionEpoch = it.connectionEpoch + 1L) }
                 lastReportedShownIds = null
                 scheduleRefresh()
                 scheduleUpdateAdminRefresh()
@@ -703,8 +723,14 @@ class HostModel(
                     runCatching { model.flushOfflineOutbox() }
                 }
             }
+            maybeBackfillDaemonAccount()
         } else {
+            daemonBackfillJob?.cancel()
+            daemonBackfillJob = null
             stayedOnlineSinceSync = false
+            preparedKey = null
+            hostCache.clearPrepared()
+            _state.update { it.copy(prepared = null) }
             updateTrackerState { it.connectionChanged(connected = false, nowMs = nowMs()) }
         }
         runCatching { app?.syncWidgetsAndLiveNotifications() }
@@ -754,11 +780,63 @@ class HostModel(
                 }
             }
         }
+        scope.launch {
+            ch.welcomeState.collect { welcome ->
+                if (welcome != null) {
+                    daemonBackfillLimitHit = false
+                    daemonBackfillAttempts = 0
+                    maybeBackfillDaemonAccount()
+                }
+            }
+        }
         // 统一消费非合流的 ChannelMessage 流（1:1 对齐 iOS HostModel.handle）：
         // 避免 StateFlow 合流吞掉静默断线未恢复重连时的 Reconnecting -> Online 过渡导致永远不刷新
         scope.launch {
             ch.messages.collect { msg ->
                 handleChannelMessage(msg)
+            }
+        }
+    }
+
+    /** 存量已配对但尚未登录账号的 daemon 在线后，后台静默以 existing 模式补登入账（超额不断连、不踢人）。 */
+    fun maybeBackfillDaemonAccount() {
+        val ch = remote ?: return
+        val currentApp = app ?: return
+        if (!isOnline || daemonBackfillLimitHit) return
+        val initialWelcome = ch.welcomeState.value ?: return
+        if (!currentApp.needsDaemonAccountAttach(initialWelcome)) return
+        if (daemonBackfillJob?.isActive == true) return
+        daemonBackfillJob = scope.launch {
+            daemonBackfillMutex.withLock {
+                val backoffsMs = longArrayOf(30_000L, 120_000L, 600_000L, 3_600_000L)
+                while (isActive && isOnline && !daemonBackfillLimitHit) {
+                    val welcome = ch.welcomeState.value ?: break
+                    if (!currentApp.needsDaemonAccountAttach(welcome)) break
+                    if (daemonBackfillAttempts > 0) {
+                        val waitMs = backoffsMs[(daemonBackfillAttempts - 1).coerceAtMost(backoffsMs.lastIndex)]
+                        delay(waitMs)
+                        if (!isActive || !isOnline || daemonBackfillLimitHit) break
+                    }
+                    val latestWelcome = ch.welcomeState.value ?: break
+                    if (!currentApp.needsDaemonAccountAttach(latestWelcome)) break
+                    when (currentApp.attachDaemonAccount(ch, latestWelcome, DaemonDelegationMode.EXISTING)) {
+                        is AppModel.DaemonAttachOutcome.Attached,
+                        is AppModel.DaemonAttachOutcome.NotNeeded,
+                        is AppModel.DaemonAttachOutcome.OtherAccount,
+                        -> {
+                            daemonBackfillAttempts = 0
+                            break
+                        }
+                        is AppModel.DaemonAttachOutcome.DeviceLimit -> {
+                            // 存量主机超额时仅停止本连接周期重试，不踢人、不断连
+                            daemonBackfillLimitHit = true
+                            break
+                        }
+                        is AppModel.DaemonAttachOutcome.Failed -> {
+                            daemonBackfillAttempts += 1
+                        }
+                    }
+                }
             }
         }
     }
@@ -954,7 +1032,8 @@ class HostModel(
             fetched.bots.isSuccess
         if (!anySucceeded) return
 
-        // 仅替换成功拉取到的分项，单项 RPC 失败时保留已有数据而不误清空项目或会话列表
+        // Replace only sections that succeeded; preserve existing data for any failed RPC.
+        val keepPrepared = stayedOnlineSinceSync && isOnline
         fetched.sessions.onSuccess { result ->
             when (result) {
                 is SessionsFetchResult.Delta -> {
@@ -963,6 +1042,7 @@ class HostModel(
                         full = delta.full,
                         changed = delta.changed,
                         removed = delta.removed,
+                        clearPreparedOnFull = !keepPrepared,
                     )
                     if (!delta.full && delta.removed.isNotEmpty()) {
                         var shownChanged = false
@@ -974,7 +1054,7 @@ class HostModel(
                         }
                         if (shownChanged) syncShownSessions()
                     }
-                    // full=true 时直接以主机返回的修订号重置基线（兼容主机重启后修订号变小及旧主机 revision=0）
+                    // Reset baseline on full=true (handles host restarts with smaller revisions and legacy rev=0).
                     sessionsRevision = if (delta.full) {
                         delta.revision.takeIf { it > 0L }
                     } else {
@@ -982,7 +1062,7 @@ class HostModel(
                     }
                 }
                 is SessionsFetchResult.Legacy -> {
-                    hostCache.loadSessions(result.data.sessions)
+                    hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared)
                     sessionsRevision = null
                 }
             }
@@ -1028,9 +1108,50 @@ class HostModel(
                 projects = hostCache.projects,
                 agents = visibleAgents,
                 agentOptions = hostCache.agentOptions,
+                prepared = hostCache.prepared,
                 planLimits = limits,
                 loaded = hostCache.loaded,
             )
+        }
+    }
+
+    /** Records a freshly prepared session summary immediately, before its push event arrives. */
+    fun holdPrepared(summary: SessionSummary, key: String) {
+        hostCache.apply(HostEventMessage.SessionSummaryUpdated(summary))
+        preparedKey = key
+        publishCache()
+    }
+
+    /** Registers an active New Session screen claiming a prepared session for [key]. */
+    fun claimPrepared(key: String) {
+        preparedClaims[key] = (preparedClaims[key] ?: 0) + 1
+    }
+
+    /** Returns true when another screen besides the caller still claims a prepared session for [key]. */
+    fun preparedClaimedByOthers(key: String): Boolean = (preparedClaims[key] ?: 0) > 1
+
+    /** Releases a New Session screen's claim on [key], discarding the held prepared session once unreferenced. */
+    fun releasePrepared(key: String) {
+        val remaining = (preparedClaims[key] ?: 1) - 1
+        if (remaining > 0) {
+            preparedClaims[key] = remaining
+            return
+        }
+        preparedClaims.remove(key)
+        if (preparedKey != key) return
+        preparedKey = null
+        val held = hostCache.prepared ?: return
+        hostCache.clearPrepared()
+        publishCache()
+        scope.launch { runCatching { client.discardSession(held.id) } }
+    }
+
+    /** Clears local prepared tracking after `sessions.create` adopts the prepared session. */
+    fun adoptPrepared(sessionId: String) {
+        if (hostCache.prepared?.id == sessionId) {
+            hostCache.clearPrepared()
+            preparedKey = null
+            publishCache()
         }
     }
 
@@ -1370,6 +1491,9 @@ class HostModel(
                 }
             }
             scope.launch { checkDaemonUpdate(force = false) }
+        }
+        if (latest != null) {
+            onUpdateStatusChanged?.invoke(latest)
         }
     }
 
@@ -1817,6 +1941,7 @@ class HostModel(
 
     private fun applyUpdateStatus(status: HostUpdateStatus) {
         updateTrackerState { it.apply(status = status, nowMs = nowMs()) }
+        onUpdateStatusChanged?.invoke(status)
     }
 
     private fun updateTrackerState(transform: (HostUpdateTracker) -> HostUpdateTracker) {

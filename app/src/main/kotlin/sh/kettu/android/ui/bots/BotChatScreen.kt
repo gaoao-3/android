@@ -39,6 +39,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -125,6 +126,7 @@ import sh.kettu.android.ui.composer.UnsentMessagesStrip
 import sh.kettu.android.ui.composer.readUriAttachment
 import sh.kettu.android.ui.composer.rememberMultiAttachmentPickers
 import sh.kettu.android.ui.genui.GenUiTimelineCard
+import sh.kettu.android.ui.requests.RequestCodePreviewBox
 import sh.kettu.android.ui.requests.RequestDock
 import sh.kettu.android.ui.session.AgentReplyBlock
 import sh.kettu.android.ui.session.ArtifactRow
@@ -529,13 +531,14 @@ fun BotChatScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 KettuIconView(icon = KettuIcon.Pause, size = 14.dp, tint = colors.warning)
-                Text(
-                    text = KettuStrings.t("This Bot is paused and won't dispatch new work."),
-                    style = KettuType.facts,
-                    color = colors.warning,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 2,
-                )
+                SelectionContainer(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = KettuStrings.t("This Bot is paused and won't dispatch new work."),
+                        style = KettuType.facts,
+                        color = colors.warning,
+                        maxLines = 2,
+                    )
+                }
                 Text(
                     text = KettuStrings.t("Resume"),
                     style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -1455,27 +1458,13 @@ private fun BotWorkApprovalDock(
                 text = item.title,
                 style = KettuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
-                maxLines = 1,
+                softWrap = true,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
 
             if (!previewText.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.subtle)
-                        .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                ) {
-                    Text(
-                        text = previewText.trim(),
-                        style = KettuType.code.copy(fontSize = 11.5.sp),
-                        color = colors.ink,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                RequestCodePreviewBox(text = previewText.trim(), maxLines = 3)
             }
 
             // Thumb-zone actions: Approve, Reject, Open
@@ -1484,9 +1473,11 @@ private fun BotWorkApprovalDock(
                     text = KettuStrings.t("Approve"),
                     icon = KettuIcon.Check,
                     style = KettuButtonStyle.Primary,
-                    compact = true,
+                    maxLines = Int.MAX_VALUE,
                     onClick = { onApprove(pendingRequest) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp),
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1495,18 +1486,22 @@ private fun BotWorkApprovalDock(
                     KettuButton(
                         text = KettuStrings.t("Reject"),
                         icon = KettuIcon.Close,
-                        style = KettuButtonStyle.Subtle,
-                        compact = true,
+                        style = KettuButtonStyle.Danger,
+                        maxLines = Int.MAX_VALUE,
                         onClick = { onReject(pendingRequest) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp),
                     )
                     KettuButton(
                         text = KettuStrings.t("Open"),
                         icon = KettuIcon.External,
                         style = KettuButtonStyle.Subtle,
-                        compact = true,
+                        maxLines = Int.MAX_VALUE,
                         onClick = onOpen,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp),
                     )
                 }
             } else {
@@ -1514,9 +1509,11 @@ private fun BotWorkApprovalDock(
                     text = KettuStrings.t("Open session"),
                     icon = KettuIcon.External,
                     style = KettuButtonStyle.Primary,
-                    compact = true,
+                    maxLines = Int.MAX_VALUE,
                     onClick = onOpen,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp),
                 )
             }
         }

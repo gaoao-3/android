@@ -33,6 +33,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -95,6 +96,7 @@ import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
 import sh.kettu.android.ui.glass.SurfaceMaterial
+import sh.kettu.android.ui.newsession.shouldShowCodexSpeedUnavailableNotice
 import sh.kettu.kit.client.autoCompact
 import sh.kettu.kit.client.context
 import sh.kettu.kit.client.contextEstimates
@@ -389,9 +391,16 @@ fun ModelPickerSheet(
                             }
 
                             // Effort, model-config selects (e.g. Speed tiers), switches, and Switch agent
+                            val showCodexSpeedNotice = shouldShowCodexSpeedUnavailableNotice(
+                                agentId = agentId,
+                                options = options,
+                                isOnline = isOnline,
+                                loadingOptions = loading,
+                            )
                             val hasSettingsSection = effortStops.isNotEmpty() ||
                                 modelConfigSelects.isNotEmpty() ||
                                 switchOptions.isNotEmpty() ||
+                                showCodexSpeedNotice ||
                                 onSwitchAgent != null
                             if (shownModels.isNotEmpty() && hasSettingsSection) {
                                 HorizontalDivider(
@@ -516,6 +525,28 @@ fun ModelPickerSheet(
                                                     }
                                                 }
                                             },
+                                    )
+                                }
+                            }
+
+                            if (showCodexSpeedNotice) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        text = KettuStrings.t("Speed"),
+                                        style = KettuType.facts,
+                                        color = colors.ink2,
+                                    )
+                                    Text(
+                                        text = KettuStrings.t(
+                                            "Not available for this model. Switch to a Codex model that supports speed tiers, or update Kettu on your computer.",
+                                        ),
+                                        style = KettuType.tag.copy(fontWeight = FontWeight.Normal),
+                                        color = colors.faint,
                                     )
                                 }
                             }
@@ -1950,17 +1981,19 @@ private fun PromptCacheBody(info: PromptCacheInfoPresentation) {
                     tint = colors.warning,
                     modifier = Modifier.padding(top = 2.dp),
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = dropNotice.title,
-                        style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
-                        color = colors.warning,
-                    )
-                    Text(
-                        text = dropNotice.detail,
-                        style = KettuType.tag,
-                        color = colors.ink2,
-                    )
+                SelectionContainer(modifier = Modifier.weight(1f)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = dropNotice.title,
+                            style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                            color = colors.warning,
+                        )
+                        Text(
+                            text = dropNotice.detail,
+                            style = KettuType.tag,
+                            color = colors.ink2,
+                        )
+                    }
                 }
             }
         }
