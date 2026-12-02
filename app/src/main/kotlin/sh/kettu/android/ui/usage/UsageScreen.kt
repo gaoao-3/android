@@ -2326,6 +2326,9 @@ private fun InteractiveTrendChartCard(
                         .height(168.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    val topTickLabel = formatMetricValue(maxVal, metric, scope)
+                    val rawMidTickLabel = formatMetricValue(maxVal / 2.0, metric, scope)
+                    val midTickLabel = if (rawMidTickLabel == topTickLabel || rawMidTickLabel == "0") "" else rawMidTickLabel
                     Column(
                         modifier = Modifier
                             .fillMaxHeight()
@@ -2334,12 +2337,12 @@ private fun InteractiveTrendChartCard(
                         horizontalAlignment = Alignment.End,
                     ) {
                         Text(
-                            text = formatMetricValue(maxVal, metric, scope),
+                            text = topTickLabel,
                             style = KettuType.tag.copy(fontSize = 10.sp),
                             color = colors.faint,
                         )
                         Text(
-                            text = formatMetricValue(maxVal / 2.0, metric, scope),
+                            text = midTickLabel,
                             style = KettuType.tag.copy(fontSize = 10.sp),
                             color = colors.faint,
                         )

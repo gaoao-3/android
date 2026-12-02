@@ -1287,17 +1287,19 @@ fun YouScreen(
                     SettingsRowDivider()
                     SettingsItemRow(
                         title = if (KettuStrings.isChinese()) "检查更新" else "Check for updates",
-                        subtitle = when {
-                            availableUpdate != null -> if (KettuStrings.isChinese()) {
-                                "发现新版本 v${availableUpdate!!.version}"
-                            } else {
-                                "v${availableUpdate!!.version} is ready"
-                            }
-                            updateState is sh.kettu.android.system.AppUpdateState.Checking ->
+                        subtitle = when (val st = updateState) {
+                            is sh.kettu.android.system.AppUpdateState.Checking ->
                                 if (KettuStrings.isChinese()) "正在检查新版本…" else "Checking…"
-                            updateState is sh.kettu.android.system.AppUpdateState.UpToDate ->
+                            is sh.kettu.android.system.AppUpdateState.Failed -> st.message
+                            is sh.kettu.android.system.AppUpdateState.UpToDate ->
                                 if (KettuStrings.isChinese()) "已是最新版本" else "Up to date"
-                            else -> null
+                            else -> if (availableUpdate != null) {
+                                if (KettuStrings.isChinese()) {
+                                    "发现新版本 v${availableUpdate!!.version}"
+                                } else {
+                                    "v${availableUpdate!!.version} is ready"
+                                }
+                            } else null
                         },
                         icon = KettuIcon.Download,
                         iconTint = if (availableUpdate != null) colors.primaryInk else colors.iconInk,
