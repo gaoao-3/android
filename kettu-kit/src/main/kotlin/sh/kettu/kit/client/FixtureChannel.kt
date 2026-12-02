@@ -398,6 +398,21 @@ class FixtureChannel(
             var demoSavedDraft: JsonArray = JsonArray(emptyList())
             val demoRewindLock = Any()
 
+            val demoPlan = KettuJson.parseToJsonElement(
+                """
+                {
+                  "id": "plan-demo-1",
+                  "items": [
+                    { "content": "核对 Noise_IK / IKpsk1 测试向量与协议模型", "status": "completed", "priority": "high" },
+                    { "content": "对齐 ThreadState 增量补丁浅合并行为", "status": "completed", "priority": "high" },
+                    { "content": "把 Todo 迁移至输入框上方悬浮小胶囊并支持向上展开", "status": "in_progress", "priority": "high" },
+                    { "content": "验证液态玻璃折射、软键盘避让与系统返回手势收起", "status": "pending", "priority": "medium" },
+                    { "content": "运行全量单元测试与 Lint 校验", "status": "pending", "priority": "medium" }
+                  ]
+                }
+                """.trimIndent(),
+            ) as JsonObject
+
             fun buildDemoSnapshot(): JsonObject = synchronized(demoRewindLock) {
                 val baseSession = snapshotJson["session"] as JsonObject
                 val sessionObj = if (demoSetAside != null) {
@@ -410,6 +425,7 @@ class FixtureChannel(
                     put("session", sessionObj)
                     put("entries", JsonArray(demoEntries.toList()))
                     put("seq", demoSeq)
+                    put("plan", demoPlan)
                 }
             }
 

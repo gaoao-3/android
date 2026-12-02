@@ -255,6 +255,9 @@ class MainActivity : AppCompatActivity() {
         if ((BuildConfig.DEBUG || BuildConfig.BENCH) && intent.getBooleanExtra("kettu_demo_multi", false)) {
             appModel.playMultiAgentDemo()
         }
+        if ((BuildConfig.DEBUG || BuildConfig.BENCH) && intent.getBooleanExtra("kettu_demo_subs", false)) {
+            appModel.playSubSessionsDemo()
+        }
         intent.data?.let { appModel.handleIncomingUri(it) }
         when (intent.action) {
             KettuShortcuts.ACTION_OPEN_NEW_SESSION -> {

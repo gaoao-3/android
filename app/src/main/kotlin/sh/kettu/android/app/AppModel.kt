@@ -707,6 +707,71 @@ class AppModel(val context: Context) {
         }
     }
 
+    /** Debug-only helper: emits child sub-sessions & sub-agents for sess-demo-1 UI testing. */
+    fun playSubSessionsDemo() {
+        val channel = demoChannel ?: return
+        scope.launch(Dispatchers.Default) {
+            delay(400L)
+            val now = System.currentTimeMillis().toDouble()
+            val subSessions = listOf(
+                kotlinx.serialization.json.buildJsonObject {
+                    put("id", kotlinx.serialization.json.JsonPrimitive("demo-sub-review"))
+                    put("parentId", kotlinx.serialization.json.JsonPrimitive("sess-demo-1"))
+                    put("agentId", kotlinx.serialization.json.JsonPrimitive("claude-code"))
+                    put("projectPath", kotlinx.serialization.json.JsonPrimitive("/Users/demo/Projects/KettuApp"))
+                    put("title", kotlinx.serialization.json.JsonPrimitive("审查协议层边界条件"))
+                    put("status", kotlinx.serialization.json.JsonPrimitive("awaiting_permission"))
+                    put("attention", kotlinx.serialization.json.JsonPrimitive("permission"))
+                    put("permissionCount", kotlinx.serialization.json.JsonPrimitive(1))
+                    put("origin", kotlinx.serialization.json.JsonPrimitive("user"))
+                    put("createdAt", kotlinx.serialization.json.JsonPrimitive(now - 240_000.0))
+                    put("updatedAt", kotlinx.serialization.json.JsonPrimitive(now - 15_000.0))
+                },
+                kotlinx.serialization.json.buildJsonObject {
+                    put("id", kotlinx.serialization.json.JsonPrimitive("demo-sub-agent"))
+                    put("parentId", kotlinx.serialization.json.JsonPrimitive("sess-demo-1"))
+                    put("agentId", kotlinx.serialization.json.JsonPrimitive("codex"))
+                    put("projectPath", kotlinx.serialization.json.JsonPrimitive("/Users/demo/Projects/KettuApp"))
+                    put("title", kotlinx.serialization.json.JsonPrimitive("补充单元测试与回归用例"))
+                    put("status", kotlinx.serialization.json.JsonPrimitive("running"))
+                    put("attention", kotlinx.serialization.json.JsonPrimitive("none"))
+                    put("permissionCount", kotlinx.serialization.json.JsonPrimitive(0))
+                    put("origin", kotlinx.serialization.json.JsonPrimitive("subagent"))
+                    put("createdAt", kotlinx.serialization.json.JsonPrimitive(now - 180_000.0))
+                    put("updatedAt", kotlinx.serialization.json.JsonPrimitive(now - 5_000.0))
+                    put(
+                        "plan",
+                        kotlinx.serialization.json.buildJsonObject {
+                            put("done", kotlinx.serialization.json.JsonPrimitive(2))
+                            put("total", kotlinx.serialization.json.JsonPrimitive(3))
+                        },
+                    )
+                },
+                kotlinx.serialization.json.buildJsonObject {
+                    put("id", kotlinx.serialization.json.JsonPrimitive("demo-sub-done"))
+                    put("parentId", kotlinx.serialization.json.JsonPrimitive("sess-demo-1"))
+                    put("agentId", kotlinx.serialization.json.JsonPrimitive("antigravity"))
+                    put("projectPath", kotlinx.serialization.json.JsonPrimitive("/Users/demo/Projects/KettuApp"))
+                    put("title", kotlinx.serialization.json.JsonPrimitive("核对 iOS/Android 字段映射"))
+                    put("status", kotlinx.serialization.json.JsonPrimitive("ready"))
+                    put("attention", kotlinx.serialization.json.JsonPrimitive("none"))
+                    put("permissionCount", kotlinx.serialization.json.JsonPrimitive(0))
+                    put("origin", kotlinx.serialization.json.JsonPrimitive("subagent"))
+                    put("createdAt", kotlinx.serialization.json.JsonPrimitive(now - 600_000.0))
+                    put("updatedAt", kotlinx.serialization.json.JsonPrimitive(now - 120_000.0))
+                },
+            )
+            for (summary in subSessions) {
+                channel.emitEvent(
+                    "session.summary",
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("summary", summary)
+                    },
+                )
+            }
+        }
+    }
+
     fun hostById(id: String): HostModel? = hostModels[id]
 
     fun finishWelcome() {

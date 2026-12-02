@@ -11,6 +11,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -30,11 +32,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -84,6 +88,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -165,6 +170,7 @@ import sh.kettu.android.ui.common.shareImage
 import sh.kettu.android.ui.composer.ComposerTray
 import sh.kettu.android.ui.composer.SessionInfoSheet
 import sh.kettu.android.ui.genui.GenUiTimelineCard
+import sh.kettu.android.ui.home.formatRelativeClock
 import sh.kettu.android.ui.requests.EditProblemReportSheet
 import sh.kettu.android.ui.requests.RequestDock
 import sh.kettu.android.ui.requests.createProblemReportDraft
@@ -194,6 +200,9 @@ import sh.kettu.kit.model.PlanEntry
 import sh.kettu.kit.model.PlanItem
 import sh.kettu.kit.model.ReportContext
 import sh.kettu.kit.model.ReportRange
+import sh.kettu.kit.model.SessionAttention
+import sh.kettu.kit.model.SessionOrigin
+import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.SessionWorktree
 import sh.kettu.kit.model.SideChatAgent
@@ -254,9 +263,16 @@ fun SessionScreen(
         onPauseOrDispose { }
     }
 
-    // System Back closes the find bar, then Reply instead, before it leaves the session.
+    var activeFloatingPopover by remember(sessionRef.sessionId) {
+        mutableStateOf(ComposerFloatingPopover.NONE)
+    }
+
+    // System Back closes any expanded composer-side popover, find bar, then Reply instead, before leaving.
     BackHandler(enabled = sessionState.replyInsteadMode) { sessionModel.setReplyInstead(false) }
     BackHandler(enabled = sessionState.findOpen) { sessionModel.toggleFind(false) }
+    BackHandler(enabled = activeFloatingPopover != ComposerFloatingPopover.NONE) {
+        activeFloatingPopover = ComposerFloatingPopover.NONE
+    }
 
     // 监听主机动作报错并统一弹出 Toast
     LaunchedEffect(hostState.actionError) {
@@ -736,12 +752,15 @@ fun SessionScreen(
         }
     }
 
-    // 子会话计数（用于在面板网格展示徽标）
-    val subSessionCount = remember(hostState.sessions, sessionRef.sessionId) {
-        hostState.sessions.count {
-            it.parentId == sessionRef.sessionId && it.prepared == null && !hostState.isSessionArchived(it.id)
-        }
+    // 子会话列表与计数（用于面板网格徽标 + 输入框上方悬浮子会话胶囊）
+    val floatingSubSessionsPresentation = remember(hostState.sessions, sessionRef.sessionId) {
+        resolveFloatingSubSessionsPresentation(
+            sessions = hostState.sessions,
+            parentSessionId = sessionRef.sessionId,
+            isArchived = { hostState.isSessionArchived(it) },
+        )
     }
+    val subSessionCount = floatingSubSessionsPresentation?.total ?: 0
 
     val openFailure = sessionState.error?.takeIf { sessionState.thread == null }
     val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
@@ -753,14 +772,50 @@ fun SessionScreen(
     }
     val captureChatBackdrop = effectiveMaterial.requiresBackdropCapture
     val showJumpToBottom = !isNearBottom && timelineItems.isNotEmpty()
+    val floatingPlan = sessionState.plan?.takeIf { openFailure == null && it.items.isNotEmpty() }
+    val floatingPlanPresentation = remember(floatingPlan) {
+        resolveFloatingPlanPresentation(floatingPlan)
+    }
+    var cachedFloatingPlan by remember(sessionRef.sessionId) {
+        mutableStateOf<Pair<PlanEntry, FloatingPlanCapsulePresentation>?>(null)
+    }
+    val currentFloatingPlanPair = if (floatingPlan != null && floatingPlanPresentation != null) {
+        floatingPlan to floatingPlanPresentation
+    } else {
+        null
+    }
+    val activeSubSessionsPresentation = floatingSubSessionsPresentation.takeIf { openFailure == null }
+    var cachedFloatingSubSessions by remember(sessionRef.sessionId) {
+        mutableStateOf<FloatingSubSessionsCapsulePresentation?>(null)
+    }
+    SideEffect {
+        if (currentFloatingPlanPair != null && cachedFloatingPlan != currentFloatingPlanPair) {
+            cachedFloatingPlan = currentFloatingPlanPair
+        }
+        if (activeSubSessionsPresentation != null && cachedFloatingSubSessions != activeSubSessionsPresentation) {
+            cachedFloatingSubSessions = activeSubSessionsPresentation
+        }
+    }
+    val displayFloatingPlanPair = currentFloatingPlanPair ?: cachedFloatingPlan
+    val displayFloatingSubSessions = activeSubSessionsPresentation ?: cachedFloatingSubSessions
+    val hasFloatingPlan = currentFloatingPlanPair != null
+    val hasFloatingSubSessions = activeSubSessionsPresentation != null
+    val hasAnyFloatingCapsule = hasFloatingPlan || hasFloatingSubSessions
+    LaunchedEffect(hasFloatingPlan, hasFloatingSubSessions) {
+        if (!hasFloatingPlan && activeFloatingPopover == ComposerFloatingPopover.PLAN) {
+            activeFloatingPopover = ComposerFloatingPopover.NONE
+        }
+        if (!hasFloatingSubSessions && activeFloatingPopover == ComposerFloatingPopover.SUB_SESSIONS) {
+            activeFloatingPopover = ComposerFloatingPopover.NONE
+        }
+    }
     val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
     var topChromeHeightPx by remember { mutableIntStateOf(0) }
     var bottomChromeHeightPx by remember { mutableIntStateOf(0) }
-    // Transient expanded height of PlanBanner's todo checklist; excluded from topChromeHeightPx
-    // so expanding/collapsing floats over the thread without mutating LazyColumn contentPadding.
-    val planDrawerHeightPx = remember { intArrayOf(0) }
     val topPadDp = if (topChromeHeightPx > 0) with(density) { topChromeHeightPx.toDp() } else 96.dp
     val bottomPadDp = if (bottomChromeHeightPx > 0) with(density) { bottomChromeHeightPx.toDp() } else 148.dp
+    val floatingPlanClearanceDp = computeFloatingPlanBottomClearanceDp(hasAnyFloatingCapsule).dp
 
     val topChrome: @Composable () -> Unit = {
         // 1. 顶部导航栏（液态玻璃模式下为悬浮三段式玻璃胶囊）
@@ -777,15 +832,7 @@ fun SessionScreen(
             onPanelsClick = { showPanelsSheet = true },
         )
 
-        // 2. 顶部状态条组合：PlanBanner / FindBar / 已归档 / 主机离线 / 其他设备打开 / Worktree 状态卡
-        val plan = sessionState.plan
-        if (plan != null && plan.items.isNotEmpty()) {
-            PlanBanner(
-                plan = plan,
-                backdrop = chatBackdrop,
-                onExpandedBodyHeightMeasured = { planDrawerHeightPx[0] = it },
-            )
-        }
+        // 2. 顶部状态条组合：FindBar / 已归档 / 主机离线 / 其他设备打开 / Worktree 状态卡
 
         AnimatedVisibility(
             visible = sessionState.findOpen,
@@ -1025,7 +1072,10 @@ fun SessionScreen(
                         .fillMaxSize()
                         .nestedScroll(readerScroll)
                         .testTag("thread"),
-                    contentPadding = PaddingValues(top = topPadDp + 8.dp, bottom = bottomPadDp + 18.dp),
+                    contentPadding = PaddingValues(
+                        top = topPadDp + 8.dp,
+                        bottom = bottomPadDp + 18.dp + floatingPlanClearanceDp,
+                    ),
                 ) {
                     // 顶部加载更早历史按钮
                     if (sessionState.hasOlder) {
@@ -1399,67 +1449,221 @@ fun SessionScreen(
             }
         }
 
-        // 远离底部时右下角浮显跳转到底部胶囊（弹簧缩放 + 实时背景折射/模糊）
-        androidx.compose.animation.AnimatedVisibility(
-            visible = showJumpToBottom,
-            enter = KettuMotion.floatingPillEnter(),
-            exit = KettuMotion.floatingPillExit(),
+        // Floating composer-side overlay: mutually exclusive Todo / Sub-sessions upward popovers +
+        // mini capsules (start) and jump-to-bottom pill (end).
+        Column(
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = bottomPadDp + 10.dp),
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+                .padding(bottom = bottomPadDp + 2.dp),
         ) {
-            val jumpInteraction = remember { MutableInteractionSource() }
-            val jumpHighlight = rememberInteractiveGlassHighlight()
-            val jumpShape = CircleShape
-            Box(
-                modifier = Modifier
-                    .kettuPressScale(jumpInteraction, pressedScale = 0.93f)
-                    .kettuGlassSurface(
-                        shape = jumpShape,
-                        role = GlassSurfaceRole.FloatingPill,
+            AnimatedVisibility(
+                visible = hasFloatingPlan &&
+                    activeFloatingPopover == ComposerFloatingPopover.PLAN &&
+                    displayFloatingPlanPair != null,
+                enter = fadeIn(animationSpec = KettuMotion.effectFast()) +
+                    expandVertically(
+                        animationSpec = KettuMotion.spatialSpringIntSize(),
+                        expandFrom = Alignment.Bottom,
+                    ) +
+                    scaleIn(
+                        initialScale = 0.94f,
+                        transformOrigin = TransformOrigin(0.18f, 1f),
+                        animationSpec = KettuMotion.anchorPopupSpringFloat(),
+                    ),
+                exit = fadeOut(animationSpec = KettuMotion.effectExit()) +
+                    shrinkVertically(
+                        animationSpec = KettuMotion.spatialSpringIntSize(),
+                        shrinkTowards = Alignment.Bottom,
+                    ) +
+                    scaleOut(
+                        targetScale = 0.94f,
+                        transformOrigin = TransformOrigin(0.18f, 1f),
+                        animationSpec = KettuMotion.effectExit(),
+                    ),
+            ) {
+                displayFloatingPlanPair?.let { (planEntry, presentation) ->
+                    FloatingPlanPopoverCard(
+                        plan = planEntry,
+                        presentation = presentation,
+                        imeVisible = imeVisible,
                         backdrop = chatBackdrop,
-                        solidColor = colors.raised,
-                        accentTint = if (pendingRequests.isNotEmpty()) colors.attDot else null,
-                        interactiveHighlight = jumpHighlight,
-                        layerBlock = if (effectiveMaterial == SurfaceMaterial.LiquidGlass) {
-                            jumpHighlight.jellyLayerBlock(maxLiftDp = 2.5f)
-                        } else {
-                            null
+                        onCollapse = {
+                            haptics.perform(KettuHaptic.Tick)
+                            activeFloatingPopover = ComposerFloatingPopover.NONE
                         },
+                        modifier = Modifier.padding(bottom = 8.dp),
                     )
-                    .clip(jumpShape)
-                    .clickable(
-                        interactionSource = jumpInteraction,
-                        indication = LocalIndication.current,
-                    ) {
-                        haptics.perform(KettuHaptic.Tick)
-                        scope.launch { listState.scrollToEnd(animated = true) }
-                    },
+                }
+            }
+
+            AnimatedVisibility(
+                visible = hasFloatingSubSessions &&
+                    activeFloatingPopover == ComposerFloatingPopover.SUB_SESSIONS &&
+                    displayFloatingSubSessions != null,
+                enter = fadeIn(animationSpec = KettuMotion.effectFast()) +
+                    expandVertically(
+                        animationSpec = KettuMotion.spatialSpringIntSize(),
+                        expandFrom = Alignment.Bottom,
+                    ) +
+                    scaleIn(
+                        initialScale = 0.94f,
+                        transformOrigin = TransformOrigin(if (hasFloatingPlan) 0.72f else 0.18f, 1f),
+                        animationSpec = KettuMotion.anchorPopupSpringFloat(),
+                    ),
+                exit = fadeOut(animationSpec = KettuMotion.effectExit()) +
+                    shrinkVertically(
+                        animationSpec = KettuMotion.spatialSpringIntSize(),
+                        shrinkTowards = Alignment.Bottom,
+                    ) +
+                    scaleOut(
+                        targetScale = 0.94f,
+                        transformOrigin = TransformOrigin(if (hasFloatingPlan) 0.72f else 0.18f, 1f),
+                        animationSpec = KettuMotion.effectExit(),
+                    ),
+            ) {
+                displayFloatingSubSessions?.let { presentation ->
+                    FloatingSubSessionsPopoverCard(
+                        presentation = presentation,
+                        imeVisible = imeVisible,
+                        canCreateSubSession = !isArchived,
+                        backdrop = chatBackdrop,
+                        onOpenSession = { targetId ->
+                            haptics.perform(KettuHaptic.Tick)
+                            activeFloatingPopover = ComposerFloatingPopover.NONE
+                            onNavigate(AppRoute.Session(SessionRef(host.id, targetId)))
+                        },
+                        onCreateSubSession = {
+                            haptics.perform(KettuHaptic.Tick)
+                            activeFloatingPopover = ComposerFloatingPopover.NONE
+                            onNavigate(AppRoute.NewSubSession(sessionRef))
+                        },
+                        onCollapse = {
+                            haptics.perform(KettuHaptic.Tick)
+                            activeFloatingPopover = ComposerFloatingPopover.NONE
+                        },
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    KettuIconView(
-                        icon = KettuIcon.ArrowDown,
-                        size = 14.dp,
-                        tint = if (pendingRequests.isNotEmpty()) Color.White else colors.ink,
-                    )
-                    if (pendingRequests.isNotEmpty()) {
-                        Text(
-                            text = KettuStrings.t("Waiting below"),
-                            style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White,
-                        )
+                    Box(modifier = Modifier.weight(1f, fill = false)) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = hasFloatingPlan && displayFloatingPlanPair != null,
+                            enter = KettuMotion.floatingPillEnter(),
+                            exit = KettuMotion.floatingPillExit(),
+                        ) {
+                            displayFloatingPlanPair?.let { (_, presentation) ->
+                                FloatingPlanCapsule(
+                                    presentation = presentation,
+                                    expanded = activeFloatingPopover == ComposerFloatingPopover.PLAN,
+                                    backdrop = chatBackdrop,
+                                    onClick = {
+                                        haptics.perform(KettuHaptic.Tick)
+                                        activeFloatingPopover = toggleFloatingPopover(
+                                            current = activeFloatingPopover,
+                                            target = ComposerFloatingPopover.PLAN,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    Box(modifier = if (!hasFloatingPlan) Modifier.weight(1f, fill = false) else Modifier) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = hasFloatingSubSessions && displayFloatingSubSessions != null,
+                            enter = KettuMotion.floatingPillEnter(),
+                            exit = KettuMotion.floatingPillExit(),
+                        ) {
+                            displayFloatingSubSessions?.let { presentation ->
+                                FloatingSubSessionsCapsule(
+                                    presentation = presentation,
+                                    compact = hasFloatingPlan,
+                                    expanded = activeFloatingPopover == ComposerFloatingPopover.SUB_SESSIONS,
+                                    backdrop = chatBackdrop,
+                                    onClick = {
+                                        haptics.perform(KettuHaptic.Tick)
+                                        activeFloatingPopover = toggleFloatingPopover(
+                                            current = activeFloatingPopover,
+                                            target = ComposerFloatingPopover.SUB_SESSIONS,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 远离底部时右下角浮显跳转到底部胶囊（弹簧缩放 + 实时背景折射/模糊）
+                AnimatedVisibility(
+                    visible = showJumpToBottom,
+                    enter = KettuMotion.floatingPillEnter(),
+                    exit = KettuMotion.floatingPillExit(),
+                ) {
+                    val jumpInteraction = remember { MutableInteractionSource() }
+                    val jumpHighlight = rememberInteractiveGlassHighlight()
+                    val jumpShape = CircleShape
+                    Box(
+                        modifier = Modifier
+                            .kettuPressScale(jumpInteraction, pressedScale = 0.93f)
+                            .kettuGlassSurface(
+                                shape = jumpShape,
+                                role = GlassSurfaceRole.FloatingPill,
+                                backdrop = chatBackdrop,
+                                solidColor = colors.raised,
+                                accentTint = if (pendingRequests.isNotEmpty()) colors.attDot else null,
+                                interactiveHighlight = jumpHighlight,
+                                layerBlock = if (effectiveMaterial == SurfaceMaterial.LiquidGlass) {
+                                    jumpHighlight.jellyLayerBlock(maxLiftDp = 2.5f)
+                                } else {
+                                    null
+                                },
+                            )
+                            .clip(jumpShape)
+                            .clickable(
+                                interactionSource = jumpInteraction,
+                                indication = LocalIndication.current,
+                            ) {
+                                haptics.perform(KettuHaptic.Tick)
+                                scope.launch { listState.scrollToEnd(animated = true) }
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            KettuIconView(
+                                icon = KettuIcon.ArrowDown,
+                                size = 14.dp,
+                                tint = if (pendingRequests.isNotEmpty()) Color.White else colors.ink,
+                            )
+                            if (pendingRequests.isNotEmpty()) {
+                                Text(
+                                    text = KettuStrings.t("Waiting below"),
+                                    style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Floating top bar + status strips. Exclude PlanBanner's transient expanded body height
-        // from topChromeHeightPx so expanding/collapsing the todo drawer never mutates
-        // LazyColumn's top contentPadding or triggers per-frame item placement spring jitter.
+        // Floating top bar + status strips.
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -1469,7 +1673,7 @@ fun SessionScreen(
                     if (!isLookingAhead) {
                         val restingHeight = computeRestingTopChromeHeightPx(
                             totalChromeHeightPx = placeable.height,
-                            transientOverlayHeightPx = planDrawerHeightPx[0],
+                            transientOverlayHeightPx = 0,
                         )
                         if (restingHeight != topChromeHeightPx) {
                             topChromeHeightPx = restingHeight
@@ -2128,156 +2332,651 @@ private fun SessionTopBar(
 }
 
 // ============================================================================
-// 顶部状态条：PlanBanner / SessionFindBar / 通用状态横条
+// 悬浮 Todo 胶囊 & 状态条：FloatingPlanCapsule / SessionFindBar / 通用状态横条
 // ============================================================================
 
 /**
  * Computes the resting height of the floating top chrome by subtracting transient expanded
- * overlay height (such as an unfolded [PlanBanner] checklist), keeping [LazyColumn] top padding
- * stable while the overlay animates open or closed.
+ * overlay height, keeping [LazyColumn] top padding stable while overlays animate open or closed.
  */
 internal fun computeRestingTopChromeHeightPx(
     totalChromeHeightPx: Int,
     transientOverlayHeightPx: Int,
 ): Int = (totalChromeHeightPx - transientOverlayHeightPx.coerceAtLeast(0)).coerceAtLeast(0)
 
+/** Which composer-side floating popover (if any) is currently expanded above the capsule bar. */
+internal enum class ComposerFloatingPopover { NONE, PLAN, SUB_SESSIONS }
+
+/** Toggles a composer-side floating popover while keeping Todo and Sub-sessions mutually exclusive. */
+internal fun toggleFloatingPopover(
+    current: ComposerFloatingPopover,
+    target: ComposerFloatingPopover,
+): ComposerFloatingPopover = if (current == target) ComposerFloatingPopover.NONE else target
+
+/** Compact presentation snapshot for the floating composer-side todo capsule and popover. */
+internal data class FloatingPlanCapsulePresentation(
+    val completed: Int,
+    val total: Int,
+    val activeSummary: String?,
+    val allCompleted: Boolean,
+)
+
+/** Compact presentation snapshot for the floating composer-side sub-sessions capsule and popover. */
+internal data class FloatingSubSessionsCapsulePresentation(
+    val items: List<SessionSummary>,
+    val waitingCount: Int,
+    val runningCount: Int,
+    val subAgentCount: Int,
+    val leadTitle: String?,
+) {
+    val total: Int get() = items.size
+}
+
+private fun SessionSummary.isSubSessionWaiting(): Boolean =
+    permissionCount > 0 ||
+        attention == SessionAttention.PERMISSION ||
+        status == SessionStatus.AWAITING_PERMISSION
+
+private fun SessionSummary.isSubSessionRunning(): Boolean =
+    status.isRunning || status == SessionStatus.STARTING
+
+/** Builds the sorted sub-sessions presentation for a parent session, or null when it has none. */
+internal fun resolveFloatingSubSessionsPresentation(
+    sessions: List<SessionSummary>,
+    parentSessionId: String,
+    isArchived: (String) -> Boolean = { it.isNotEmpty() && false },
+): FloatingSubSessionsCapsulePresentation? {
+    val children = sessions
+        .filter { it.parentId == parentSessionId && it.prepared == null && !isArchived(it.id) }
+        .sortedWith(
+            compareByDescending<SessionSummary> { it.isSubSessionWaiting() }
+                .thenByDescending { it.isSubSessionRunning() }
+                .thenByDescending { it.updatedAt },
+        )
+    if (children.isEmpty()) return null
+    val waitingCount = children.count { it.isSubSessionWaiting() }
+    val runningCount = children.count { !it.isSubSessionWaiting() && it.isSubSessionRunning() }
+    val subAgentCount = children.count { it.origin == SessionOrigin.SUBAGENT }
+    val leadTitle = children.firstOrNull()?.title?.trim()?.takeIf { it.isNotEmpty() }
+    return FloatingSubSessionsCapsulePresentation(
+        items = children,
+        waitingCount = waitingCount,
+        runningCount = runningCount,
+        subAgentCount = subAgentCount,
+        leadTitle = leadTitle,
+    )
+}
+
+/** Builds the floating todo capsule presentation from a [PlanEntry], or null when empty. */
+internal fun resolveFloatingPlanPresentation(plan: PlanEntry?): FloatingPlanCapsulePresentation? {
+    if (plan == null || plan.items.isEmpty()) return null
+    val completed = plan.items.count { it.status == PlanItem.Status.COMPLETED }
+    val total = plan.items.size
+    val active = plan.items.firstOrNull { it.status == PlanItem.Status.IN_PROGRESS }
+        ?: plan.items.firstOrNull { it.status == PlanItem.Status.PENDING }
+    val activeSummary = active?.content
+        ?.lineSequence()
+        ?.map { it.trim() }
+        ?.firstOrNull { it.isNotEmpty() }
+    return FloatingPlanCapsulePresentation(
+        completed = completed,
+        total = total,
+        activeSummary = activeSummary,
+        allCompleted = completed >= total,
+    )
+}
+
+/** Extra resting bottom padding reserved in the timeline so the last message clears the floating capsule. */
+internal fun computeFloatingPlanBottomClearanceDp(hasPlan: Boolean): Int = if (hasPlan) 44 else 0
+
+/** Caps the upward-expanding todo popover height so it stays clear of the top bar, including with IME open. */
+internal fun computeFloatingPlanPopoverMaxHeightDp(imeVisible: Boolean): Int = if (imeVisible) 168 else 248
+
 @Composable
-private fun PlanBanner(
-    plan: PlanEntry,
+private fun FloatingPlanCapsule(
+    presentation: FloatingPlanCapsulePresentation,
+    expanded: Boolean,
     backdrop: GlassBackdrop? = null,
-    onExpandedBodyHeightMeasured: (Int) -> Unit = {},
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
     val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
     val useGlass = effectiveMaterial != SurfaceMaterial.Solid && backdrop != null
-    var expanded by remember(plan.id) { mutableStateOf(false) }
-    val currentOnExpandedBodyHeightMeasured by rememberUpdatedState(onExpandedBodyHeightMeasured)
-    DisposableEffect(Unit) {
-        onDispose { currentOnExpandedBodyHeightMeasured(0) }
-    }
-    val done = plan.items.count { it.status == PlanItem.Status.COMPLETED }
-    val total = plan.items.size
-    val active = plan.items.firstOrNull { it.status == PlanItem.Status.IN_PROGRESS }
-        ?: plan.items.firstOrNull { it.status == PlanItem.Status.PENDING }
-
-    val cardShape = RoundedCornerShape(20.dp)
     val interactionSource = remember { MutableInteractionSource() }
     val highlight = rememberInteractiveGlassHighlight()
+    val capsuleShape = CircleShape
+    val label = presentation.activeSummary ?: KettuStrings.t("Plan complete")
+    val chevronRotation = animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = KettuMotion.microSpringFloat(),
+        label = "floating_plan_capsule_chevron",
+    )
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
+    Box(
+        modifier = modifier
+            .kettuPressScale(interactionSource, pressedScale = 0.94f)
+            .kettuGlassSurface(
+                shape = capsuleShape,
+                role = GlassSurfaceRole.FloatingPill,
+                backdrop = backdrop,
+                solidColor = colors.planPaper,
+                interactiveHighlight = highlight,
+                layerBlock = if (effectiveMaterial == SurfaceMaterial.LiquidGlass) {
+                    highlight.jellyLayerBlock(maxLiftDp = 2.5f)
+                } else {
+                    null
+                },
+            )
             .then(
-                if (useGlass) {
-                    Modifier
-                        .padding(horizontal = 12.dp)
-                        .padding(top = 2.dp, bottom = 6.dp)
-                        .kettuPressScale(interactionSource, pressedScale = 0.985f)
-                        .kettuGlassSurface(
-                            shape = cardShape,
-                            role = GlassSurfaceRole.ComposerCard,
-                            backdrop = backdrop,
-                            solidColor = colors.planPaper,
-                            interactiveHighlight = highlight,
-                        )
-                        .clip(cardShape)
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = LocalIndication.current,
-                            onClick = { expanded = !expanded },
-                        )
+                if (!useGlass) {
+                    Modifier.border(0.5.dp, colors.line, capsuleShape)
                 } else {
                     Modifier
-                        .background(colors.planPaper)
-                        .clickable { expanded = !expanded }
                 },
+            )
+            .clip(capsuleShape)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = "${KettuStrings.t("Plan")} ${presentation.completed}/${presentation.total}: $label"
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick,
             ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            PlanProgressRing(
+                completed = presentation.completed,
+                total = presentation.total,
+                size = 14.dp,
+                showLabel = true,
+            )
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(10.dp)
+                    .background(colors.line.copy(alpha = 0.7f)),
+            )
+            Text(
+                text = label,
+                style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                color = if (presentation.allCompleted) colors.ok else colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            KettuIconView(
+                icon = KettuIcon.ChevronUp,
+                size = 13.dp,
+                tint = colors.ink3,
+                modifier = Modifier.graphicsLayer { rotationZ = chevronRotation.value },
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingPlanPopoverCard(
+    plan: PlanEntry,
+    presentation: FloatingPlanCapsulePresentation,
+    imeVisible: Boolean,
+    backdrop: GlassBackdrop? = null,
+    onCollapse: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
+    val useGlass = effectiveMaterial != SurfaceMaterial.Solid && backdrop != null
+    val cardShape = RoundedCornerShape(20.dp)
+    val maxChecklistHeightDp = computeFloatingPlanPopoverMaxHeightDp(imeVisible).dp
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .kettuGlassSurface(
+                shape = cardShape,
+                role = GlassSurfaceRole.OverlayCard,
+                backdrop = backdrop,
+                solidColor = colors.planPaper,
+            )
+            .then(
+                if (!useGlass) {
+                    Modifier.border(0.5.dp, colors.line, cardShape)
+                } else {
+                    Modifier
+                },
+            )
+            .clip(cardShape),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = if (useGlass) 9.dp else 8.dp),
+                .clickable(onClick = onCollapse)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PlanProgressRing(completed = done, total = total, size = 15.dp, showLabel = true)
+            PlanProgressRing(
+                completed = presentation.completed,
+                total = presentation.total,
+                size = 15.dp,
+                showLabel = true,
+            )
             Text(
-                text = active?.content?.lineSequence()?.firstOrNull()
-                    ?: KettuStrings.t("Plan complete"),
-                style = KettuType.facts.copy(fontWeight = FontWeight.Medium),
+                text = KettuStrings.t("Plan"),
+                style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            val planChevronRotation = animateFloatAsState(
-                targetValue = if (expanded) 180f else 0f,
-                animationSpec = KettuMotion.microSpringFloat(),
-                label = "plan_banner_chevron",
-            )
             KettuIconView(
                 icon = KettuIcon.ChevronDown,
-                size = 14.dp,
+                size = 15.dp,
                 tint = colors.ink3,
-                modifier = Modifier.graphicsLayer { rotationZ = planChevronRotation.value },
             )
         }
-        Box(
+
+        HorizontalDivider(
+            color = colors.lineSubtle.copy(alpha = 0.55f),
+            thickness = 0.5.dp,
+        )
+
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .layout { measurable, constraints ->
-                    val placeable = measurable.measure(constraints)
-                    if (!isLookingAhead) {
-                        currentOnExpandedBodyHeightMeasured(placeable.height)
-                    }
-                    layout(placeable.width, placeable.height) {
-                        placeable.place(0, 0)
-                    }
-                },
+                .heightIn(max = maxChecklistHeightDp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            androidx.compose.animation.AnimatedVisibility(
-                visible = expanded,
-                enter = KettuMotion.expandEnter(),
-                exit = KettuMotion.shrinkExit(),
-            ) {
-                Column(
+            plan.items.forEach { step ->
+                val isCompleted = step.status == PlanItem.Status.COMPLETED
+                val isInProgress = step.status == PlanItem.Status.IN_PROGRESS
+                val (icon, tint) = when (step.status) {
+                    PlanItem.Status.COMPLETED -> KettuIcon.CheckCircle to colors.ok
+                    PlanItem.Status.IN_PROGRESS -> KettuIcon.Clock to colors.control
+                    PlanItem.Status.PENDING -> KettuIcon.Circle to colors.faint
+                }
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                        .padding(bottom = if (useGlass) 12.dp else 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (useGlass) {
-                        HorizontalDivider(
-                            color = colors.lineSubtle.copy(alpha = 0.55f),
-                            thickness = 0.5.dp,
-                            modifier = Modifier.padding(bottom = 2.dp),
+                        .clip(RoundedCornerShape(10.dp))
+                        .then(
+                            if (isInProgress) {
+                                Modifier.background(colors.control.copy(alpha = if (colors.isDark) 0.16f else 0.09f))
+                            } else {
+                                Modifier
+                            },
                         )
-                    }
-                    plan.items.forEach { step ->
-                        val (icon, tint) = when (step.status) {
-                            PlanItem.Status.COMPLETED -> KettuIcon.CheckCircle to colors.ok
-                            PlanItem.Status.IN_PROGRESS -> KettuIcon.Clock to colors.control
-                            PlanItem.Status.PENDING -> KettuIcon.Circle to colors.faint
-                        }
-                        Row(
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            KettuIconView(icon = icon, size = 14.dp, tint = tint, modifier = Modifier.padding(top = 2.dp))
-                            Text(
-                                text = step.content,
-                                style = KettuType.facts,
-                                color = if (step.status == PlanItem.Status.COMPLETED) colors.ink3 else colors.ink,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    KettuIconView(
+                        icon = icon,
+                        size = 14.dp,
+                        tint = tint,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    Text(
+                        text = step.content,
+                        style = if (isInProgress) {
+                            KettuType.facts.copy(fontWeight = FontWeight.Medium)
+                        } else {
+                            KettuType.facts
+                        },
+                        color = if (isCompleted) colors.ink3 else colors.ink,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
-        if (!useGlass) {
-            HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+    }
+}
+
+@Composable
+private fun FloatingSubSessionsCapsule(
+    presentation: FloatingSubSessionsCapsulePresentation,
+    compact: Boolean,
+    expanded: Boolean,
+    backdrop: GlassBackdrop? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
+    val useGlass = effectiveMaterial != SurfaceMaterial.Solid && backdrop != null
+    val interactionSource = remember { MutableInteractionSource() }
+    val highlight = rememberInteractiveGlassHighlight()
+    val capsuleShape = CircleShape
+    val hasWaiting = presentation.waitingCount > 0
+    val hasRunning = presentation.runningCount > 0
+    val statusSummary = when {
+        hasWaiting -> KettuStrings.tf("%lld needs you", presentation.waitingCount)
+        hasRunning -> KettuStrings.tf("%lld running", presentation.runningCount)
+        else -> presentation.leadTitle
+    }
+    val desc = buildString {
+        append(KettuStrings.t("Sub-sessions"))
+        append(" ")
+        append(presentation.total)
+        if (!statusSummary.isNullOrBlank()) {
+            append(": ")
+            append(statusSummary)
+        }
+    }
+    val chevronRotation = animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = KettuMotion.microSpringFloat(),
+        label = "floating_subsessions_capsule_chevron",
+    )
+
+    Box(
+        modifier = modifier
+            .kettuPressScale(interactionSource, pressedScale = 0.94f)
+            .kettuGlassSurface(
+                shape = capsuleShape,
+                role = GlassSurfaceRole.FloatingPill,
+                backdrop = backdrop,
+                solidColor = colors.planPaper,
+                interactiveHighlight = highlight,
+                layerBlock = if (effectiveMaterial == SurfaceMaterial.LiquidGlass) {
+                    highlight.jellyLayerBlock(maxLiftDp = 2.5f)
+                } else {
+                    null
+                },
+            )
+            .then(
+                if (!useGlass) {
+                    Modifier.border(0.5.dp, colors.line, capsuleShape)
+                } else {
+                    Modifier
+                },
+            )
+            .clip(capsuleShape)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = desc
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            ),
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (compact) 10.dp else 11.dp,
+                vertical = 7.dp,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            KettuIconView(
+                icon = KettuIcon.Subsession,
+                size = 14.dp,
+                tint = when {
+                    hasWaiting -> colors.att
+                    hasRunning -> colors.control
+                    else -> colors.ink2
+                },
+            )
+            if (hasWaiting) {
+                AttentionDot(size = 7.dp)
+            } else if (hasRunning) {
+                DotMatrix(size = 8.dp, color = colors.fox, animated = true)
+            }
+            Text(
+                text = if (compact) {
+                    "${presentation.total}"
+                } else {
+                    "${KettuStrings.t("Sub-sessions")} ${presentation.total}"
+                },
+                style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                color = if (hasWaiting) colors.att else colors.ink,
+                maxLines = 1,
+            )
+            if (!compact && !statusSummary.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(10.dp)
+                        .background(colors.line.copy(alpha = 0.7f)),
+                )
+                Text(
+                    text = statusSummary,
+                    style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                    color = when {
+                        hasWaiting -> colors.att
+                        hasRunning -> colors.control
+                        else -> colors.ink2
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+            KettuIconView(
+                icon = KettuIcon.ChevronUp,
+                size = 13.dp,
+                tint = colors.ink3,
+                modifier = Modifier.graphicsLayer { rotationZ = chevronRotation.value },
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingSubSessionsPopoverCard(
+    presentation: FloatingSubSessionsCapsulePresentation,
+    imeVisible: Boolean,
+    canCreateSubSession: Boolean,
+    backdrop: GlassBackdrop? = null,
+    onOpenSession: (String) -> Unit,
+    onCreateSubSession: () -> Unit,
+    onCollapse: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val effectiveMaterial = LocalEffectiveSurfaceMaterial.current
+    val useGlass = effectiveMaterial != SurfaceMaterial.Solid && backdrop != null
+    val cardShape = RoundedCornerShape(20.dp)
+    val maxListHeightDp = computeFloatingPlanPopoverMaxHeightDp(imeVisible).dp
+    val statusBadge = when {
+        presentation.waitingCount > 0 -> KettuStrings.tf("%lld needs you", presentation.waitingCount) to colors.att
+        presentation.runningCount > 0 -> KettuStrings.tf("%lld running", presentation.runningCount) to colors.control
+        else -> null
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .kettuGlassSurface(
+                shape = cardShape,
+                role = GlassSurfaceRole.OverlayCard,
+                backdrop = backdrop,
+                solidColor = colors.planPaper,
+            )
+            .then(
+                if (!useGlass) {
+                    Modifier.border(0.5.dp, colors.line, cardShape)
+                } else {
+                    Modifier
+                },
+            )
+            .clip(cardShape),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onCollapse)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            KettuIconView(icon = KettuIcon.Subsession, size = 15.dp, tint = colors.ink)
+            Text(
+                text = "${KettuStrings.t("Sub-sessions")} · ${presentation.total}",
+                style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                maxLines = 1,
+            )
+            if (statusBadge != null) {
+                Text(
+                    text = statusBadge.first,
+                    style = KettuType.tag.copy(fontWeight = FontWeight.Medium),
+                    color = statusBadge.second,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+            if (canCreateSubSession) {
+                val createLabel = KettuStrings.t("New sub-session")
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(colors.subtle)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = createLabel
+                        }
+                        .clickable(onClick = onCreateSubSession),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KettuIconView(icon = KettuIcon.Plus, size = 14.dp, tint = colors.ink)
+                }
+            }
+            KettuIconView(
+                icon = KettuIcon.ChevronDown,
+                size = 15.dp,
+                tint = colors.ink3,
+            )
+        }
+
+        HorizontalDivider(
+            color = colors.lineSubtle.copy(alpha = 0.55f),
+            thickness = 0.5.dp,
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxListHeightDp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            presentation.items.forEach { sub ->
+                val waiting = sub.isSubSessionWaiting()
+                val running = !waiting && sub.isSubSessionRunning()
+                val isSubAgent = sub.origin == SessionOrigin.SUBAGENT
+                val rowTitle = sub.title?.trim()?.takeIf { it.isNotEmpty() } ?: KettuStrings.t("New session")
+                val metaParts = buildList {
+                    if (isSubAgent) add(KettuStrings.t("Sub-agent"))
+                    when {
+                        waiting -> add(KettuStrings.t("Needs you"))
+                        running -> add(KettuStrings.t("Running"))
+                    }
+                    val subPlan = sub.plan
+                    if (subPlan != null && subPlan.total > 0) {
+                        add("${subPlan.done}/${subPlan.total}")
+                    }
+                    if (!waiting && !running && sub.updatedAt > 0.0) {
+                        add(formatRelativeClock(sub.updatedAt))
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .then(
+                            when {
+                                waiting -> Modifier.background(colors.attTint)
+                                running -> Modifier.background(
+                                    colors.control.copy(alpha = if (colors.isDark) 0.14f else 0.08f),
+                                )
+                                else -> Modifier
+                            },
+                        )
+                        .clickable { onOpenSession(sub.id) }
+                        .padding(horizontal = 9.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    if (isSubAgent) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(colors.subtle),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            KettuIconView(icon = KettuIcon.Bot, size = 14.dp, tint = colors.iconInk)
+                        }
+                    } else {
+                        AgentMark(agentId = sub.agentId, size = 20.dp)
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Text(
+                            text = rowTitle,
+                            style = if (waiting || running) {
+                                KettuType.facts.copy(fontWeight = FontWeight.Medium)
+                            } else {
+                                KettuType.facts
+                            },
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (metaParts.isNotEmpty()) {
+                            Text(
+                                text = metaParts.joinToString(" · "),
+                                style = KettuType.tag,
+                                color = when {
+                                    waiting -> colors.att
+                                    running -> colors.control
+                                    else -> colors.ink3
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    when {
+                        waiting -> AttentionDot(size = 8.dp)
+                        running -> DotMatrix(size = 9.dp, color = colors.fox, animated = true)
+                        sub.status == SessionStatus.FAILED -> KettuIconView(
+                            icon = KettuIcon.Alert,
+                            size = 14.dp,
+                            tint = colors.dangerStrong,
+                        )
+                        else -> KettuIconView(
+                            icon = KettuIcon.CheckCircle,
+                            size = 14.dp,
+                            tint = colors.ok,
+                        )
+                    }
+                    KettuIconView(
+                        icon = KettuIcon.ChevronRight,
+                        size = 13.dp,
+                        tint = colors.faint,
+                    )
+                }
+            }
         }
     }
 }
