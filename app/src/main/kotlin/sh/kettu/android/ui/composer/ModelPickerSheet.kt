@@ -104,6 +104,7 @@ import sh.kettu.kit.client.modelRequestsOverview
 import sh.kettu.kit.model.ActiveSpeed
 import sh.kettu.kit.model.AgentStatus
 import sh.kettu.kit.model.AutoCompactSettings
+import sh.kettu.kit.model.CardWindow
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.ContextBreakdown
@@ -117,6 +118,7 @@ import sh.kettu.kit.model.PlanLimitLevel
 import sh.kettu.kit.model.SessionUsage
 import sh.kettu.kit.model.cardGroups
 import sh.kettu.kit.model.cardWindows
+import sh.kettu.kit.model.hasTimedBasePool
 import sh.kettu.kit.model.resolvePromptCacheSnapshot
 import sh.kettu.kit.model.dialStops
 import sh.kettu.kit.model.isStale
@@ -126,6 +128,7 @@ import sh.kettu.kit.model.planTier
 import sh.kettu.kit.model.scope
 import sh.kettu.kit.model.switches
 import sh.kettu.kit.model.tightest
+import sh.kettu.kit.model.usesModelGroupPresentation
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -1722,66 +1725,54 @@ fun SessionInfoSheet(
                             }
 
                             SessionInfoSection.LIMITS -> {
+                                val limitsPresentation = remember(limits, nowMs) {
+                                    buildSessionPlanLimitsPresentation(limits, nowMs)
+                                }
                                 if (limitGroups.isNotEmpty()) {
                                     Column(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        limitGroups.forEachIndexed { gIdx, grp ->
-                                            if (gIdx > 0) {
-                                                HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-                                            }
-                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                if (limitGroups.size > 1 || grp.scope != null) {
-                                                    Text(
-                                                        text = grp.scope ?: if (isZh) "全部模型" else "All models",
-                                                        style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                                                        color = colors.ink2,
-                                                    )
+                                        when (limitsPresentation) {
+                                            is SessionPlanLimitsPresentation.Flat -> {
+                                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    limitsPresentation.rows.forEachIndexed { idx, row ->
+                                                        if (idx > 0) {
+                                                            HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
+                                                        }
+                                                        SessionPlanLimitWindowRow(row = row, nowMs = nowMs)
+                                                    }
                                                 }
-                                                grp.windows.forEachIndexed { idx, w ->
-                                                    if (idx > 0) HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(vertical = 7.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                    ) {
-                                                        ConcentricLimitRings(
-                                                            ratios = listOf(w.percent / 100f),
-                                                            size = 20.dp,
-                                                            strokeWidth = 2.5.dp,
+                                            }
+                                            is SessionPlanLimitsPresentation.Grouped -> {
+                                                limitsPresentation.sections.forEachIndexed { groupIdx, sec ->
+                                                    if (groupIdx > 0) {
+                                                        HorizontalDivider(
+                                                            color = colors.line,
+                                                            thickness = 0.5.dp,
+                                                            modifier = Modifier.padding(vertical = 4.dp),
                                                         )
-                                                        Column(modifier = Modifier.weight(1f)) {
+                                                    }
+                                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                        if (!sec.title.isNullOrBlank()) {
                                                             Text(
-                                                                text = formatSheetLimitLabel(w.limit, isZh),
-                                                                style = KettuType.facts.copy(fontSize = 14.sp),
-                                                                color = colors.ink,
+                                                                text = sec.title,
+                                                                style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                                                                color = colors.ink2,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.padding(
+                                                                    top = if (groupIdx == 0) 2.dp else 4.dp,
+                                                                    bottom = 2.dp,
+                                                                ),
                                                             )
-                                                            val reset = w.limit.resetsAt
-                                                            if (reset != null && !w.limit.isStale(nowMs)) {
-                                                                Text(
-                                                                    text = KettuStrings.tf("Resets in %@", formatCountdownMs(reset - nowMs, isZh)),
-                                                                    style = KettuType.tag,
-                                                                    color = colors.ink3,
-                                                                )
+                                                        }
+                                                        sec.rows.forEachIndexed { rowIdx, row ->
+                                                            if (rowIdx > 0) {
+                                                                HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
                                                             }
+                                                            SessionPlanLimitWindowRow(row = row, nowMs = nowMs)
                                                         }
-                                                        val valueLabel = if (w.reached) {
-                                                            if (isZh) "已用尽" else "Limit"
-                                                        } else {
-                                                            if (isZh) "已用 ${w.percent}%" else "${w.percent}% used"
-                                                        }
-                                                        Text(
-                                                            text = valueLabel,
-                                                            style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                                                            color = when (w.level) {
-                                                                PlanLimitLevel.BAD -> colors.planBadText
-                                                                PlanLimitLevel.WARN -> colors.planWarnText
-                                                                PlanLimitLevel.OK -> colors.ink
-                                                            },
-                                                        )
                                                     }
                                                 }
                                             }
@@ -2541,5 +2532,126 @@ internal fun formatCountdownMs(remainMs: Double, isZh: Boolean = KettuStrings.is
             hours >= 1L -> "${hours}h ${mins}m"
             else -> "${mins.coerceAtLeast(1L)}m"
         }
+    }
+}
+
+internal data class SessionPlanLimitRow(
+    val window: CardWindow,
+    val label: String,
+)
+
+internal data class SessionPlanLimitSection(
+    val title: String?,
+    val rows: List<SessionPlanLimitRow>,
+)
+
+internal sealed interface SessionPlanLimitsPresentation {
+    data class Flat(val rows: List<SessionPlanLimitRow>) : SessionPlanLimitsPresentation
+    data class Grouped(val sections: List<SessionPlanLimitSection>) : SessionPlanLimitsPresentation
+}
+
+/**
+ * Formats a concise localized period label for a window inside a titled model group section in
+ * [SessionInfoSheet] (e.g. "7-day" or "5-hour").
+ */
+internal fun sessionPlanWindowPeriodLabel(limit: PlanLimit): String = when {
+    limit.window == "five_hour" || limit.window == "rolling" || limit.window.startsWith("five_hour_") ->
+        KettuStrings.t("5-hour")
+    limit.window == "seven_day" || limit.window == "weekly" || limit.window.startsWith("seven_day_") ->
+        KettuStrings.t("7-day")
+    limit.window == "daily" || limit.window == "1_day" ->
+        KettuStrings.t("Daily")
+    limit.window == "monthly" ->
+        KettuStrings.t("Monthly")
+    limit.window == "annual" ->
+        KettuStrings.t("Annual")
+    else -> limit.label.substringBefore(" · ").ifBlank { limit.window }
+}
+
+/**
+ * Builds the presentation model for the Plan limits section in [SessionInfoSheet].
+ *
+ * Accounts composed of multi-window model groups without a plan-wide base pool (such as Google
+ * Antigravity) render grouped sections in upstream model-group order with longer periods first
+ * inside each group; single base-pool accounts (such as Claude Code, Codex, and OpenCode) keep
+ * their flat window list.
+ */
+internal fun buildSessionPlanLimitsPresentation(
+    limits: List<PlanLimit>,
+    nowMs: Double,
+): SessionPlanLimitsPresentation {
+    val groups = limits.cardGroups(nowMs)
+    if (groups.isEmpty()) return SessionPlanLimitsPresentation.Flat(emptyList())
+    if (!groups.usesModelGroupPresentation()) {
+        val windows = limits.cardWindows(nowMs)
+        return SessionPlanLimitsPresentation.Flat(
+            rows = windows.map { window ->
+                SessionPlanLimitRow(
+                    window = window,
+                    label = window.limit.label.ifBlank { sessionPlanWindowPeriodLabel(window.limit) },
+                )
+            },
+        )
+    }
+
+    val hasBasePool = groups.hasTimedBasePool()
+    val sections = groups.map { group ->
+        val title = when {
+            group.scope != null -> group.scope
+            hasBasePool -> KettuStrings.t("All models")
+            else -> null
+        }
+        val rows = group.windows.map { window ->
+            val label = if (title != null) {
+                sessionPlanWindowPeriodLabel(window.limit)
+            } else {
+                window.limit.label.ifBlank { sessionPlanWindowPeriodLabel(window.limit) }
+            }
+            SessionPlanLimitRow(window = window, label = label)
+        }
+        SessionPlanLimitSection(title = title, rows = rows)
+    }
+    return SessionPlanLimitsPresentation.Grouped(sections)
+}
+
+@Composable
+private fun SessionPlanLimitWindowRow(
+    row: SessionPlanLimitRow,
+    nowMs: Double,
+) {
+    val colors = Palette.colors
+    val w = row.window
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ConcentricLimitRings(
+            ratios = listOf(w.percent / 100f),
+            size = 20.dp,
+            strokeWidth = 2.5.dp,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(row.label, style = KettuType.facts.copy(fontSize = 14.sp), color = colors.ink)
+            val reset = w.limit.resetsAt
+            if (reset != null && !w.limit.isStale(nowMs)) {
+                Text(
+                    text = KettuStrings.tf("Resets in %@", formatCountdownMs(reset - nowMs)),
+                    style = KettuType.tag,
+                    color = colors.ink3,
+                )
+            }
+        }
+        Text(
+            text = "${w.percent}%",
+            style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
+            color = when (w.level) {
+                PlanLimitLevel.BAD -> colors.planBadText
+                PlanLimitLevel.WARN -> colors.planWarnText
+                PlanLimitLevel.OK -> colors.ink
+            },
+        )
     }
 }

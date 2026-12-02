@@ -161,11 +161,14 @@ import sh.kettu.android.ui.common.KettuMotion
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LinkConfirmationDialog
+import sh.kettu.android.ui.common.LinkTapDecision
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.PlanProgressRing
 import sh.kettu.android.ui.common.ViewerImage
 import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
+import sh.kettu.android.ui.common.createRemoteMediaViewerImage
+import sh.kettu.android.ui.common.routeLinkTap
 import sh.kettu.android.ui.common.shareImage
 import sh.kettu.android.ui.composer.ComposerTray
 import sh.kettu.android.ui.composer.SessionInfoSheet
@@ -702,63 +705,34 @@ fun SessionScreen(
         )
     }
 
-    // Handles Markdown links in replies: opens host `file://` image links directly in ImageViewerDialog
-    // and host code/text `file://` links directly in FileViewer instead of failing in an external browser.
-    val handleMarkdownLink: (String) -> Unit = { url ->
-        if (url.startsWith("file://", ignoreCase = true)) {
-            val parsed = runCatching { Uri.parse(url) }.getOrNull()
-            val decodedPath = parsed?.path?.takeIf { it.isNotBlank() }
-                ?: url.removePrefix("file://").substringBefore('#').substringBefore('?')
-            val lineNumber = parsed?.fragment
-                ?.removePrefix("L")
-                ?.substringBefore('-')
-                ?.toIntOrNull()
-            if (isImageFilePath(decodedPath)) {
-                val candidates = buildMediaReadCandidatePaths(url, decodedPath, projectFolder)
-                val mime = guessImageMimeType(decodedPath)
-                val title = decodedPath.substringAfterLast('/')
-                viewingImages = listOf(
-                    ViewerImage(
-                        mimeType = mime,
-                        title = title,
-                        load = {
-                            var lastResult: sh.kettu.kit.model.MediaRead? = null
-                            var grantedBytes: ByteArray? = null
-                            for (candidate in candidates) {
-                                val res = host.client.readMedia(
-                                    projectPath = projectFolder,
-                                    path = candidate,
-                                    sessionId = sessionRef.sessionId,
-                                )
-                                if (res is sh.kettu.kit.model.MediaRead.Granted) {
-                                    grantedBytes = res.bytes
-                                    break
-                                }
-                                lastResult = res
-                            }
-                            grantedBytes ?: throw IllegalStateException(
-                                when (lastResult) {
-                                    is sh.kettu.kit.model.MediaRead.Forbidden -> "Image access denied"
-                                    is sh.kettu.kit.model.MediaRead.NotFound -> "Image not found"
-                                    is sh.kettu.kit.model.MediaRead.NotMedia -> "File is not a supported image"
-                                    else -> "Image unavailable"
-                                },
-                            )
-                        },
-                    ),
-                ) to 0
-            } else {
-                onNavigate(
-                    AppRoute.FileViewer(
-                        hostId = host.id,
-                        projectPath = projectFolder,
-                        filePath = relativeToProject(decodedPath, projectFolder),
-                        line = lineNumber,
-                    ),
-                )
+    // Routes tapped Markdown links: project files open in FileViewer, local images open in-app,
+    // out-of-project or invalid local paths show an in-app toast, and external links confirm first.
+    fun handleMarkdownLink(url: String, closeSideChat: Boolean = false) {
+        when (val decision = routeLinkTap(rawUrl = url, projectPath = projectFolder)) {
+            is LinkTapDecision.OpenProjectFile -> {
+                if (closeSideChat) {
+                    showSideChat = false
+                    sideChatInitialQuote = null
+                }
+                onNavigate(AppRoute.FileViewer(host.id, projectFolder, decision.relativePath, decision.line))
             }
-        } else {
-            pendingExternalUrl = url
+            is LinkTapDecision.OpenMediaImage -> {
+                val viewerImage = createRemoteMediaViewerImage(
+                    host = host,
+                    projectPath = projectFolder,
+                    path = decision.path,
+                    title = decision.title,
+                    sessionId = sessionRef.sessionId,
+                )
+                viewingImages = listOf(viewerImage) to 0
+            }
+            is LinkTapDecision.ConfirmExternalUrl -> {
+                pendingExternalUrl = decision.url
+            }
+            is LinkTapDecision.ShowNotice -> {
+                app.showToast(KettuStrings.t(decision.messageKey))
+            }
+            LinkTapDecision.Ignore -> Unit
         }
     }
 
@@ -1212,7 +1186,7 @@ fun SessionScreen(
                                         sessionId = sessionRef.sessionId,
                                         host = host,
                                         highlightQuery = if (sessionState.findOpen) sessionState.findQuery else "",
-                                        onLinkClick = handleMarkdownLink,
+                                        onLinkClick = { url -> handleMarkdownLink(url) },
                                         onRunShellCommand = { command, notifyAgent ->
                                             sessionModel.runShellCommand(command, notifyAgent)
                                         },
@@ -1988,7 +1962,7 @@ fun SessionScreen(
             sessionId = sessionRef.sessionId,
             sideChat = sessionState.sideChat,
             initialQuote = sideChatInitialQuote,
-            onLinkClick = handleMarkdownLink,
+            onLinkClick = { url -> handleMarkdownLink(url, closeSideChat = true) },
             onDismiss = {
                 showSideChat = false
                 sideChatInitialQuote = null
