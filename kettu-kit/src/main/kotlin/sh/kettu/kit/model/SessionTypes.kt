@@ -1210,7 +1210,14 @@ data class ConfigOption(
     val value: ConfigValue,
     val choices: List<Choice>? = null,
     val idleOnly: Boolean? = null,
+    val pending: PendingConfig? = null,
 ) {
+    /** Pending mode/config change waiting for a turn, background commands, or adapter restart. */
+    @Serializable
+    data class PendingConfig(
+        val value: ConfigValue,
+        val wait: String,
+    )
     @Serializable(with = ConfigCategorySerializer::class)
     enum class Category(val rawValue: String) {
         MODE("mode"),
@@ -1739,8 +1746,11 @@ data class PermissionMode(
         const val DEFAULT: String = "default"
         const val PLAN: String = "plan"
         const val ACCEPT_EDITS: String = "acceptEdits"
+        const val ACCEPT_EDITS_KEBAB: String = "accept-edits"
+        const val AUTO: String = "auto"
         const val DONT_ASK: String = "dontAsk"
         const val BYPASS_PERMISSIONS: String = "bypassPermissions"
+        const val DANGEROUSLY_SKIP_PERMISSIONS: String = "dangerously-skip-permissions"
 
         fun fromChoice(choice: ConfigOption.Choice): PermissionMode =
             PermissionMode(id = choice.value, name = choice.name, description = choice.description)

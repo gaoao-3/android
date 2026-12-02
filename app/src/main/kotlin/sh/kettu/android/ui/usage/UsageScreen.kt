@@ -1807,6 +1807,7 @@ private fun CompactWindowLine(
     window: CardWindow,
     nowMs: Double,
     isZh: Boolean,
+    prefix: String? = null,
 ) {
     val colors = Palette.colors
     val pctColor = when (window.level) {
@@ -1814,7 +1815,7 @@ private fun CompactWindowLine(
         PlanLimitLevel.WARN -> colors.planWarnText
         PlanLimitLevel.OK -> colors.ink
     }
-    val shortTitle = shortWindowLabel(window.limit, isZh)
+    val shortTitle = prefix ?: shortWindowLabel(window.limit, isZh)
     val resetText = window.limit.resetsAt?.let { formatResetShort(it, nowMs, isZh) }
     val valueText = if (window.reached) {
         trU(isZh, "Limit", "已用尽")

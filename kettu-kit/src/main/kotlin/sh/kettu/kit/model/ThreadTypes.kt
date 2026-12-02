@@ -492,6 +492,9 @@ data class PendingPermission(
     val questions: List<PendingQuestion>? = null,
     val plan: Plan? = null,
     val elicitation: PendingElicitation? = null,
+    val risky: Boolean? = null,
+    val risk: String? = null,
+    val reason: String? = null,
 ) {
     @Serializable
     data class Option(

@@ -78,6 +78,7 @@ import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ProjectIconMark
+import sh.kettu.android.ui.composer.localizedPermissionModeLabel
 import sh.kettu.android.ui.composer.pickMode
 import sh.kettu.android.ui.files.buildHighlightedLines
 import sh.kettu.android.ui.main.SecondaryTopBar
@@ -1082,7 +1083,7 @@ fun NewSubSessionScreen(
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
                                 Text(
-                                    text = choice.name,
+                                    text = localizedPermissionModeLabel(choice, KettuStrings.isChinese()),
                                     style = KettuType.tag.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
                                     color = if (active) colors.primaryInk else colors.ink,
                                 )

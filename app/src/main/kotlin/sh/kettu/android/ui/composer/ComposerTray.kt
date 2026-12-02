@@ -659,9 +659,16 @@ fun ComposerTray(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (modeOption != null) {
-                                val modeValue = (modeOption.value as? ConfigValue.Text)?.value.orEmpty()
-                                val modeName = modeOption.valueName
+                                val pendingVal = (modeOption.pending?.value as? ConfigValue.Text)?.value
+                                val modeValue = pendingVal ?: (modeOption.value as? ConfigValue.Text)?.value.orEmpty()
+                                val modeName = if (pendingVal != null) {
+                                    modeOption.choices?.firstOrNull { it.value == pendingVal }?.name ?: pendingVal
+                                } else {
+                                    modeOption.valueName
+                                }
                                 val dangerous = isFullAccessMode(modeValue, modeName)
+                                val baseLabel = compactModeLabel(modeValue, modeName)
+                                val pillLabel = if (modeOption.pending != null) "$baseLabel…" else baseLabel
                                 ComposerPillButton(
                                     icon = {
                                         KettuIconView(
@@ -670,7 +677,7 @@ fun ComposerTray(
                                             tint = if (dangerous) colors.dangerStrong else colors.iconInk,
                                         )
                                     },
-                                    label = compactModeLabel(modeName),
+                                    label = pillLabel,
                                     tint = if (dangerous) colors.dangerStrong else colors.ink2,
                                     bg = if (dangerous) colors.dangerTint else colors.subtle,
                                     onClick = {
@@ -2698,14 +2705,19 @@ private fun SheetSearchBar(
 // 文本、附件读取与模式名辅助函数
 // ============================================================================
 
-private fun compactModeLabel(raw: String): String {
-    val lower = raw.lowercase(Locale.ROOT)
+internal fun compactModeLabel(value: String, name: String): String {
+    val lowerVal = value.trim().lowercase(Locale.ROOT)
+    val lowerName = name.trim().lowercase(Locale.ROOT)
+    val text = "$lowerVal $lowerName"
     return when {
-        "bypass" in lower || "full" in lower || "danger" in lower -> KettuStrings.t("Bypass")
-        "accept" in lower && "edit" in lower -> KettuStrings.t("Auto-edit")
-        "plan" in lower -> KettuStrings.t("Plan")
-        "default" in lower || "ask" in lower -> KettuStrings.t("Ask")
-        else -> raw
+        isFullAccessMode(value, name) -> KettuStrings.t("Bypass")
+        ("accept" in text && "edit" in text) || lowerVal in setOf("acceptedits", "accept-edits") ->
+            KettuStrings.t("Auto-edit")
+        "plan" in text -> KettuStrings.t("Plan")
+        lowerVal == "auto" || lowerName in setOf("auto", "auto mode", "auto-approve", "auto approve") ->
+            KettuStrings.t("Auto")
+        lowerVal == "default" || "default" in lowerName || "ask" in lowerName -> KettuStrings.t("Ask")
+        else -> name
     }
 }
 

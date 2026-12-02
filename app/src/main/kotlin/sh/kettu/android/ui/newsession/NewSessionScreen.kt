@@ -101,7 +101,11 @@ import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.bottomSafeWithImePadding
 import sh.kettu.android.ui.composer.SpeedTierIndicator
+import sh.kettu.android.ui.composer.compactModeLabel
 import sh.kettu.android.ui.composer.formatModelAccessibilityLabel
+import sh.kettu.android.ui.composer.isFullAccessMode
+import sh.kettu.android.ui.composer.localizedPermissionModeLabel
+import sh.kettu.android.ui.composer.permissionModeIcon
 import sh.kettu.android.ui.composer.pickMode
 import sh.kettu.android.ui.home.displayTitle
 import sh.kettu.android.ui.home.formatShortAgo
@@ -1090,7 +1094,10 @@ fun NewSessionScreen(
                         val modeOpt = activeOptions.firstOrNull { it.category == ConfigOption.Category.MODE }
                         val activeSpeed = remember(activeOptions) { activeOptions.activeSpeed() }
                         val modelLabel = modelOpt?.valueName?.takeIf { it.isNotBlank() }
-                        val modeLabel = modeOpt?.valueName?.takeIf { it.isNotBlank() }?.let { KettuStrings.t(it) }
+                        val modeVal = (modeOpt?.value as? ConfigValue.Text)?.value.orEmpty()
+                        val modeLabel = modeOpt?.valueName?.takeIf { it.isNotBlank() }?.let {
+                            compactModeLabel(modeVal, it)
+                        }
                         val primaryLabel = modelLabel ?: modeLabel ?: KettuStrings.t("Options")
                         val secondaryLabel = if (modelLabel != null) modeLabel else null
                         val pillA11y = formatModelAccessibilityLabel(
@@ -2170,6 +2177,8 @@ private fun AgentOptionsSheetContent(
                         Text(text = opt.name, style = KettuType.section, color = colors.ink3)
                         choices.forEach { c ->
                             val selected = c.value == currentVal
+                            val isMode = opt.category == ConfigOption.Category.MODE
+                            val dangerous = isMode && isFullAccessMode(c.value, c.name)
                             val rating = if (opt.category == ConfigOption.Category.MODEL) ModelRating.ofRow(c) else null
                             Row(
                                 modifier = Modifier
@@ -2181,18 +2190,29 @@ private fun AgentOptionsSheetContent(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
+                                if (isMode) {
+                                    KettuIconView(
+                                        icon = permissionModeIcon(c.value, c.name),
+                                        size = 16.dp,
+                                        tint = if (dangerous) colors.dangerStrong else colors.iconInk,
+                                    )
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = c.name,
+                                        text = if (isMode) {
+                                            localizedPermissionModeLabel(c, KettuStrings.isChinese())
+                                        } else {
+                                            c.name
+                                        },
                                         style = KettuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colors.ink,
+                                        color = if (dangerous) colors.dangerStrong else colors.ink,
                                     )
                                     c.description?.takeIf { it.isNotBlank() }?.let {
                                         Text(
                                             text = it,
                                             style = KettuType.tag,
-                                            color = colors.ink3,
-                                            maxLines = 1,
+                                            color = if (dangerous) colors.dangerStrong.copy(alpha = 0.85f) else colors.ink3,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }

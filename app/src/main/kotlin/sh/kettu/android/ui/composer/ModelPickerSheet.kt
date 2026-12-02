@@ -1141,6 +1141,8 @@ fun PermissionModeSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val choices = option.choices.orEmpty()
     val currentVal = (option.value as? ConfigValue.Text)?.value
+    val pendingVal = (option.pending?.value as? ConfigValue.Text)?.value
+    val pendingWait = option.pending?.wait
     val plainChoices = remember(choices) { choices.filterNot { isFullAccessMode(it.value, it.name) } }
     val dangerChoices = remember(choices) { choices.filter { isFullAccessMode(it.value, it.name) } }
     val locked = option.idleOnly == true && running
@@ -1168,6 +1170,7 @@ fun PermissionModeSheet(
                 PermissionModeRow(
                     choice = ch,
                     selected = currentVal == ch.value,
+                    pendingWait = if (pendingVal == ch.value) pendingWait else null,
                     dangerous = false,
                     enabled = !locked,
                     onClick = {
@@ -1189,6 +1192,7 @@ fun PermissionModeSheet(
                     PermissionModeRow(
                         choice = ch,
                         selected = currentVal == ch.value,
+                        pendingWait = if (pendingVal == ch.value) pendingWait else null,
                         dangerous = true,
                         enabled = !locked,
                         onClick = {
@@ -1207,12 +1211,15 @@ fun PermissionModeSheet(
 private fun PermissionModeRow(
     choice: ConfigOption.Choice,
     selected: Boolean,
+    pendingWait: String? = null,
     dangerous: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
     val fg = if (dangerous) colors.dangerStrong else colors.ink
+    val isZh = KettuStrings.isChinese()
+    val pendingLabel = pendingWait?.let { formatPendingModeWait(it, isZh) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1230,11 +1237,23 @@ private fun PermissionModeRow(
             modifier = Modifier.padding(top = 2.dp),
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = localizedPermissionModeLabel(choice, KettuStrings.isChinese()),
-                style = KettuType.body.copy(fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal),
-                color = fg,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = localizedPermissionModeLabel(choice, isZh),
+                    style = KettuType.body.copy(fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal),
+                    color = fg,
+                )
+                if (pendingLabel != null) {
+                    Text(
+                        text = pendingLabel,
+                        style = KettuType.tag,
+                        color = if (dangerous) colors.dangerStrong else colors.att,
+                    )
+                }
+            }
             if (!choice.description.isNullOrBlank()) {
                 Text(
                     text = choice.description!!,
@@ -1725,8 +1744,9 @@ fun SessionInfoSheet(
                             }
 
                             SessionInfoSection.LIMITS -> {
-                                val limitsPresentation = remember(limits, nowMs) {
-                                    buildSessionPlanLimitsPresentation(limits, nowMs)
+                                val agentLimits = agent?.limits.orEmpty()
+                                val limitsPresentation = remember(agentLimits, nowMs) {
+                                    buildSessionPlanLimitsPresentation(agentLimits, nowMs)
                                 }
                                 if (limitGroups.isNotEmpty()) {
                                     Column(
@@ -1913,18 +1933,28 @@ internal fun localizedEffortStopLabel(name: String, isZh: Boolean): String {
     }
 }
 
-private fun localizedPermissionModeLabel(choice: ConfigOption.Choice, isZh: Boolean): String {
+internal fun localizedPermissionModeLabel(choice: ConfigOption.Choice, isZh: Boolean): String {
     if (!isZh) return choice.name
     val lowerName = choice.name.trim().lowercase(Locale.ROOT)
     val lowerVal = choice.value.trim().lowercase(Locale.ROOT)
     return when {
         lowerName in setOf("ask before edits", "ask", "default", "suggest") || lowerVal == "default" -> "编辑前询问"
-        lowerName in setOf("auto-accept edits", "auto accept edits", "accept edits", "auto-edit", "auto edit") || lowerVal == "acceptedits" -> "自动接受编辑"
+        lowerName in setOf("auto-accept edits", "auto accept edits", "accept edits", "auto-edit", "auto edit") ||
+            lowerVal in setOf("acceptedits", "accept-edits") -> "自动接受编辑"
+        lowerName in setOf("auto", "auto mode", "auto-approve", "auto approve") || lowerVal == "auto" -> "自动模式"
         lowerName in setOf("plan mode", "plan") || lowerVal == "plan" -> "规划模式"
-        lowerName in setOf("full access", "full-auto", "full auto", "bypass permissions", "dangerously skip permissions", "yolo") || lowerVal == "bypasspermissions" -> "完全访问"
-        lowerName in setOf("read only", "read-only") || lowerVal == "readonly" -> "只读模式"
+        lowerName in setOf("full access", "full-auto", "full auto", "bypass permissions", "dangerously skip permissions", "yolo") ||
+            lowerVal in setOf("bypasspermissions", "dangerously-skip-permissions", "danger-full-access", "agent-full-access") -> "完全访问"
+        lowerName in setOf("read only", "read-only") || lowerVal in setOf("readonly", "read-only") -> "只读模式"
         else -> choice.name
     }
+}
+
+internal fun formatPendingModeWait(wait: String, isZh: Boolean): String = when (wait) {
+    "restarting" -> if (isZh) "切换中…" else "Switching…"
+    "turn" -> if (isZh) "本轮结束后生效" else "After turn"
+    "background" -> if (isZh) "后台命令结束后生效" else "After commands"
+    else -> if (isZh) "待生效" else "Pending"
 }
 
 private fun formatSheetLimitLabel(limit: PlanLimit, isZh: Boolean): String {
@@ -2497,12 +2527,15 @@ internal fun CoroutineScope.pickMode(
 }
 
 internal fun permissionModeIcon(value: String, name: String): KettuIcon {
-    val text = "$value $name".lowercase(Locale.ROOT)
+    val lowerVal = value.trim().lowercase(Locale.ROOT)
+    val lowerName = name.trim().lowercase(Locale.ROOT)
+    val text = "$lowerVal $lowerName"
     return when {
         isFullAccessMode(value, name) -> KettuIcon.Alert
         "plan" in text || "read" in text -> KettuIcon.Eye
+        lowerVal == "default" || "ask" in lowerName -> KettuIcon.Shield
         "accept" in text || "edit" in text -> KettuIcon.Edit
-        "auto" in text -> KettuIcon.ShieldCheck
+        lowerVal == "auto" || "auto" in text -> KettuIcon.ShieldCheck
         else -> KettuIcon.Shield
     }
 }

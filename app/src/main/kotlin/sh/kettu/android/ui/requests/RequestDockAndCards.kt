@@ -433,6 +433,10 @@ private fun PermissionRequestBody(
     }
     val presentation = remember(tool) { buildPermissionRequestPresentation(tool) }
     val orderedOptions = remember(options) { orderPermissionOptions(options) }
+    val riskLevel = request.permission.risk
+    val isDestructive = riskLevel == "destructive"
+    val isRisky = !isDestructive && (riskLevel == "risky" || request.permission.risky == true)
+    val hostReason = request.permission.reason?.trim()?.takeIf { it.isNotEmpty() }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Clarify what kind of permission is being requested above the target preview.
@@ -446,6 +450,19 @@ private fun PermissionRequestBody(
                 color = colors.att,
                 background = colors.attTint,
             )
+            if (isDestructive) {
+                KettuTag(
+                    text = if (KettuStrings.isChinese()) "高危" else "Destructive",
+                    color = colors.dangerStrong,
+                    background = colors.dangerTint,
+                )
+            } else if (isRisky) {
+                KettuTag(
+                    text = KettuStrings.t("Risky"),
+                    color = colors.dangerStrong,
+                    background = colors.dangerTint,
+                )
+            }
             if (firstDiff != null) {
                 val diff = remember(firstDiff) { LineDiff.compute(firstDiff.oldText, firstDiff.newText) }
                 if (diff.insertions > 0) {
@@ -477,8 +494,11 @@ private fun PermissionRequestBody(
             )
         }
 
-        // Tool reason or context description (selectable and expandable when long).
-        if (!presentation.reason.isNullOrBlank()) {
+        // Host escalation reason (e.g. Antigravity risk note) and tool context description.
+        if (hostReason != null) {
+            RequestReasonQuote(hostReason)
+        }
+        if (!presentation.reason.isNullOrBlank() && presentation.reason.trim() != hostReason) {
             RequestReasonQuote(presentation.reason)
         }
 
