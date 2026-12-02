@@ -682,7 +682,7 @@ fun FileViewerScreen(
                     imageBytes = read.bytes
                     imageMimeType = loaded.media.mimeType
                     imageBitmap = withContext(Dispatchers.Default) {
-                        BitmapFactory.decodeByteArray(read.bytes, 0, read.bytes.size)?.asImageBitmap()
+                        decodeSampledBitmap(read.bytes, maxDim = 2048)?.asImageBitmap()
                     }
                 }
             }
@@ -1244,4 +1244,20 @@ private fun formatByteSize(bytes: Int): String = when {
     bytes < 1024 -> "$bytes B"
     bytes < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
     else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+}
+
+private fun decodeSampledBitmap(bytes: ByteArray, maxDim: Int): android.graphics.Bitmap? {
+    if (bytes.isEmpty()) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sampleSize = 1
+    if (bounds.outWidth > maxDim || bounds.outHeight > maxDim) {
+        val halfW = bounds.outWidth / 2
+        val halfH = bounds.outHeight / 2
+        while ((halfW / sampleSize) >= maxDim || (halfH / sampleSize) >= maxDim) {
+            sampleSize *= 2
+        }
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
 }

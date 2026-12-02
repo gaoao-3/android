@@ -270,12 +270,15 @@ class SessionModel(
     val holdsUnsentWork: Boolean
         get() = _state.value.unsent.isNotEmpty() || _state.value.uploading > 0 || sending > 0 || flushing || optimistic.hasPending
 
-    /** 在非 Unconfined 调度器下把耗时 I/O 或 JSON 解析切离主线程，单元测试保持同步确定性。 */
-    private suspend fun <T> runOffMain(dispatcher: CoroutineDispatcher, block: () -> T): T =
+    /** 在非 Unconfined 调度器下按智能调度器线程泳道切离主线程，单元测试保持同步确定性。 */
+    private suspend fun <T> runOnMotionLane(
+        lane: sh.kettu.android.ui.common.MotionThreadLane,
+        block: () -> T,
+    ): T =
         if (host.dispatcher == Dispatchers.Unconfined) {
             block()
         } else {
-            withContext(dispatcher) { block() }
+            sh.kettu.android.ui.common.KettuMotionScheduler.Global.runOnLane(lane) { block() }
         }
 
     /** 释放非在屏闲置会话的内存线程对象（保留草稿与摘要，再次打开时由本地缓存与快照恢复）。 */
@@ -312,7 +315,7 @@ class SessionModel(
             val cacheJob = if (!unconfined && _state.value.thread == null) {
                 launch {
                     val cachedThread = runCatching {
-                        withContext(Dispatchers.IO) {
+                        runOnMotionLane(sh.kettu.android.ui.common.MotionThreadLane.IO_BOUND) {
                             host.readCachedThread(ref.sessionId)?.let { ThreadState.fromCached(it) }
                         }
                     }.getOrNull()
@@ -338,7 +341,9 @@ class SessionModel(
                 val thread = try {
                     val snapshot = host.client.watchAndOpen(ref.sessionId)
                     watching = watchSent
-                    runOffMain(Dispatchers.Default) { ThreadState.fromSnapshot(snapshot) }
+                    runOnMotionLane(sh.kettu.android.ui.common.MotionThreadLane.COMPUTE_FAST) {
+                        ThreadState.fromSnapshot(snapshot)
+                    }
                 } finally {
                     Traces.end(Traces.OPEN_SESSION, trace)
                 }
@@ -511,7 +516,9 @@ class SessionModel(
         scope.launch {
             runCatching {
                 val snap = host.client.snapshot(ref.sessionId)
-                val next = runOffMain(Dispatchers.Default) { ThreadState.fromSnapshot(snap) }
+                val next = runOnMotionLane(sh.kettu.android.ui.common.MotionThreadLane.COMPUTE_FAST) {
+                    ThreadState.fromSnapshot(snap)
+                }
                 discardPendingPatches()
                 optimistic.onSnapshotLoaded(next, host.ownDeviceId)
                 toolTimes.observe(next, nowMs())
@@ -725,10 +732,8 @@ class SessionModel(
     private suspend fun uploadReturningError(load: suspend () -> Triple<ByteArray, String, String>): String? =
         try {
             val (bytes, mimeType, name) = load()
-            val thumb = if (host.dispatcher == Dispatchers.Unconfined) {
+            val thumb = runOnMotionLane(sh.kettu.android.ui.common.MotionThreadLane.BACKGROUND_DEFERRED) {
                 createImageThumbnailDataUrl(bytes, mimeType)
-            } else {
-                withContext(Dispatchers.Default) { createImageThumbnailDataUrl(bytes, mimeType) }
             }
             val record = host.client.addAttachment(bytes = bytes, mimeType = mimeType, name = name, thumb = thumb)
             editDraft { it.copy(attachments = it.attachments + record) }
@@ -1123,7 +1128,9 @@ class SessionModel(
                 runCatching {
                     host.client.setConfigOption(ref.sessionId, optionId, value)
                     val snap = host.client.snapshot(ref.sessionId)
-                    val next = runOffMain(Dispatchers.Default) { ThreadState.fromSnapshot(snap) }
+                    val next = runOnMotionLane(sh.kettu.android.ui.common.MotionThreadLane.COMPUTE_FAST) {
+                    ThreadState.fromSnapshot(snap)
+                }
                     discardPendingPatches()
                     optimistic.onSnapshotLoaded(next, host.ownDeviceId)
                     toolTimes.observe(next, nowMs())

@@ -6,6 +6,9 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import sh.kettu.android.ui.session.buildMediaReadCandidatePaths
+import sh.kettu.android.ui.session.guessImageMimeType
+import sh.kettu.android.ui.session.isImageFilePath
 
 /**
  * Unit tests for full-screen edge-to-edge image viewer dialog properties, zoom/pan clamping,
@@ -66,5 +69,36 @@ class ImageViewerStateTest {
         assertEquals(0..2, viewerPagesToKeep(currentPage = 0, pageCount = 10))
         assertEquals(3..7, viewerPagesToKeep(currentPage = 5, pageCount = 10))
         assertEquals(7..9, viewerPagesToKeep(currentPage = 9, pageCount = 10))
+    }
+
+    @Test
+    fun `detects image file paths and builds ordered media read candidates`() {
+        assertTrue(isImageFilePath("/tmp/screen_smart_scheduler_todo.png"))
+        assertTrue(isImageFilePath("photo.HEIC"))
+        assertTrue(isImageFilePath("shot.avif"))
+        assertFalse(isImageFilePath("SessionScreen.kt"))
+        assertEquals("image/jpeg", guessImageMimeType("pic.JPG"))
+        assertEquals("image/webp", guessImageMimeType("pic.webp"))
+
+        val extUrl = "file:///home/hina/.gemini/antigravity-cli/brain/14ff9ce6/scratch/screen_smart_scheduler_todo.png"
+        val extDecoded = "/home/hina/.gemini/antigravity-cli/brain/14ff9ce6/scratch/screen_smart_scheduler_todo.png"
+        val extCandidates = buildMediaReadCandidatePaths(
+            url = extUrl,
+            decodedPath = extDecoded,
+            projectFolder = "/home/hina/数据盘/projects/kettu-android",
+        )
+        assertEquals(extDecoded, extCandidates.first())
+        assertTrue(extUrl in extCandidates)
+
+        val cjkUrl = "file:///home/hina/%E6%95%B0%E6%8D%AE%E7%9B%98/projects/kettu-android/docs/demo.png#L1"
+        val cjkDecoded = "/home/hina/数据盘/projects/kettu-android/docs/demo.png"
+        val cjkCandidates = buildMediaReadCandidatePaths(
+            url = cjkUrl,
+            decodedPath = cjkDecoded,
+            projectFolder = "/home/hina/数据盘/projects/kettu-android",
+        )
+        assertEquals("docs/demo.png", cjkCandidates.first())
+        assertTrue(cjkDecoded in cjkCandidates)
+        assertTrue("/home/hina/%E6%95%B0%E6%8D%AE%E7%9B%98/projects/kettu-android/docs/demo.png" in cjkCandidates)
     }
 }

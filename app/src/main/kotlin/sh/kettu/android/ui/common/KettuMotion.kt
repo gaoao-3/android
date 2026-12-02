@@ -6,10 +6,15 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.TweenSpec
+import androidx.compose.animation.core.TwoWayConverter
+import androidx.compose.animation.core.VectorizedFiniteAnimationSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -24,6 +29,7 @@ import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -98,21 +104,156 @@ val LocalMotionBoost = staticCompositionLocalOf<() -> Unit> { {} }
 /** Active [AnimatedVisibilityScope] for the current route/sheet container transition. */
 val LocalKettuAnimatedVisibilityScope = staticCompositionLocalOf<AnimatedVisibilityScope?> { null }
 
+/**
+ * Auto-tracked [FiniteAnimationSpec] wrapping a [SpringSpec] that automatically binds any Compose
+ * animation (`animate*AsState`, `AnimatedVisibility`, `updateTransition`, `Animatable.animateTo`,
+ * `animateItem`, `sharedBounds`) to [KettuMotionScheduler] the instant it starts animating.
+ *
+ * - Idle recompositions where the target value did not change never call [vectorize], incurring
+ *   zero scheduler wakeups.
+ * - Preserves [dampingRatio], [stiffness], [visibilityThreshold], and structural equality so
+ *   in-flight animations are never restarted across recompositions.
+ */
+@Immutable
+class MotionTrackedSpringSpec<T>(
+    val delegate: SpringSpec<T>,
+    val priority: MotionPriority,
+    private val scheduler: KettuMotionScheduler = KettuMotionScheduler.Global,
+) : FiniteAnimationSpec<T> {
+    val dampingRatio: Float get() = delegate.dampingRatio
+    val stiffness: Float get() = delegate.stiffness
+    val visibilityThreshold: T? get() = delegate.visibilityThreshold
+
+    override fun <V : AnimationVector> vectorize(
+        converter: TwoWayConverter<T, V>,
+    ): VectorizedFiniteAnimationSpec<V> = MotionTrackedVectorizedSpec(
+        delegate = delegate.vectorize(converter),
+        priority = priority,
+        scheduler = scheduler,
+    )
+
+    override fun equals(other: Any?): Boolean =
+        this === other || (
+            other is MotionTrackedSpringSpec<*> &&
+                delegate == other.delegate &&
+                priority == other.priority &&
+                scheduler === other.scheduler
+            )
+
+    override fun hashCode(): Int {
+        var result = delegate.hashCode()
+        result = 31 * result + priority.hashCode()
+        result = 31 * result + System.identityHashCode(scheduler)
+        return result
+    }
+}
+
+/**
+ * Auto-tracked [FiniteAnimationSpec] wrapping a [TweenSpec] that automatically binds fade/alpha
+ * and duration-based transitions to [KettuMotionScheduler].
+ */
+@Immutable
+class MotionTrackedTweenSpec<T>(
+    val delegate: TweenSpec<T>,
+    val priority: MotionPriority,
+    private val scheduler: KettuMotionScheduler = KettuMotionScheduler.Global,
+) : FiniteAnimationSpec<T> {
+    val durationMillis: Int get() = delegate.durationMillis
+    val delay: Int get() = delegate.delay
+    val easing: Easing get() = delegate.easing
+
+    override fun <V : AnimationVector> vectorize(
+        converter: TwoWayConverter<T, V>,
+    ): VectorizedFiniteAnimationSpec<V> = MotionTrackedVectorizedSpec(
+        delegate = delegate.vectorize(converter),
+        priority = priority,
+        scheduler = scheduler,
+    )
+
+    override fun equals(other: Any?): Boolean =
+        this === other || (
+            other is MotionTrackedTweenSpec<*> &&
+                delegate == other.delegate &&
+                priority == other.priority &&
+                scheduler === other.scheduler
+            )
+
+    override fun hashCode(): Int {
+        var result = delegate.hashCode()
+        result = 31 * result + priority.hashCode()
+        result = 31 * result + System.identityHashCode(scheduler)
+        return result
+    }
+}
+
+private class MotionTrackedVectorizedSpec<V : AnimationVector>(
+    private val delegate: VectorizedFiniteAnimationSpec<V>,
+    private val priority: MotionPriority,
+    private val scheduler: KettuMotionScheduler,
+) : VectorizedFiniteAnimationSpec<V> {
+    @Volatile
+    private var pulsed: Boolean = false
+
+    override fun getDurationNanos(
+        initialValue: V,
+        targetValue: V,
+        initialVelocity: V,
+    ): Long {
+        val duration = delegate.getDurationNanos(initialValue, targetValue, initialVelocity)
+        if (duration > 0L) {
+            pulsed = true
+            scheduler.pulseAutoAnimation(priority, duration)
+        }
+        return duration
+    }
+
+    override fun getValueFromNanos(
+        playTimeNanos: Long,
+        initialValue: V,
+        targetValue: V,
+        initialVelocity: V,
+    ): V {
+        if (!pulsed && playTimeNanos == 0L) {
+            val duration = delegate.getDurationNanos(initialValue, targetValue, initialVelocity)
+            if (duration > 0L) {
+                pulsed = true
+                scheduler.pulseAutoAnimation(priority, duration)
+            }
+        }
+        return delegate.getValueFromNanos(playTimeNanos, initialValue, targetValue, initialVelocity)
+    }
+
+    override fun getVelocityFromNanos(
+        playTimeNanos: Long,
+        initialValue: V,
+        targetValue: V,
+        initialVelocity: V,
+    ): V = delegate.getVelocityFromNanos(playTimeNanos, initialValue, targetValue, initialVelocity)
+
+    override fun getEndVelocity(
+        initialValue: V,
+        targetValue: V,
+        initialVelocity: V,
+    ): V = delegate.getEndVelocity(initialValue, targetValue, initialVelocity)
+}
+
 /** Shared bounds spring adapting to the active [MotionStyle] (supple Aurora vs critically-damped Standard). */
 @OptIn(ExperimentalSharedTransitionApi::class)
 val KettuSharedBoundsTransform = BoundsTransform { _, _ ->
-    if (KettuMotion.isAurora) {
+    val base = if (KettuMotion.isAurora) {
         spring<Rect>(dampingRatio = 0.86f, stiffness = 390f)
     } else {
         spring<Rect>(dampingRatio = 0.94f, stiffness = 430f)
     }
+    MotionTrackedSpringSpec(base, MotionPriority.CRITICAL)
 }
 
 /**
  * Centralized physics & easing tokens for Kettu Android.
  *
- * All springs are velocity-continuous and refresh-rate independent, so they automatically adapt
- * cleanly across 60 Hz, 90 Hz, 120 Hz, and 144 Hz LTPO displays without frame-rate hardcoding.
+ * All specs are automatically bound to [KettuMotionScheduler.Global] via [MotionTrackedSpringSpec]
+ * / [MotionTrackedTweenSpec] and are velocity-continuous and refresh-rate independent across
+ * 60 Hz, 90 Hz, 120 Hz, and 144 Hz LTPO displays.
  */
 object KettuMotion {
     /** Global motion style synchronized with [sh.kettu.android.app.AppUiState.motionStyle]. */
@@ -137,66 +278,104 @@ object KettuMotion {
     const val EFFECT_STANDARD_MS: Int = 180
     const val EFFECT_EXIT_MS: Int = 150
 
-    /** Fluid page push spring: supple Aurora curve with crisp 120Hz responsiveness vs critically-damped Standard. */
-    fun pagePushSpringFloat(): SpringSpec<Float> =
-        if (isAurora) spring(dampingRatio = 0.88f, stiffness = 410f, visibilityThreshold = 0.004f)
-        else spring(dampingRatio = 0.96f, stiffness = 360f, visibilityThreshold = 0.004f)
+    private fun <T> trackedSpring(
+        spec: SpringSpec<T>,
+        priority: MotionPriority,
+    ): MotionTrackedSpringSpec<T> = MotionTrackedSpringSpec(spec, priority)
 
-    fun pagePushSpringIntOffset(): SpringSpec<IntOffset> =
+    private fun <T> trackedTween(
+        spec: TweenSpec<T>,
+        priority: MotionPriority = MotionPriority.INTERACTIVE,
+    ): MotionTrackedTweenSpec<T> = MotionTrackedTweenSpec(spec, priority)
+
+    /** Fluid page push spring: supple Aurora curve with crisp 120Hz responsiveness vs critically-damped Standard. */
+    fun pagePushSpringFloat(): MotionTrackedSpringSpec<Float> = trackedSpring(
+        if (isAurora) spring(dampingRatio = 0.88f, stiffness = 410f, visibilityThreshold = 0.004f)
+        else spring(dampingRatio = 0.96f, stiffness = 360f, visibilityThreshold = 0.004f),
+        MotionPriority.CRITICAL,
+    )
+
+    fun pagePushSpringIntOffset(): MotionTrackedSpringSpec<IntOffset> = trackedSpring(
         if (isAurora) spring(dampingRatio = 0.88f, stiffness = 410f, visibilityThreshold = IntOffset(2, 2))
-        else spring(dampingRatio = 0.96f, stiffness = 360f, visibilityThreshold = IntOffset(2, 2))
+        else spring(dampingRatio = 0.96f, stiffness = 360f, visibilityThreshold = IntOffset(2, 2)),
+        MotionPriority.CRITICAL,
+    )
 
     /** Brisker pop spring so returning feels immediate yet unhurried. */
-    fun pagePopSpringFloat(): SpringSpec<Float> =
+    fun pagePopSpringFloat(): MotionTrackedSpringSpec<Float> = trackedSpring(
         if (isAurora) spring(dampingRatio = 0.91f, stiffness = 470f, visibilityThreshold = 0.004f)
-        else spring(dampingRatio = 0.98f, stiffness = 410f, visibilityThreshold = 0.004f)
+        else spring(dampingRatio = 0.98f, stiffness = 410f, visibilityThreshold = 0.004f),
+        MotionPriority.CRITICAL,
+    )
 
-    fun pagePopSpringIntOffset(): SpringSpec<IntOffset> =
+    fun pagePopSpringIntOffset(): MotionTrackedSpringSpec<IntOffset> = trackedSpring(
         if (isAurora) spring(dampingRatio = 0.91f, stiffness = 470f, visibilityThreshold = IntOffset(2, 2))
-        else spring(dampingRatio = 0.98f, stiffness = 410f, visibilityThreshold = IntOffset(2, 2))
+        else spring(dampingRatio = 0.98f, stiffness = 410f, visibilityThreshold = IntOffset(2, 2)),
+        MotionPriority.CRITICAL,
+    )
 
     /** GPU origin-morph spring for FAB (+ -> NewSession) and Search pill container expansion. */
-    fun containerMorphEnterSpring(): SpringSpec<Float> =
+    fun containerMorphEnterSpring(): MotionTrackedSpringSpec<Float> = trackedSpring(
         if (isAurora) spring(dampingRatio = 0.86f, stiffness = 460f, visibilityThreshold = 0.005f)
-        else spring(dampingRatio = 0.96f, stiffness = 420f, visibilityThreshold = 0.005f)
+        else spring(dampingRatio = 0.96f, stiffness = 420f, visibilityThreshold = 0.005f),
+        MotionPriority.CRITICAL,
+    )
 
-    fun containerMorphExitSpring(): SpringSpec<Float> =
+    fun containerMorphExitSpring(): MotionTrackedSpringSpec<Float> = trackedSpring(
         if (isAurora) spring(dampingRatio = 0.94f, stiffness = 560f, visibilityThreshold = 0.01f)
-        else spring(dampingRatio = 0.98f, stiffness = 500f, visibilityThreshold = 0.01f)
+        else spring(dampingRatio = 0.98f, stiffness = 500f, visibilityThreshold = 0.01f),
+        MotionPriority.CRITICAL,
+    )
 
     /** Parallel velocity-continuous glide for bottom-dock primary tab switches. */
-    fun tabSpringFloat(): SpringSpec<Float> =
+    fun tabSpringFloat(): MotionTrackedSpringSpec<Float> = trackedSpring(
         if (isAurora) spring(dampingRatio = 0.84f, stiffness = 410f, visibilityThreshold = 0.004f)
-        else spring(dampingRatio = 0.94f, stiffness = 420f, visibilityThreshold = 0.004f)
+        else spring(dampingRatio = 0.94f, stiffness = 420f, visibilityThreshold = 0.004f),
+        MotionPriority.CRITICAL,
+    )
 
-    fun tabSpringIntOffset(): SpringSpec<IntOffset> =
+    fun tabSpringIntOffset(): MotionTrackedSpringSpec<IntOffset> = trackedSpring(
         if (isAurora) spring(dampingRatio = 0.84f, stiffness = 390f)
-        else spring(dampingRatio = 0.94f, stiffness = 420f)
+        else spring(dampingRatio = 0.94f, stiffness = 420f),
+        MotionPriority.CRITICAL,
+    )
 
-    fun spatialSpringFloat(): SpringSpec<Float> =
+    fun spatialSpringFloat(): MotionTrackedSpringSpec<Float> = trackedSpring(
         if (isAurora) spring(dampingRatio = 0.83f, stiffness = 430f)
-        else spring(dampingRatio = 0.90f, stiffness = 460f)
+        else spring(dampingRatio = 0.90f, stiffness = 460f),
+        MotionPriority.INTERACTIVE,
+    )
 
-    fun spatialSpringIntOffset(): SpringSpec<IntOffset> =
+    fun spatialSpringIntOffset(): MotionTrackedSpringSpec<IntOffset> = trackedSpring(
         if (isAurora) spring(dampingRatio = 0.83f, stiffness = 430f)
-        else spring(dampingRatio = 0.90f, stiffness = 460f)
+        else spring(dampingRatio = 0.90f, stiffness = 460f),
+        MotionPriority.INTERACTIVE,
+    )
 
-    fun spatialSpringIntSize(): SpringSpec<IntSize> =
+    fun spatialSpringIntSize(): MotionTrackedSpringSpec<IntSize> = trackedSpring(
         if (isAurora) spring(dampingRatio = 0.83f, stiffness = 430f)
-        else spring(dampingRatio = 0.90f, stiffness = 460f)
+        else spring(dampingRatio = 0.90f, stiffness = 460f),
+        MotionPriority.INTERACTIVE,
+    )
 
     /** Spring for anchor-pivoted menus & dropdown sheets growing from their trigger control. */
-    fun anchorPopupSpringFloat(): SpringSpec<Float> =
+    fun anchorPopupSpringFloat(): MotionTrackedSpringSpec<Float> = trackedSpring(
         if (isAurora) spring(dampingRatio = 0.80f, stiffness = 480f)
-        else spring(dampingRatio = 0.92f, stiffness = 500f)
+        else spring(dampingRatio = 0.92f, stiffness = 500f),
+        MotionPriority.INTERACTIVE,
+    )
 
     /** ColorOS-style spring-back for rubber-band list overscroll release. */
-    fun overscrollSpringFloat(): SpringSpec<Float> =
-        spring(dampingRatio = 0.78f, stiffness = 360f)
+    fun overscrollSpringFloat(): MotionTrackedSpringSpec<Float> = trackedSpring(
+        spring(dampingRatio = 0.78f, stiffness = 360f),
+        MotionPriority.INTERACTIVE,
+    )
 
     /** Quick momentum impulse spring when a fast fling hits a list edge. */
-    fun overscrollImpactSpringFloat(): SpringSpec<Float> =
-        spring(dampingRatio = 0.92f, stiffness = 780f)
+    fun overscrollImpactSpringFloat(): MotionTrackedSpringSpec<Float> = trackedSpring(
+        spring(dampingRatio = 0.92f, stiffness = 780f),
+        MotionPriority.INTERACTIVE,
+    )
 
     fun expandEnter(): EnterTransition =
         expandVertically(animationSpec = spatialSpringIntSize()) + fadeIn(effectStandard())
@@ -205,7 +384,7 @@ object KettuMotion {
         if (isAurora) {
             shrinkVertically(animationSpec = spatialSpringIntSize()) + fadeOut(effectExit())
         } else {
-            shrinkVertically(animationSpec = tween(190, easing = StandardEasing)) + fadeOut(effectExit())
+            shrinkVertically(animationSpec = trackedTween(tween(190, easing = StandardEasing))) + fadeOut(effectExit())
         }
 
     fun floatingPillEnter(): EnterTransition =
@@ -219,28 +398,36 @@ object KettuMotion {
                 scaleOut(animationSpec = snappySpringFloat(), targetScale = 0.88f) +
                 fadeOut(effectExit())
         } else {
-            slideOutVertically(animationSpec = tween(170, easing = StandardEasing)) { it / 2 } +
-                scaleOut(animationSpec = tween(150, easing = StandardEasing), targetScale = 0.88f) +
+            slideOutVertically(animationSpec = trackedTween(tween(170, easing = StandardEasing))) { it / 2 } +
+                scaleOut(animationSpec = trackedTween(tween(150, easing = StandardEasing)), targetScale = 0.88f) +
                 fadeOut(effectExit())
         }
 
-    fun snappySpringFloat(): SpringSpec<Float> =
+    fun snappySpringFloat(): MotionTrackedSpringSpec<Float> = trackedSpring(
         if (isAurora) spring(dampingRatio = 0.78f, stiffness = 520f)
-        else spring(dampingRatio = 0.85f, stiffness = 560f)
+        else spring(dampingRatio = 0.85f, stiffness = 560f),
+        MotionPriority.INTERACTIVE,
+    )
 
-    fun microSpringFloat(): SpringSpec<Float> =
+    fun microSpringFloat(): MotionTrackedSpringSpec<Float> = trackedSpring(
         if (isAurora) spring(dampingRatio = 0.68f, stiffness = 580f)
-        else spring(dampingRatio = 0.76f, stiffness = 620f)
+        else spring(dampingRatio = 0.76f, stiffness = 620f),
+        MotionPriority.INTERACTIVE,
+    )
 
     /** Smooth spring-back when the user cancels a predictive-back swipe. */
-    fun predictiveCancelSpring(): SpringSpec<Float> =
+    fun predictiveCancelSpring(): MotionTrackedSpringSpec<Float> = trackedSpring(
         if (isAurora) spring(dampingRatio = 0.80f, stiffness = 460f)
-        else spring(dampingRatio = 0.88f, stiffness = 520f)
+        else spring(dampingRatio = 0.88f, stiffness = 520f),
+        MotionPriority.CRITICAL,
+    )
 
     /** Smooth exit continuation when the user commits a predictive-back swipe. */
-    fun predictiveCommitSpring(): SpringSpec<Float> =
+    fun predictiveCommitSpring(): MotionTrackedSpringSpec<Float> = trackedSpring(
         if (isAurora) spring(dampingRatio = 0.88f, stiffness = 390f)
-        else spring(dampingRatio = 0.96f, stiffness = 420f)
+        else spring(dampingRatio = 0.96f, stiffness = 420f),
+        MotionPriority.CRITICAL,
+    )
 
     /** Smooth corner-radius envelope (0 -> maxDp -> 0) for mid-flight route transitions. */
     fun dynamicCornerRadiusDp(progress: Float, maxDp: Float = 28f): Float {
@@ -249,14 +436,14 @@ object KettuMotion {
         return maxDp * sin(p * PI).toFloat()
     }
 
-    fun <T> effectFast(): TweenSpec<T> =
-        tween(durationMillis = EFFECT_FAST_MS, easing = StandardEasing)
+    fun <T> effectFast(): MotionTrackedTweenSpec<T> =
+        trackedTween(tween(durationMillis = EFFECT_FAST_MS, easing = StandardEasing))
 
-    fun <T> effectStandard(): TweenSpec<T> =
-        tween(durationMillis = EFFECT_STANDARD_MS, easing = StandardEasing)
+    fun <T> effectStandard(): MotionTrackedTweenSpec<T> =
+        trackedTween(tween(durationMillis = EFFECT_STANDARD_MS, easing = StandardEasing))
 
-    fun <T> effectExit(): TweenSpec<T> =
-        tween(durationMillis = EFFECT_EXIT_MS, easing = StandardEasing)
+    fun <T> effectExit(): MotionTrackedTweenSpec<T> =
+        trackedTween(tween(durationMillis = EFFECT_EXIT_MS, easing = StandardEasing))
 
     /** Decelerated predictive-back response curve (matches Android 15/16 system motion). */
     fun predictiveBackEase(progress: Float): Float {

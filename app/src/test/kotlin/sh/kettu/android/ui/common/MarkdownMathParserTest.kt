@@ -343,4 +343,41 @@ class MarkdownMathParserTest {
         val replaced = "## Replaced\r\n\r\nNew body"
         assertEquals(parseMarkdownBlocks(replaced), parser.parse(replaced))
     }
+
+    @Test
+    fun `parses inline italic emphasis without breaking bold or math`() {
+        val nodes = parseInlineMarkdown("Use *italic* and **bold** with \$a * b\$ safely.")
+        assertEquals(
+            listOf(
+                InlineMdNode.Text("Use "),
+                InlineMdNode.Italic(listOf(InlineMdNode.Text("italic"))),
+                InlineMdNode.Text(" and "),
+                InlineMdNode.Bold(listOf(InlineMdNode.Text("bold"))),
+                InlineMdNode.Text(" with "),
+                InlineMdNode.Math("a * b"),
+                InlineMdNode.Text(" safely."),
+            ),
+            nodes,
+        )
+    }
+
+    @Test
+    fun `preserves nested bullet indentation levels`() {
+        val md = listOf(
+            "- Parent item",
+            "  - Child item",
+            "    - Grandchild item",
+        ).joinToString("\n")
+        val blocks = parseMarkdownBlocks(md)
+        assertEquals(
+            listOf(
+                MdBlock.BulletList(
+                    items = listOf("Parent item", "Child item", "Grandchild item"),
+                    ordered = false,
+                    indents = listOf(0, 1, 2),
+                ),
+            ),
+            blocks,
+        )
+    }
 }

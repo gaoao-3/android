@@ -7,8 +7,15 @@ import android.content.IntentFilter
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.PowerManager
+import android.os.Process
+import android.view.FrameMetrics
 import android.view.MotionEvent
+import android.view.Window
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
@@ -63,6 +70,7 @@ import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.SystemBarsFollowTheme
 import sh.kettu.android.ui.common.AppOrientationLock
+import sh.kettu.android.ui.common.KettuMotionScheduler
 import sh.kettu.android.ui.common.LocalAppLocked
 import sh.kettu.android.ui.common.LocalMotionBoost
 import sh.kettu.android.ui.common.RichBlockRenderer
@@ -86,6 +94,46 @@ class MainActivity : AppCompatActivity() {
 
     private val secureScreen by lazy { createSecureScreenObserver(this) }
     private val frameRateController by lazy { DisplayFrameRateController(this) }
+    private var frameMetricsThread: HandlerThread? = null
+    private var frameMetricsListener: Window.OnFrameMetricsAvailableListener? = null
+    @Volatile
+    private var activeFrameBudgetNs: Long = KettuMotionScheduler.DEFAULT_FRAME_BUDGET_120HZ_NS
+
+    private fun startFrameMetricsTelemetry() {
+        if (frameMetricsListener != null) return
+        val hz = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.refreshRate else null
+        }.getOrNull()?.takeIf { it > 1f } ?: 120f
+        activeFrameBudgetNs = (1_000_000_000.0 / hz.toDouble()).toLong().coerceAtLeast(4_000_000L)
+        val thread = HandlerThread("kettu-frame-metrics", Process.THREAD_PRIORITY_BACKGROUND).apply {
+            start()
+        }
+        val listener = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
+            val totalNs = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
+            if (totalNs > 0L) {
+                KettuMotionScheduler.Global.recordFrameDurationNs(
+                    totalDurationNs = totalNs,
+                    targetBudgetNs = activeFrameBudgetNs,
+                )
+            }
+        }
+        frameMetricsThread = thread
+        frameMetricsListener = listener
+        runCatching {
+            window.addOnFrameMetricsAvailableListener(listener, Handler(thread.looper))
+        }
+    }
+
+    private fun stopFrameMetricsTelemetry() {
+        val listener = frameMetricsListener
+        frameMetricsListener = null
+        if (listener != null) {
+            runCatching { window.removeOnFrameMetricsAvailableListener(listener) }
+        }
+        val thread = frameMetricsThread
+        frameMetricsThread = null
+        thread?.quitSafely()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Traces.section(Traces.START_ACTIVITY) {
@@ -142,18 +190,23 @@ class MainActivity : AppCompatActivity() {
                 frameRateController.setMode(ui.frameRateMode)
             }
 
-            // Pre-warm off-screen Chromium + KaTeX fonts once after startup settles so the first
-            // SVG, Mermaid diagram, or formula renders without cold-start WebView stalls.
+            // Pre-warm off-screen Chromium + KaTeX fonts strictly inside a quiet healthy VSync slice
+            // via KettuMotionScheduler so cold-start or active transitions never compete with WebView.
             LaunchedEffect(ui.phase) {
                 if (ui.phase == AppPhase.Main && !BuildConfig.BENCH) {
-                    kotlinx.coroutines.delay(1500L)
-                    RichBlockRenderer.prewarm(this@MainActivity)
+                    KettuMotionScheduler.Global.runInIdleSlice(initialDelayMs = 1500L) {
+                        if (!isFinishing && !isDestroyed) {
+                            RichBlockRenderer.prewarm(this@MainActivity)
+                        }
+                    }
                 }
             }
 
             KettuTheme(
                 appearance = ui.appearance,
                 colorTheme = ui.colorTheme,
+                themeOptions = ui.themeOptions,
+                fontConfig = ui.fontConfig,
                 textSizeStep = ui.textSizeStep,
                 languageVersion = ui.languageVersion,
                 appIcon = ui.appIcon,
@@ -188,6 +241,8 @@ class MainActivity : AppCompatActivity() {
         secureScreen.start()
         frameRateController.setMode(appModel.state.value.frameRateMode)
         frameRateController.start()
+        KettuMotionScheduler.Global.bindBoostCallback(frameRateController::notifyMotionActive)
+        startFrameMetricsTelemetry()
         appModel.lock.attach(this)
         appModel.onActivityStarted()
     }
@@ -198,13 +253,15 @@ class MainActivity : AppCompatActivity() {
         secureScreen.sync()
         frameRateController.apply()
         appModel.onActivityResumed()
-        // Re-warm off-screen renderer smoothly if it was reclaimed while backgrounded.
+        // Re-warm off-screen renderer strictly inside a quiet healthy VSync slice if reclaimed.
         if (appModel.state.value.phase == AppPhase.Main && !BuildConfig.BENCH) {
-            window.decorView.postDelayed({
-                if (!isFinishing && !isDestroyed) {
-                    RichBlockRenderer.prewarm(this)
+            lifecycleScope.launch {
+                KettuMotionScheduler.Global.runInIdleSlice(initialDelayMs = 1200L) {
+                    if (!isFinishing && !isDestroyed) {
+                        RichBlockRenderer.prewarm(this@MainActivity)
+                    }
                 }
-            }, 1200L)
+            }
         }
     }
 
@@ -219,6 +276,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        stopFrameMetricsTelemetry()
         secureScreen.stop()
         frameRateController.stop()
         appModel.lock.detach(this)

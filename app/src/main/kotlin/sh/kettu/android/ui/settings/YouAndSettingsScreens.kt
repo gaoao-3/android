@@ -3754,6 +3754,19 @@ private fun AppearanceSettingsSubScreen(
                                 },
                             )
                         }
+                        CustomColorThemeCard(
+                            previewDark = previewDark,
+                            selected = ui.colorTheme == KettuColorTheme.Custom,
+                            themeOptions = ui.themeOptions,
+                            isZh = isZh,
+                            onSelect = {
+                                if (ui.colorTheme != KettuColorTheme.Custom) haptics.perform(KettuHaptic.Tick)
+                                app.setColorTheme(KettuColorTheme.Custom)
+                            },
+                            onPickColor = { argb ->
+                                app.updateThemeOptions { it.copy(customAccentArgb = argb) }
+                            },
+                        )
                         rows.forEach { pair ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -3779,6 +3792,16 @@ private fun AppearanceSettingsSubScreen(
                         }
                     }
                 }
+            }
+
+            // 1.35. 高级主题设置（纯黑 OLED / 表面着色 / 对比度增强 / 强调色覆盖）
+            item(key = "app_theme_advanced") {
+                AdvancedThemeSettingsSection(
+                    colorTheme = ui.colorTheme,
+                    themeOptions = ui.themeOptions,
+                    isZh = KettuStrings.isChinese(),
+                    app = app,
+                )
             }
 
             // 1.5. 悬浮表面材质（液态玻璃 / 背景模糊 / 半透明 / 经典，带实时渲染预览）
@@ -3832,6 +3855,15 @@ private fun AppearanceSettingsSubScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+            }
+
+            // 1.75. 全局应用字体切换与本地 .ttf / .otf 字体导入
+            item(key = "app_font") {
+                FontSettingsSection(
+                    fontConfig = ui.fontConfig,
+                    isZh = KettuStrings.isChinese(),
+                    app = app,
+                )
             }
 
             // 2. 7 档实时文字大小滑块与实时预览气泡

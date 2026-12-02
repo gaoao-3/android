@@ -12,6 +12,7 @@ internal sealed interface InlineMdNode {
     data class Code(val code: String) : InlineMdNode
     data class Math(val latex: String) : InlineMdNode
     data class Bold(val children: List<InlineMdNode>) : InlineMdNode
+    data class Italic(val children: List<InlineMdNode>) : InlineMdNode
     data class Strike(val children: List<InlineMdNode>) : InlineMdNode
     data class Link(val label: String, val url: String) : InlineMdNode
 }
@@ -233,6 +234,18 @@ private fun parseInlineMarkdownDepth(text: String, depth: Int): List<InlineMdNod
             }
         }
 
+        // Italic `*...*` (single asterisk, not flanked by whitespace or another asterisk).
+        if (depth < 2 && ch == '*' && i + 1 < len && text[i + 1] != '*' && !text[i + 1].isWhitespace()) {
+            val close = findClosingSingleAsterisk(text, i + 1)
+            if (close > i + 1) {
+                flushPlain()
+                val inner = text.substring(i + 1, close)
+                out.add(InlineMdNode.Italic(parseInlineMarkdownDepth(inner, depth + 1)))
+                i = close + 1
+                continue
+            }
+        }
+
         // Strikethrough `~~...~~` (may wrap inline maths or code spans).
         if (depth < 2 && ch == '~' && i + 1 < len && text[i + 1] == '~') {
             val close = findClosingMarker(text, i + 2, "~~")
@@ -418,6 +431,35 @@ private fun findClosingMarker(text: String, startIndex: Int, marker: String): In
             }
         }
         if (text.startsWith(marker, j)) return j
+        j += 1
+    }
+    return -1
+}
+
+private fun findClosingSingleAsterisk(text: String, startIndex: Int): Int {
+    val len = text.length
+    var j = startIndex
+    while (j < len) {
+        val c = text[j]
+        if (c == '\n') return -1
+        if (c == '`') {
+            val span = matchCodeSpan(text, j)
+            if (span != null) {
+                j = span.endExclusive
+                continue
+            }
+            return -1
+        }
+        if (c == '*') {
+            if (j + 1 < len && text[j + 1] == '*') {
+                // Skip bold `**` run inside italic candidate.
+                j += 2
+                continue
+            }
+            if (j > startIndex && !text[j - 1].isWhitespace()) {
+                return j
+            }
+        }
         j += 1
     }
     return -1

@@ -102,6 +102,8 @@ class ShareActivity : AppCompatActivity() {
             KettuTheme(
                 appearance = ui.appearance,
                 colorTheme = ui.colorTheme,
+                themeOptions = ui.themeOptions,
+                fontConfig = ui.fontConfig,
                 textSizeStep = ui.textSizeStep,
                 languageVersion = ui.languageVersion,
                 appIcon = ui.appIcon,

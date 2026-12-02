@@ -708,32 +708,42 @@ fun SessionScreen(
         if (url.startsWith("file://", ignoreCase = true)) {
             val parsed = runCatching { Uri.parse(url) }.getOrNull()
             val decodedPath = parsed?.path?.takeIf { it.isNotBlank() }
-                ?: url.removePrefix("file://").substringBefore('#')
+                ?: url.removePrefix("file://").substringBefore('#').substringBefore('?')
             val lineNumber = parsed?.fragment
                 ?.removePrefix("L")
                 ?.substringBefore('-')
                 ?.toIntOrNull()
-            val lower = decodedPath.lowercase(java.util.Locale.ROOT)
-            val isImagePath = lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
-                lower.endsWith(".webp") || lower.endsWith(".gif") || lower.endsWith(".bmp")
-            if (isImagePath) {
-                val relPath = relativeToProject(decodedPath, projectFolder)
-                val mime = when {
-                    lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
-                    lower.endsWith(".webp") -> "image/webp"
-                    lower.endsWith(".gif") -> "image/gif"
-                    lower.endsWith(".bmp") -> "image/bmp"
-                    else -> "image/png"
-                }
+            if (isImageFilePath(decodedPath)) {
+                val candidates = buildMediaReadCandidatePaths(url, decodedPath, projectFolder)
+                val mime = guessImageMimeType(decodedPath)
                 val title = decodedPath.substringAfterLast('/')
                 viewingImages = listOf(
                     ViewerImage(
                         mimeType = mime,
                         title = title,
                         load = {
-                            val res = host.client.readMedia(projectFolder, relPath)
-                            (res as? sh.kettu.kit.model.MediaRead.Granted)?.bytes
-                                ?: throw IllegalStateException("Image unavailable")
+                            var lastResult: sh.kettu.kit.model.MediaRead? = null
+                            var grantedBytes: ByteArray? = null
+                            for (candidate in candidates) {
+                                val res = host.client.readMedia(
+                                    projectPath = projectFolder,
+                                    path = candidate,
+                                    sessionId = sessionRef.sessionId,
+                                )
+                                if (res is sh.kettu.kit.model.MediaRead.Granted) {
+                                    grantedBytes = res.bytes
+                                    break
+                                }
+                                lastResult = res
+                            }
+                            grantedBytes ?: throw IllegalStateException(
+                                when (lastResult) {
+                                    is sh.kettu.kit.model.MediaRead.Forbidden -> "Image access denied"
+                                    is sh.kettu.kit.model.MediaRead.NotFound -> "Image not found"
+                                    is sh.kettu.kit.model.MediaRead.NotMedia -> "File is not a supported image"
+                                    else -> "Image unavailable"
+                                },
+                            )
                         },
                     ),
                 ) to 0
@@ -1456,7 +1466,7 @@ fun SessionScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp)
-                .padding(bottom = bottomPadDp + 2.dp),
+                .padding(bottom = (bottomPadDp - 2.dp).coerceAtLeast(0.dp)),
         ) {
             AnimatedVisibility(
                 visible = hasFloatingPlan &&
@@ -1493,7 +1503,7 @@ fun SessionScreen(
                             haptics.perform(KettuHaptic.Tick)
                             activeFloatingPopover = ComposerFloatingPopover.NONE
                         },
-                        modifier = Modifier.padding(bottom = 8.dp),
+                        modifier = Modifier.padding(bottom = 6.dp),
                     )
                 }
             }
@@ -1543,7 +1553,7 @@ fun SessionScreen(
                             haptics.perform(KettuHaptic.Tick)
                             activeFloatingPopover = ComposerFloatingPopover.NONE
                         },
-                        modifier = Modifier.padding(bottom = 8.dp),
+                        modifier = Modifier.padding(bottom = 6.dp),
                     )
                 }
             }
@@ -2453,6 +2463,12 @@ private fun FloatingPlanCapsule(
         label = "floating_plan_capsule_chevron",
     )
 
+    val activeBorderColor = if (presentation.allCompleted) {
+        colors.ok.copy(alpha = 0.45f)
+    } else {
+        colors.control.copy(alpha = 0.45f)
+    }
+
     Box(
         modifier = modifier
             .kettuPressScale(interactionSource, pressedScale = 0.94f)
@@ -2460,7 +2476,7 @@ private fun FloatingPlanCapsule(
                 shape = capsuleShape,
                 role = GlassSurfaceRole.FloatingPill,
                 backdrop = backdrop,
-                solidColor = colors.planPaper,
+                solidColor = colors.raised,
                 interactiveHighlight = highlight,
                 layerBlock = if (effectiveMaterial == SurfaceMaterial.LiquidGlass) {
                     highlight.jellyLayerBlock(maxLiftDp = 2.5f)
@@ -2469,10 +2485,10 @@ private fun FloatingPlanCapsule(
                 },
             )
             .then(
-                if (!useGlass) {
-                    Modifier.border(0.5.dp, colors.line, capsuleShape)
-                } else {
-                    Modifier
+                when {
+                    expanded -> Modifier.border(1.dp, activeBorderColor, capsuleShape)
+                    !useGlass -> Modifier.border(0.5.dp, colors.line, capsuleShape)
+                    else -> Modifier
                 },
             )
             .clip(capsuleShape)
@@ -2543,7 +2559,7 @@ private fun FloatingPlanPopoverCard(
                 shape = cardShape,
                 role = GlassSurfaceRole.OverlayCard,
                 backdrop = backdrop,
-                solidColor = colors.planPaper,
+                solidColor = colors.raised,
             )
             .then(
                 if (!useGlass) {
@@ -2558,24 +2574,28 @@ private fun FloatingPlanPopoverCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onCollapse)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PlanProgressRing(
-                completed = presentation.completed,
-                total = presentation.total,
-                size = 15.dp,
-                showLabel = true,
-            )
             Text(
                 text = KettuStrings.t("Plan"),
                 style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
             )
+            val ratioColor = if (presentation.allCompleted) colors.ok else colors.control
+            Text(
+                text = "${presentation.completed}/${presentation.total}",
+                style = KettuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                color = ratioColor,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(ratioColor.copy(alpha = if (colors.isDark) 0.16f else 0.11f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            )
+            Spacer(modifier = Modifier.weight(1f))
             KettuIconView(
                 icon = KettuIcon.ChevronDown,
                 size = 15.dp,
@@ -2678,6 +2698,12 @@ private fun FloatingSubSessionsCapsule(
         label = "floating_subsessions_capsule_chevron",
     )
 
+    val activeBorderColor = if (hasWaiting) {
+        colors.att.copy(alpha = 0.50f)
+    } else {
+        colors.control.copy(alpha = 0.45f)
+    }
+
     Box(
         modifier = modifier
             .kettuPressScale(interactionSource, pressedScale = 0.94f)
@@ -2685,7 +2711,7 @@ private fun FloatingSubSessionsCapsule(
                 shape = capsuleShape,
                 role = GlassSurfaceRole.FloatingPill,
                 backdrop = backdrop,
-                solidColor = colors.planPaper,
+                solidColor = colors.raised,
                 interactiveHighlight = highlight,
                 layerBlock = if (effectiveMaterial == SurfaceMaterial.LiquidGlass) {
                     highlight.jellyLayerBlock(maxLiftDp = 2.5f)
@@ -2694,10 +2720,10 @@ private fun FloatingSubSessionsCapsule(
                 },
             )
             .then(
-                if (!useGlass) {
-                    Modifier.border(0.5.dp, colors.line, capsuleShape)
-                } else {
-                    Modifier
+                when {
+                    expanded -> Modifier.border(1.dp, activeBorderColor, capsuleShape)
+                    !useGlass -> Modifier.border(0.5.dp, colors.line, capsuleShape)
+                    else -> Modifier
                 },
             )
             .clip(capsuleShape)
@@ -2802,7 +2828,7 @@ private fun FloatingSubSessionsPopoverCard(
                 shape = cardShape,
                 role = GlassSurfaceRole.OverlayCard,
                 backdrop = backdrop,
-                solidColor = colors.planPaper,
+                solidColor = colors.raised,
             )
             .then(
                 if (!useGlass) {
@@ -4188,4 +4214,54 @@ private fun buildCliResumeCommand(agentId: String, sessionId: String): String {
         "gemini" in harness -> "gemini --resume $sessionId"
         else -> "kettu resume $sessionId"
     }
+}
+
+internal fun isImageFilePath(path: String): Boolean {
+    val lower = path.lowercase(java.util.Locale.ROOT)
+    return lower.endsWith(".png") ||
+        lower.endsWith(".jpg") ||
+        lower.endsWith(".jpeg") ||
+        lower.endsWith(".webp") ||
+        lower.endsWith(".gif") ||
+        lower.endsWith(".bmp") ||
+        lower.endsWith(".heic") ||
+        lower.endsWith(".heif") ||
+        lower.endsWith(".avif")
+}
+
+internal fun guessImageMimeType(path: String): String {
+    val lower = path.lowercase(java.util.Locale.ROOT)
+    return when {
+        lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+        lower.endsWith(".webp") -> "image/webp"
+        lower.endsWith(".gif") -> "image/gif"
+        lower.endsWith(".bmp") -> "image/bmp"
+        lower.endsWith(".heic") -> "image/heic"
+        lower.endsWith(".heif") -> "image/heif"
+        lower.endsWith(".avif") -> "image/avif"
+        else -> "image/png"
+    }
+}
+
+/**
+ * Builds ordered path candidates for `media.read` when opening a `file://` image link from Markdown:
+ * 1. Project-relative path (or decoded absolute path if outside `projectFolder`).
+ * 2. Decoded absolute path (if distinct from candidate #1).
+ * 3. Raw un-decoded path after `file://` (handles percent-encoded CJK paths written verbatim in thread).
+ * 4. Raw `file://...` URL without fragment/query (matches threads that reference the full URI).
+ */
+internal fun buildMediaReadCandidatePaths(
+    url: String,
+    decodedPath: String,
+    projectFolder: String,
+): List<String> {
+    val rel = relativeToProject(decodedPath, projectFolder)
+    val cleanUrl = url.substringBefore('#').substringBefore('?')
+    val rawAfterScheme = cleanUrl
+        .removePrefix("file://localhost")
+        .removePrefix("FILE://localhost")
+        .removePrefix("file://")
+        .removePrefix("FILE://")
+    return linkedSetOf(rel, decodedPath, rawAfterScheme, cleanUrl)
+        .filter { it.isNotBlank() }
 }

@@ -15,6 +15,7 @@ class ColorThemesTest {
     fun parsesAllThemeKeysAndFallsBackToDefault() {
         val expectedKeys = listOf(
             "dynamic",
+            "custom",
             "default",
             "paper",
             "catppuccin",
@@ -28,6 +29,7 @@ class ColorThemesTest {
         assertEquals(expectedKeys.size, KettuColorTheme.entries.map { it.key }.distinct().size)
         assertEquals(8, KettuColorTheme.staticThemes.size)
         assertFalse(KettuColorTheme.Dynamic in KettuColorTheme.staticThemes)
+        assertFalse(KettuColorTheme.Custom in KettuColorTheme.staticThemes)
 
         KettuColorTheme.entries.forEach { theme ->
             assertEquals(theme, KettuColorTheme.fromKey(theme.key))
@@ -158,5 +160,65 @@ class ColorThemesTest {
             assertTrue(theme.localizedName(isZh = true).isNotBlank())
             assertTrue(theme.localizedName(isZh = false).isNotBlank())
         }
+    }
+
+    @Test
+    fun parsesAndFormatsHexAndRoundTripsHsvColors() {
+        assertEquals(0xFF0060E2L, parseHexColor("#0060E2"))
+        assertEquals(0xFF0060E2L, parseHexColor("0060e2"))
+        assertEquals(0xFFFFAA33L, parseHexColor("#FA3"))
+        assertEquals(null, parseHexColor("#12345"))
+        assertEquals(null, parseHexColor("ZZZZZZ"))
+        assertEquals("#0060E2", formatHexColor(0xFF0060E2L))
+
+        val original = Color(0xFFE11D48)
+        val hsv = colorToHsv(original)
+        val roundTripped = hsvToColor(hsv[0], hsv[1], hsv[2])
+        assertEquals(colorToArgbLong(original), colorToArgbLong(roundTripped))
+    }
+
+    @Test
+    fun buildsAccessibleCustomPaletteAndAppliesAdvancedThemeOptions() {
+        val options = KettuThemeOptions(
+            customAccentArgb = 0xFFE11D48L,
+            surfaceTintStrength = 0.65f,
+            contrastBoost = 0.90f,
+            oledPureBlack = true,
+        )
+        val light = KettuColorTheme.Custom.colors(isDark = false, options = options)
+        val dark = KettuColorTheme.Custom.colors(isDark = true, options = options)
+
+        assertFalse(light.isDark)
+        assertTrue(dark.isDark)
+        assertEquals(Color.Black, dark.app)
+        assertEquals(Color.Black, dark.desk)
+        assertNotEquals(Color.Black, light.app)
+        assertTrue(contrastRatio(light.app, light.ink) >= 7.0f)
+        assertTrue(contrastRatio(dark.app, dark.ink) >= 7.0f)
+
+        val baseLight = KettuColorTheme.Default.colors(isDark = false)
+        val overridden = KettuColorTheme.Default.colors(
+            isDark = false,
+            options = KettuThemeOptions(accentOverrideArgb = 0xFF16A34AL),
+        )
+        assertNotEquals(baseLight.control, overridden.control)
+        assertNotEquals(baseLight.codeInline, overridden.codeInline)
+    }
+
+    @Test
+    fun validatesFontPresetsAndFontFileHeaders() {
+        KettuFontPreset.entries.forEach { preset ->
+            assertEquals(preset, KettuFontPreset.fromKey(preset.key))
+            assertTrue(preset.localizedName(isZh = true).isNotBlank())
+            assertTrue(preset.localizedName(isZh = false).isNotBlank())
+        }
+        assertEquals(KettuFontPreset.System, KettuFontPreset.fromKey("unknown"))
+
+        assertTrue(CustomFontStorage.isValidFontHeader(byteArrayOf(0x00, 0x01, 0x00, 0x00)))
+        assertTrue(CustomFontStorage.isValidFontHeader("OTTO".toByteArray()))
+        assertTrue(CustomFontStorage.isValidFontHeader("true".toByteArray()))
+        assertTrue(CustomFontStorage.isValidFontHeader("ttcf".toByteArray()))
+        assertFalse(CustomFontStorage.isValidFontHeader(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47))) // PNG
+        assertFalse(CustomFontStorage.isValidFontHeader(byteArrayOf(0x00, 0x01)))
     }
 }

@@ -38,6 +38,7 @@ enum class KettuColorTheme(
     val displayNameZh: String,
 ) {
     Dynamic("dynamic", "Dynamic color", "动态取色"),
+    Custom("custom", "Custom palette", "自定义调色盘"),
     Default("default", "Default", "默认"),
     Paper("paper", "Paper", "素纸"),
     Catppuccin("catppuccin", "Catppuccin", "Catppuccin"),
@@ -60,15 +61,29 @@ enum class KettuColorTheme(
      * For [Dynamic], call [resolveColors] or [rememberResolvedColors] with an Android [Context]
      * so live wallpaper and system contrast tokens are sampled; this fallback returns [Default].
      */
-    fun colors(isDark: Boolean): KettuColors = when (this) {
-        Dynamic, Default -> if (isDark) DarkKettuColors else LightKettuColors
-        Paper -> if (isDark) PaperDarkColors else PaperLightColors
-        Catppuccin -> if (isDark) CatppuccinDarkColors else CatppuccinLightColors
-        Gruvbox -> if (isDark) GruvboxDarkColors else GruvboxLightColors
-        Nord -> if (isDark) NordDarkColors else NordLightColors
-        RosePine -> if (isDark) RosePineDarkColors else RosePineLightColors
-        Solarized -> if (isDark) SolarizedDarkColors else SolarizedLightColors
-        TokyoNight -> if (isDark) TokyoNightDarkColors else TokyoNightLightColors
+    fun colors(
+        isDark: Boolean,
+        options: KettuThemeOptions = KettuThemeOptions.Default,
+    ): KettuColors {
+        if (this == Custom) {
+            return buildCustomThemeColors(options = options, isDark = isDark)
+        }
+        val raw = when (this) {
+            Dynamic, Default -> if (isDark) DarkKettuColors else LightKettuColors
+            Paper -> if (isDark) PaperDarkColors else PaperLightColors
+            Catppuccin -> if (isDark) CatppuccinDarkColors else CatppuccinLightColors
+            Gruvbox -> if (isDark) GruvboxDarkColors else GruvboxLightColors
+            Nord -> if (isDark) NordDarkColors else NordLightColors
+            RosePine -> if (isDark) RosePineDarkColors else RosePineLightColors
+            Solarized -> if (isDark) SolarizedDarkColors else SolarizedLightColors
+            TokyoNight -> if (isDark) TokyoNightDarkColors else TokyoNightLightColors
+            Custom -> buildCustomThemeColors(options = options, isDark = isDark)
+        }
+        return if (options.hasAdvancedOverrides) {
+            applyAdvancedThemeOptions(base = raw, options = options, isCustomTheme = false)
+        } else {
+            raw
+        }
     }
 
     /**
@@ -76,96 +91,51 @@ enum class KettuColorTheme(
      * For [Dynamic] on Android 12+, reads the system's live wallpaper and (on Android 14+)
      * contrast-aware tonal palette via Material 3's `dynamicLightColorScheme` / `dynamicDarkColorScheme`.
      */
-    fun resolveMaterialScheme(context: Context, isDark: Boolean): ColorScheme =
+    fun resolveMaterialScheme(
+        context: Context,
+        isDark: Boolean,
+        options: KettuThemeOptions = KettuThemeOptions.Default,
+    ): ColorScheme {
         if (this == Dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        } else {
-            toMaterialScheme(isDark)
+            val baseScheme = if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            return if (options.hasAdvancedOverrides) {
+                val adjusted = applyAdvancedThemeOptions(
+                    base = fromMaterialColorScheme(baseScheme, isDark = isDark),
+                    options = options,
+                    isCustomTheme = false,
+                )
+                kettuColorsToMaterialScheme(adjusted)
+            } else {
+                baseScheme
+            }
         }
-
-    /** Builds a full Material 3 [ColorScheme] (including tonal surface containers) from a static theme. */
-    fun toMaterialScheme(isDark: Boolean): ColorScheme {
-        val c = colors(isDark)
-        return if (isDark) {
-            darkColorScheme(
-                primary = c.control,
-                onPrimary = c.onFill,
-                primaryContainer = c.primaryBg,
-                onPrimaryContainer = c.primaryInk,
-                secondary = c.fox,
-                onSecondary = c.onFill,
-                secondaryContainer = c.selected,
-                onSecondaryContainer = c.ink,
-                tertiary = c.merged,
-                onTertiary = c.onFill,
-                tertiaryContainer = c.mergedTint,
-                onTertiaryContainer = c.ink,
-                background = c.app,
-                onBackground = c.ink,
-                surface = c.app,
-                onSurface = c.ink,
-                surfaceVariant = c.subtle,
-                onSurfaceVariant = c.ink2,
-                surfaceContainerLowest = c.desk,
-                surfaceContainerLow = c.codeBlock,
-                surfaceContainer = c.card,
-                surfaceContainerHigh = c.subtle,
-                surfaceContainerHighest = c.raised,
-                outline = c.line,
-                outlineVariant = c.lineSubtle,
-                inverseSurface = c.toast,
-                inverseOnSurface = c.toastInk,
-                error = c.dangerStrong,
-                onError = c.onFill,
-                errorContainer = c.dangerTint,
-                onErrorContainer = c.danger,
-            )
-        } else {
-            lightColorScheme(
-                primary = c.control,
-                onPrimary = c.onFill,
-                primaryContainer = c.primaryBg,
-                onPrimaryContainer = c.primaryInk,
-                secondary = c.fox,
-                onSecondary = c.onFill,
-                secondaryContainer = c.selected,
-                onSecondaryContainer = c.ink,
-                tertiary = c.merged,
-                onTertiary = c.onFill,
-                tertiaryContainer = c.mergedTint,
-                onTertiaryContainer = c.ink,
-                background = c.app,
-                onBackground = c.ink,
-                surface = c.app,
-                onSurface = c.ink,
-                surfaceVariant = c.subtle,
-                onSurfaceVariant = c.ink2,
-                surfaceContainerLowest = c.card,
-                surfaceContainerLow = c.desk,
-                surfaceContainer = c.subtle,
-                surfaceContainerHigh = c.selected,
-                surfaceContainerHighest = c.raised,
-                outline = c.line,
-                outlineVariant = c.lineSubtle,
-                inverseSurface = c.toast,
-                inverseOnSurface = c.toastInk,
-                error = c.dangerStrong,
-                onError = c.onFill,
-                errorContainer = c.dangerTint,
-                onErrorContainer = c.danger,
-            )
-        }
+        return toMaterialScheme(isDark = isDark, options = options)
     }
 
+    /** Builds a full Material 3 [ColorScheme] (including tonal surface containers) from a static/custom theme. */
+    fun toMaterialScheme(
+        isDark: Boolean,
+        options: KettuThemeOptions = KettuThemeOptions.Default,
+    ): ColorScheme = kettuColorsToMaterialScheme(colors(isDark = isDark, options = options))
+
     /** Resolves the active [KettuColors] using [context] for live Material You dynamic palettes. */
-    fun resolveColors(context: Context, isDark: Boolean): KettuColors =
+    fun resolveColors(
+        context: Context,
+        isDark: Boolean,
+        options: KettuThemeOptions = KettuThemeOptions.Default,
+    ): KettuColors =
         if (this == Dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            fromMaterialColorScheme(
+            val raw = fromMaterialColorScheme(
                 scheme = if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context),
                 isDark = isDark,
             )
+            if (options.hasAdvancedOverrides) {
+                applyAdvancedThemeOptions(base = raw, options = options, isCustomTheme = false)
+            } else {
+                raw
+            }
         } else {
-            colors(isDark)
+            colors(isDark = isDark, options = options)
         }
 
     /**
@@ -173,17 +143,20 @@ enum class KettuColorTheme(
      * recompose live without restarting the activity.
      */
     @Composable
-    fun rememberResolvedColors(isDark: Boolean): KettuColors {
+    fun rememberResolvedColors(
+        isDark: Boolean,
+        options: KettuThemeOptions = LocalKettuThemeOptions.current,
+    ): KettuColors {
         val context = LocalContext.current
         val configuration = LocalConfiguration.current
-        return remember(this, isDark, configuration) {
-            resolveColors(context = context, isDark = isDark)
+        return remember(this, isDark, options, configuration) {
+            resolveColors(context = context, isDark = isDark, options = options)
         }
     }
 
     companion object {
-        /** The 8 curated fixed palettes displayed in the 2x4 grid below the Material You banner. */
-        val staticThemes: List<KettuColorTheme> = entries.filter { it != Dynamic }
+        /** The 8 curated fixed palettes displayed in the 2x4 grid below the Material You & Custom banners. */
+        val staticThemes: List<KettuColorTheme> = entries.filter { it != Dynamic && it != Custom }
 
         fun fromKey(key: String?): KettuColorTheme =
             entries.firstOrNull { it.key == key } ?: Default

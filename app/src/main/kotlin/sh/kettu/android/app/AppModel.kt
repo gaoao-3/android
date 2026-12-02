@@ -50,7 +50,11 @@ import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.push.NotificationChoices
 import sh.kettu.android.theme.AppearanceMode
+import sh.kettu.android.theme.CustomFontStorage
 import sh.kettu.android.theme.KettuColorTheme
+import sh.kettu.android.theme.KettuFontConfig
+import sh.kettu.android.theme.KettuFontPreset
+import sh.kettu.android.theme.KettuThemeOptions
 import sh.kettu.android.theme.TextSizeStep
 import sh.kettu.android.ui.common.KettuMotion
 import sh.kettu.android.ui.common.KettuToast
@@ -125,6 +129,8 @@ data class AppUiState(
     val preferredRelay: RelayPreference = RelayPreference.Automatic,
     val appearance: AppearanceMode = AppearanceMode.System,
     val colorTheme: KettuColorTheme = KettuColorTheme.Default,
+    val themeOptions: KettuThemeOptions = KettuThemeOptions.Default,
+    val fontConfig: KettuFontConfig = KettuFontConfig.Default,
     val textSizeStep: TextSizeStep? = null,
     val showTabBarLabels: Boolean = true,
     val hapticsEnabled: Boolean = true,
@@ -325,6 +331,8 @@ class AppModel(val context: Context) {
             preferredRelay = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null)),
             appearance = AppearanceMode.fromKey(prefs.getString("appearance", "system")),
             colorTheme = KettuColorTheme.fromKey(prefs.getString("colorTheme", KettuColorTheme.Default.key)),
+            themeOptions = readThemeOptionsFromPrefs(),
+            fontConfig = readFontConfigFromPrefs(),
             textSizeStep = if (prefs.contains("textSizeStep")) TextSizeStep.fromIndex(prefs.getInt("textSizeStep", 3)) else null,
             showTabBarLabels = prefs.getBoolean("showTabBarLabels", true),
             hapticsEnabled = prefs.getBoolean("hapticsEnabled", true),
@@ -881,11 +889,113 @@ class AppModel(val context: Context) {
         _state.update { it.copy(appearance = mode) }
     }
 
-    /** Switches the active Kettu color palette theme (Dynamic, Default, Paper, Catppuccin, Gruvbox, Nord, Rosé Pine, Solarized, Tokyo Night). */
+    /** Switches the active Kettu color palette theme (Dynamic, Custom, Default, Paper, Catppuccin, Gruvbox, Nord, Rosé Pine, Solarized, Tokyo Night). */
     fun setColorTheme(theme: KettuColorTheme) {
         prefs.edit().putString("colorTheme", theme.key).apply()
         _state.update { it.copy(colorTheme = theme) }
         scope.launch { WidgetSnapshotStore.refreshWidgets(context) }
+    }
+
+    /** Updates advanced theme options & custom color palette seed and persists to SharedPreferences. */
+    fun updateThemeOptions(transform: (KettuThemeOptions) -> KettuThemeOptions) {
+        val next = transform(_state.value.themeOptions)
+        prefs.edit().apply {
+            putLong("themeCustomAccentArgb", next.customAccentArgb)
+            if (next.accentOverrideArgb != null) putLong("themeAccentOverrideArgb", next.accentOverrideArgb) else remove("themeAccentOverrideArgb")
+            if (next.surfaceTintArgb != null) putLong("themeSurfaceTintArgb", next.surfaceTintArgb) else remove("themeSurfaceTintArgb")
+            putFloat("themeSurfaceTintStrength", next.surfaceTintStrength.coerceIn(0f, 1f))
+            putFloat("themeContrastBoost", next.contrastBoost.coerceIn(0f, 1f))
+            putBoolean("themeOledPureBlack", next.oledPureBlack)
+        }.apply()
+        _state.update { it.copy(themeOptions = next) }
+        scope.launch { WidgetSnapshotStore.refreshWidgets(context) }
+    }
+
+    /** Resets all advanced theme overrides back to defaults while preserving the user's custom palette color. */
+    fun resetAdvancedThemeOptions() {
+        updateThemeOptions {
+            KettuThemeOptions(customAccentArgb = it.customAccentArgb)
+        }
+    }
+
+    /** Switches the global app typography preset (System, Sans, Serif, Mono, Custom). */
+    fun setFontPreset(preset: KettuFontPreset) {
+        prefs.edit().putString("fontPreset", preset.key).apply()
+        _state.update { it.copy(fontConfig = it.fontConfig.copy(preset = preset)) }
+    }
+
+    /** Activates a validated custom imported font stored inside internal app storage. */
+    fun setCustomFont(path: String, displayName: String) {
+        prefs.edit()
+            .putString("fontPreset", KettuFontPreset.Custom.key)
+            .putString("fontCustomPath", path)
+            .putString("fontCustomName", displayName)
+            .apply()
+        _state.update {
+            it.copy(
+                fontConfig = it.fontConfig.copy(
+                    preset = KettuFontPreset.Custom,
+                    customFontPath = path,
+                    customFontName = displayName,
+                ),
+            )
+        }
+    }
+
+    /** Removes any imported custom font and falls back to System default if it was active. */
+    fun clearCustomFont() {
+        CustomFontStorage.clearCustomFont(context)
+        val fallbackPreset = if (_state.value.fontConfig.preset == KettuFontPreset.Custom) {
+            KettuFontPreset.System
+        } else {
+            _state.value.fontConfig.preset
+        }
+        prefs.edit()
+            .putString("fontPreset", fallbackPreset.key)
+            .remove("fontCustomPath")
+            .remove("fontCustomName")
+            .apply()
+        _state.update {
+            it.copy(
+                fontConfig = it.fontConfig.copy(
+                    preset = fallbackPreset,
+                    customFontPath = null,
+                    customFontName = null,
+                ),
+            )
+        }
+    }
+
+    /** Controls whether code blocks & inline code also inherit the user's selected font. */
+    fun setApplyFontToCode(apply: Boolean) {
+        prefs.edit().putBoolean("fontApplyToCode", apply).apply()
+        _state.update { it.copy(fontConfig = it.fontConfig.copy(applyToCode = apply)) }
+    }
+
+    private fun readThemeOptionsFromPrefs(): KettuThemeOptions = KettuThemeOptions(
+        customAccentArgb = prefs.getLong("themeCustomAccentArgb", KettuThemeOptions.DEFAULT_CUSTOM_ACCENT_ARGB),
+        accentOverrideArgb = if (prefs.contains("themeAccentOverrideArgb")) prefs.getLong("themeAccentOverrideArgb", 0L) else null,
+        surfaceTintArgb = if (prefs.contains("themeSurfaceTintArgb")) prefs.getLong("themeSurfaceTintArgb", 0L) else null,
+        surfaceTintStrength = prefs.getFloat("themeSurfaceTintStrength", KettuThemeOptions.DEFAULT_SURFACE_TINT_STRENGTH).coerceIn(0f, 1f),
+        contrastBoost = prefs.getFloat("themeContrastBoost", 0f).coerceIn(0f, 1f),
+        oledPureBlack = prefs.getBoolean("themeOledPureBlack", false),
+    )
+
+    private fun readFontConfigFromPrefs(): KettuFontConfig {
+        val rawPreset = KettuFontPreset.fromKey(prefs.getString("fontPreset", KettuFontPreset.System.key))
+        val customPath = prefs.getString("fontCustomPath", null)
+        val customName = prefs.getString("fontCustomName", null)
+        val effectivePreset = if (rawPreset == KettuFontPreset.Custom && customPath.isNullOrBlank()) {
+            KettuFontPreset.System
+        } else {
+            rawPreset
+        }
+        return KettuFontConfig(
+            preset = effectivePreset,
+            customFontPath = customPath,
+            customFontName = customName,
+            applyToCode = prefs.getBoolean("fontApplyToCode", false),
+        )
     }
 
     fun setTextSizeStep(step: TextSizeStep?) {

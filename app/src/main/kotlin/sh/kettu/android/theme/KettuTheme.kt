@@ -66,23 +66,23 @@ val KettuSerifFont = FontFamily(
     Font(R.font.source_serif_4_italic, FontWeight.Normal, FontStyle.Italic),
 )
 
-/** 与 iOS Typography.swift 1:1 对应的字号体系。 */
+/** 与 iOS Typography.swift 1:1 对应的字号体系，自动跟随用户选择的全局字体。 */
 object KettuType {
-    val hello = TextStyle(fontSize = 26.sp, fontWeight = FontWeight.SemiBold, lineHeight = 32.sp, letterSpacing = (-0.4).sp)
-    val pageTitle = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.SemiBold, lineHeight = 34.sp, letterSpacing = (-0.5).sp)
-    val navTitle = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp)
-    val rowTitle = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Medium, lineHeight = 21.sp)
-    val body = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Normal, lineHeight = 23.sp)
-    val facts = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Normal, lineHeight = 18.sp)
-    val section = TextStyle(fontSize = 13.5.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp)
-    val buttonSmall = TextStyle(fontSize = 13.5.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp)
-    val button = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
-    val buttonLarge = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp)
-    val pill = TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp)
-    val tag = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, lineHeight = 14.sp)
-    val proseGreeting = TextStyle(fontFamily = KettuSerifFont, fontSize = 24.sp, fontWeight = FontWeight.Normal, lineHeight = 30.sp)
-    val code = TextStyle(fontFamily = KettuMonoFont, fontSize = 13.sp, fontWeight = FontWeight.Normal, lineHeight = 19.sp)
-    val mono = TextStyle(fontFamily = KettuMonoFont, fontSize = 14.sp, fontWeight = FontWeight.Normal, lineHeight = 20.sp)
+    val hello: TextStyle @Composable get() = LocalKettuTypography.current.hello
+    val pageTitle: TextStyle @Composable get() = LocalKettuTypography.current.pageTitle
+    val navTitle: TextStyle @Composable get() = LocalKettuTypography.current.navTitle
+    val rowTitle: TextStyle @Composable get() = LocalKettuTypography.current.rowTitle
+    val body: TextStyle @Composable get() = LocalKettuTypography.current.body
+    val facts: TextStyle @Composable get() = LocalKettuTypography.current.facts
+    val section: TextStyle @Composable get() = LocalKettuTypography.current.section
+    val buttonSmall: TextStyle @Composable get() = LocalKettuTypography.current.buttonSmall
+    val button: TextStyle @Composable get() = LocalKettuTypography.current.button
+    val buttonLarge: TextStyle @Composable get() = LocalKettuTypography.current.buttonLarge
+    val pill: TextStyle @Composable get() = LocalKettuTypography.current.pill
+    val tag: TextStyle @Composable get() = LocalKettuTypography.current.tag
+    val proseGreeting: TextStyle @Composable get() = LocalKettuTypography.current.proseGreeting
+    val code: TextStyle @Composable get() = LocalKettuTypography.current.code
+    val mono: TextStyle @Composable get() = LocalKettuTypography.current.mono
 }
 
 /** 触发语言切换重组时的版本号，无需重启 Activity 即可当场刷新所有页面文案。 */
@@ -98,6 +98,8 @@ val LocalKettuColorTheme = staticCompositionLocalOf { KettuColorTheme.Default }
 fun KettuTheme(
     appearance: AppearanceMode = AppearanceMode.System,
     colorTheme: KettuColorTheme = KettuColorTheme.Default,
+    themeOptions: KettuThemeOptions = KettuThemeOptions.Default,
+    fontConfig: KettuFontConfig = KettuFontConfig.Default,
     textSizeStep: TextSizeStep? = null,
     languageVersion: Int = 0,
     appIcon: KettuAppIcon = KettuAppIcon.Default,
@@ -111,15 +113,32 @@ fun KettuTheme(
     }
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val m3Scheme = remember(colorTheme, isDark, configuration) {
-        colorTheme.resolveMaterialScheme(context = context, isDark = isDark)
+    val colors = remember(colorTheme, themeOptions, isDark, configuration) {
+        colorTheme.resolveColors(context = context, isDark = isDark, options = themeOptions)
     }
-    val colors = remember(colorTheme, isDark, m3Scheme) {
-        if (colorTheme == KettuColorTheme.Dynamic && colorTheme.isSupported()) {
-            fromMaterialColorScheme(scheme = m3Scheme, isDark = isDark)
+    val m3Scheme = remember(colorTheme, themeOptions, isDark, colors, configuration) {
+        if (colorTheme == KettuColorTheme.Dynamic && colorTheme.isSupported() && !themeOptions.hasAdvancedOverrides) {
+            colorTheme.resolveMaterialScheme(context = context, isDark = isDark, options = themeOptions)
         } else {
-            colorTheme.colors(isDark)
+            kettuColorsToMaterialScheme(colors)
         }
+    }
+
+    val uiFontFamily = remember(fontConfig.preset, fontConfig.customFontPath) {
+        CustomFontStorage.resolveUiFontFamily(fontConfig)
+    }
+    val codeFontFamily = remember(fontConfig.preset, fontConfig.customFontPath, fontConfig.applyToCode, uiFontFamily) {
+        CustomFontStorage.resolveCodeFontFamily(fontConfig, uiFontFamily)
+    }
+    val kettuTypography = remember(uiFontFamily, codeFontFamily, fontConfig.preset) {
+        KettuTypography.build(
+            uiFontFamily = uiFontFamily,
+            codeFontFamily = codeFontFamily,
+            overrideGreetingSerif = fontConfig.preset == KettuFontPreset.Custom || fontConfig.preset == KettuFontPreset.Mono,
+        )
+    }
+    val materialTypography = remember(uiFontFamily) {
+        buildMaterialTypography(uiFontFamily)
     }
 
     val currentDensity = LocalDensity.current
@@ -136,6 +155,10 @@ fun KettuTheme(
     CompositionLocalProvider(
         LocalKettuColors provides colors,
         LocalKettuColorTheme provides colorTheme,
+        LocalKettuThemeOptions provides themeOptions,
+        LocalKettuFontConfig provides fontConfig,
+        LocalKettuTypography provides kettuTypography,
+        LocalKettuCodeFontFamily provides codeFontFamily,
         LocalDensity provides effectiveDensity,
         LocalLanguageVersion provides languageVersion,
         LocalKettuAppIcon provides appIcon,
@@ -144,6 +167,7 @@ fun KettuTheme(
     ) {
         MaterialTheme(
             colorScheme = m3Scheme,
+            typography = materialTypography,
             content = content,
         )
     }

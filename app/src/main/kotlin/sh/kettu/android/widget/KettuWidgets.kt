@@ -113,26 +113,39 @@ object WidgetSnapshotStore {
             .getString("colorTheme", KettuColorTheme.Default.key)
         return KettuColorTheme.fromKey(key)
     }
+
+    internal fun readThemeOptions(context: Context): sh.kettu.android.theme.KettuThemeOptions {
+        val prefs = context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
+        return sh.kettu.android.theme.KettuThemeOptions(
+            customAccentArgb = prefs.getLong("themeCustomAccentArgb", sh.kettu.android.theme.KettuThemeOptions.DEFAULT_CUSTOM_ACCENT_ARGB),
+            accentOverrideArgb = if (prefs.contains("themeAccentOverrideArgb")) prefs.getLong("themeAccentOverrideArgb", 0L) else null,
+            surfaceTintArgb = if (prefs.contains("themeSurfaceTintArgb")) prefs.getLong("themeSurfaceTintArgb", 0L) else null,
+            surfaceTintStrength = prefs.getFloat("themeSurfaceTintStrength", sh.kettu.android.theme.KettuThemeOptions.DEFAULT_SURFACE_TINT_STRENGTH).coerceIn(0f, 1f),
+            contrastBoost = prefs.getFloat("themeContrastBoost", 0f).coerceIn(0f, 1f),
+            oledPureBlack = prefs.getBoolean("themeOledPureBlack", false),
+        )
+    }
 }
 
 /**
  * Applies Kettu's active color theme to Glance desktop widgets:
- * - When [KettuColorTheme.Dynamic] is active on Android 12+, delegates to Glance's native
- *   Material You dynamic color providers (automatically following wallpaper & dark mode).
- * - For curated themes, provides paired light/dark Material 3 [ColorProviders].
+ * - When [KettuColorTheme.Dynamic] is active on Android 12+ (with no advanced overrides), delegates to
+ *   Glance's native Material You dynamic color providers (automatically following wallpaper & dark mode).
+ * - For curated & custom themes, provides paired light/dark Material 3 [ColorProviders].
  */
 @Composable
 private fun KettuWidgetTheme(
     theme: KettuColorTheme,
+    options: sh.kettu.android.theme.KettuThemeOptions = sh.kettu.android.theme.KettuThemeOptions.Default,
     content: @Composable () -> Unit,
 ) {
-    if (theme == KettuColorTheme.Dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    if (theme == KettuColorTheme.Dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !options.hasAdvancedOverrides) {
         GlanceTheme(content = content)
     } else {
         GlanceTheme(
             colors = ColorProviders(
-                light = theme.toMaterialScheme(isDark = false),
-                dark = theme.toMaterialScheme(isDark = true),
+                light = theme.toMaterialScheme(isDark = false, options = options),
+                dark = theme.toMaterialScheme(isDark = true, options = options),
             ),
             content = content,
         )
@@ -144,8 +157,9 @@ class PlanLimitsWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val snapshot = WidgetSnapshotStore.readPlan(context)
         val colorTheme = WidgetSnapshotStore.readColorTheme(context)
+        val themeOptions = WidgetSnapshotStore.readThemeOptions(context)
         provideContent {
-            KettuWidgetTheme(colorTheme) {
+            KettuWidgetTheme(colorTheme, themeOptions) {
                 PlanLimitsWidgetContent(snapshot)
             }
         }
@@ -223,8 +237,9 @@ class SessionsWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val snapshot = WidgetSnapshotStore.readSessions(context)
         val colorTheme = WidgetSnapshotStore.readColorTheme(context)
+        val themeOptions = WidgetSnapshotStore.readThemeOptions(context)
         provideContent {
-            KettuWidgetTheme(colorTheme) {
+            KettuWidgetTheme(colorTheme, themeOptions) {
                 SessionsWidgetContent(snapshot)
             }
         }
