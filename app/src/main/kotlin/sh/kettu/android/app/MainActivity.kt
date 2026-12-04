@@ -61,6 +61,7 @@ import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.DisplayFrameRateController
 import sh.kettu.android.system.KettuNotificationManager
 import sh.kettu.android.system.KettuShortcuts
+import sh.kettu.android.system.LiveUpdatesController
 import sh.kettu.android.system.Traces
 import sh.kettu.android.theme.KettuBrandIcon
 import sh.kettu.android.theme.KettuIcon
@@ -77,6 +78,7 @@ import sh.kettu.android.ui.common.RichBlockRenderer
 import sh.kettu.android.ui.glass.LocalEffectiveSurfaceMaterial
 import sh.kettu.android.ui.glass.LocalSurfaceMaterial
 import sh.kettu.android.ui.settings.createSecureScreenObserver
+import sh.kettu.kit.push.PushNotice
 
 /**
  * Kettu Android 主 Activity。
@@ -344,7 +346,22 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        if (intent.getBooleanExtra(KettuNotificationManager.EXTRA_OPEN_OVERVIEW, false)) {
+        val discoveryHostId = intent.getStringExtra(KettuNotificationManager.EXTRA_DISCOVERY_HOST_ID)
+        if (!discoveryHostId.isNullOrBlank()) {
+            appModel.openDiscoveryRequest(discoveryHostId)
+            return
+        }
+        val pushRaw = intent.getStringExtra(PushNotice.USER_INFO_KEY)
+        if (!pushRaw.isNullOrBlank()) {
+            val notice = PushNotice.fromUserInfo(mapOf(PushNotice.USER_INFO_KEY to pushRaw))
+            if (notice?.kind == PushNotice.Kind.DISCOVERY_REQUEST) {
+                appModel.openDiscoveryRequest(notice.host)
+                return
+            }
+        }
+        if (intent.getBooleanExtra(KettuNotificationManager.EXTRA_OPEN_OVERVIEW, false) ||
+            intent.getBooleanExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, false)
+        ) {
             appModel.navigateTo(AppRoute.Overview)
             return
         }

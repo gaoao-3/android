@@ -1533,16 +1533,17 @@ private fun AttachmentChip(
 }
 
 @Composable
-private fun ComposerPillButton(
+internal fun ComposerPillButton(
     icon: @Composable () -> Unit,
     label: String,
     tint: Color,
     bg: Color,
     trailingChevron: Boolean = false,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .height(30.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(bg)
@@ -2704,6 +2705,8 @@ private fun SheetSearchBar(
 // ============================================================================
 // 文本、附件读取与模式名辅助函数
 // ============================================================================
+
+internal fun compactModeLabel(raw: String): String = compactModeLabel(raw, raw)
 
 internal fun compactModeLabel(value: String, name: String): String {
     val lowerVal = value.trim().lowercase(Locale.ROOT)

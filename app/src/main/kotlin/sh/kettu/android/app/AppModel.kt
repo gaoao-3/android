@@ -43,10 +43,13 @@ import sh.kettu.android.system.HostSessionRef
 import sh.kettu.android.system.KettuKeepAliveService
 import sh.kettu.android.system.KettuNotificationManager
 import sh.kettu.android.system.KettuShortcuts
+import sh.kettu.android.system.LiveSessionDigest
+import sh.kettu.android.system.LiveSessionSnapshot
+import sh.kettu.android.system.LiveUpdateMarkdown
+import sh.kettu.android.system.LiveUpdateReducer
+import sh.kettu.android.system.LiveUpdateState
+import sh.kettu.android.system.LiveUpdatesController
 import sh.kettu.android.system.NotificationActionReceiver
-import sh.kettu.kit.client.outline
-import sh.kettu.kit.client.sessionOutputs
-import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.push.NotificationChoices
 import sh.kettu.android.theme.AppearanceMode
@@ -59,6 +62,9 @@ import sh.kettu.android.theme.TextSizeStep
 import sh.kettu.android.ui.common.KettuMotion
 import sh.kettu.android.ui.common.KettuToast
 import sh.kettu.android.ui.common.MotionStyle
+import sh.kettu.android.ui.files.FilePreviewKind
+import sh.kettu.android.ui.files.FilePreviewPreferencesBackend
+import sh.kettu.android.ui.files.FilePreviewPreferencesStore
 import sh.kettu.android.ui.glass.SurfaceMaterial
 import sh.kettu.android.widget.WidgetPlanAccount
 import sh.kettu.android.widget.WidgetPlanSnapshot
@@ -78,10 +84,15 @@ import sh.kettu.kit.client.BenchThread
 import sh.kettu.kit.client.FixtureChannel
 import sh.kettu.kit.client.HostClient
 import sh.kettu.kit.client.accountAttach
+import sh.kettu.kit.client.outline
 import sh.kettu.kit.client.removeDevice
+import sh.kettu.kit.client.sessionOutputs
 import sh.kettu.kit.model.DeviceCache
 import sh.kettu.kit.model.DraftStore
+import sh.kettu.kit.model.HostAdminEvent
+import sh.kettu.kit.model.KettuLink
 import sh.kettu.kit.model.SessionAttention
+import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.push.HostAttention
 import sh.kettu.kit.remote.ACCOUNT_ATTACH_FEATURE
 import sh.kettu.kit.remote.AccountComputer
@@ -97,9 +108,11 @@ import sh.kettu.kit.remote.NoiseKeyPair
 import sh.kettu.kit.remote.OkHttpRelaySocket
 import sh.kettu.kit.remote.OwnRelayEndpoint
 import sh.kettu.kit.remote.PairingCode
+import sh.kettu.kit.remote.ShortPairingCode
 import sh.kettu.kit.remote.PairingDevice
 import sh.kettu.kit.remote.PairingException
 import sh.kettu.kit.remote.Relay
+import sh.kettu.kit.remote.RelayEndpoint
 import sh.kettu.kit.remote.RelayPreference
 import sh.kettu.kit.remote.RelayRegionService
 import sh.kettu.kit.remote.RemoteChannel
@@ -196,6 +209,16 @@ class AppModel(val context: Context) {
             }
         },
     )
+    private val filePreviewPrefs = FilePreviewPreferencesStore(
+        object : FilePreviewPreferencesBackend {
+            override fun readBoolean(key: String, defaultValue: Boolean): Boolean =
+                prefs.getBoolean(key, defaultValue)
+
+            override fun writeBoolean(key: String, value: Boolean) {
+                prefs.edit().putBoolean(key, value).apply()
+            }
+        },
+    )
 
     val secureStore = AndroidSecureStore(context)
     private val secretBridge = KeyStoreSecretBridge(secureStore)
@@ -205,6 +228,11 @@ class AppModel(val context: Context) {
     val drafts = DraftStore(File(context.filesDir, "drafts"))
     val lock = AppLockController(context)
     val notifications = KettuNotificationManager(context)
+    val liveUpdates = LiveUpdatesController(
+        context = context,
+        scope = scope,
+        onTransientExpired = { syncWidgetsAndLiveNotifications() },
+    )
     val crashReports = CrashReports(context)
     val updater = AppUpdateController(context)
     val fcmPush = FcmPushController(
@@ -220,6 +248,25 @@ class AppModel(val context: Context) {
         onSyncLiveRequested = { scope.launch { syncWidgetsAndLiveNotifications() } },
     )
     val fleetUpdates = FleetUpdateController(this)
+    val pairingRequests: PairingRequestsController = PairingRequestsController(
+        scope = scope,
+        hostsProvider = { hostModels.values.map { HostModelPairingHandle(it) } },
+        onToast = { message -> showToast(message) },
+        onNotifyDiscovery = { host, requestId, deviceName ->
+            val inFront = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            if (!inFront || inBackground) {
+                notifications.showDiscoveryRequestNotification(
+                    hostId = host.id,
+                    hostName = host.displayName,
+                    requestId = requestId,
+                    deviceName = deviceName,
+                )
+            }
+        },
+        onCancelDiscoveryNotice = { hostId, requestId ->
+            notifications.cancelDiscoveryRequest(hostId, requestId)
+        },
+    )
 
     val accountService = AccountService()
     val account = KettuAccount(
@@ -237,7 +284,8 @@ class AppModel(val context: Context) {
         file = File(context.filesDir, "relay_regions.json"),
         accessToken = { refused -> account.accessToken(refused) },
         exchangeRelayToken = { account.relayToken() },
-        initialPreference = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null)),
+        initialPreference = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null))
+            .normalizeOfficialOnly(),
     )
 
     val clientInfo: ClientInfo
@@ -260,6 +308,7 @@ class AppModel(val context: Context) {
     /** 等待系统浏览器 OAuth 重定向回调的挂起点。 */
     private var pendingOAuthCallback: CompletableDeferred<String>? = null
     private var oauthResumeCancelJob: Job? = null
+    private var incomingLinkJob: Job? = null
     private val hostModels = LinkedHashMap<String, HostModel>()
     /** 正在扫码/粘贴配对且准备由 hostModels 直接接管的通道，避免保存 KnownHost 后触发双连接竞态。 */
     private val pendingAdoptedChannels = java.util.concurrent.ConcurrentHashMap<String, RemoteChannel>()
@@ -273,6 +322,12 @@ class AppModel(val context: Context) {
     private val fluidOutputsFetchedForEnd = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val fluidReplyBaselineByKey = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val fluidChoicesPrefetchingHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val liveUpdateReducer = LiveUpdateReducer()
+    private val liveDigestsByKey = LinkedHashMap<String, LiveSessionDigest>()
+    private val liveOutlineFetchedTurnByKey = LinkedHashMap<String, String>()
+    private val liveOutputsFetchedPlanByKey = LinkedHashMap<String, String>()
+    private val liveOutputsFetchedTerminalByKey = LinkedHashMap<String, String>()
+    private val liveDigestInFlightKeys = LinkedHashSet<String>()
 
     init {
         KettuStrings.currentLocale = _state.value.language
@@ -281,6 +336,7 @@ class AppModel(val context: Context) {
         notifications.ensureChannels()
         fcmPush.initialize()
         wireNotificationQuickAnswer()
+        wireLiveUpdatesHooks()
         observeRegions()
         observeAccountAndHosts()
         observeNetworkChanges()
@@ -328,7 +384,7 @@ class AppModel(val context: Context) {
             botSortMode = botPrefsStore.sortMode(),
             localMode = prefs.getBoolean("localMode", false),
             relayEnabled = prefs.getBoolean("relayEnabled", true),
-            preferredRelay = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null)),
+            preferredRelay = loadNormalizedOfficialPreference(),
             appearance = AppearanceMode.fromKey(prefs.getString("appearance", "system")),
             colorTheme = KettuColorTheme.fromKey(prefs.getString("colorTheme", KettuColorTheme.Default.key)),
             themeOptions = readThemeOptionsFromPrefs(),
@@ -356,13 +412,7 @@ class AppModel(val context: Context) {
                 onDone()
             }
         }
-        KettuKeepAliveService.liveUpdateProvider = {
-            if (android.os.Build.VERSION.SDK_INT >= 36) {
-                notifications.currentFluidCloudForegroundPair()
-            } else {
-                null
-            }
-        }
+        // Remove duplicate assignment here; wireLiveUpdatesHooks() owns KettuKeepAliveService.liveUpdateProvider.
         NotificationActionReceiver.onCancelSession = { hostId, sessionId ->
             scope.launch {
                 runCatching { hostModels[hostId]?.client?.cancel(sessionId) }
@@ -387,6 +437,29 @@ class AppModel(val context: Context) {
                         client.prompt(sessionId, payload)
                     }
                 }
+            }
+        }
+    }
+
+    private fun wireLiveUpdatesHooks() {
+        notifications.onCancelLiveUpdates = {
+            liveUpdateReducer.reset()
+            clearAllLiveDigests()
+            liveUpdates.cancel()
+        }
+        KettuKeepAliveService.liveUpdateProvider = {
+            if (android.os.Build.VERSION.SDK_INT >= 36) {
+                notifications.currentFluidCloudForegroundPair()?.let { (id, n) ->
+                    KettuKeepAliveService.ActiveLiveUpdate(id, n)
+                }
+            } else {
+                null
+            }
+        }
+        NotificationActionReceiver.onLiveUpdateDismissed = { dismissedKey ->
+            scope.launch {
+                liveUpdateReducer.dismissTransient(dismissedKey)
+                syncWidgetsAndLiveNotifications()
             }
         }
     }
@@ -503,19 +576,21 @@ class AppModel(val context: Context) {
         }
     }
 
-    private fun rebuildVisibleHosts() {
+    private fun rebuildVisibleHosts(removedHostIds: Collection<String> = emptyList()) {
         val currentAccountId = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
         val groups = knownHostStore.accountGroups(currentAccountId)
         val desiredIds = groups.current.map { it.id }.toSet()
 
-        // 停止不再可见的旧主机连接（切账号时尽量先清除远端 FCM target，避免旧账号主机继续推垃圾唤醒）
+        // Stop host channels that are no longer visible under the active account, clearing FCM target first.
         val toRemove = hostModels.keys.filter { it !in desiredIds && it != demoHostId }
         for (id in toRemove) {
-            hostModels.remove(id)?.let { fcmPush.clearTargetAndStop(it) }
+            pairingRequests.onHostDropped(id)
             clearFluidCloudStateForHost(id)
+            clearLiveUpdateStateForHost(id)
+            hostModels.remove(id)?.let { fcmPush.clearTargetAndStop(it) }
         }
 
-        // 启动新增主机连接（优先接管刚刚配对成功的现成通道，避免断线重连和双连接竞态）
+        // Start channels for newly visible hosts, adopting freshly paired channels to avoid duplicate dials.
         for (known in groups.current) {
             if (known.id !in hostModels) {
                 val adopted = pendingAdoptedChannels.remove(known.id)
@@ -525,7 +600,7 @@ class AppModel(val context: Context) {
                     deviceKey = { deviceKeyStore.key() },
                     store = knownHostStore,
                     relay = buildRelayAccess(),
-                    // 使用 elapsedRealtime() 让 Doze 休眠时长计入主机静默超时判定
+                    // Use elapsedRealtime() so Doze sleep counts toward host silence detection.
                     nowMonotonicMs = { SystemClock.elapsedRealtime() },
                 ).apply {
                     setCellularOnly(lastCellularOnly)
@@ -542,11 +617,12 @@ class AppModel(val context: Context) {
                 otherAccountHostCount = otherCount,
             )
         }
-        syncOwnRelays()
+        syncOwnRelays((toRemove + removedHostIds).distinct())
         syncWidgetsAndLiveNotifications()
     }
 
     fun buildRelayAccess(): RemoteChannel.RelayAccess = RemoteChannel.RelayAccess(
+        main = regions.main,
         // Matches iOS AccountModel: always obtain short-lived relay tokens through regions.token()
         // instead of sending account access tokens directly to relays.
         token = { refused -> regions.token(refused) },
@@ -860,18 +936,39 @@ class AppModel(val context: Context) {
         hostModels.values.forEach { it.remote?.relayChanged() }
     }
 
-    /** Persists the user's preferred relay selection across official regions and own relays. */
+    /** Persists the user's global official relay preference, normalizing any legacy own selection. */
     fun setPreferredRelay(preference: RelayPreference) {
-        if (_state.value.preferredRelay == preference) return
-        prefs.edit().putString("preferredRelay", preference.rawValue).apply()
-        _state.update { it.copy(preferredRelay = preference) }
-        scope.launch { regions.setPreference(preference) }
+        val normalized = RelayDisplay.normalizeGlobalOfficialPreference(preference)
+        if (_state.value.preferredRelay == normalized &&
+            prefs.getString("preferredRelay", null) == normalized.rawValue
+        ) {
+            return
+        }
+        prefs.edit().putString("preferredRelay", normalized.rawValue).apply()
+        _state.update { it.copy(preferredRelay = normalized) }
+        scope.launch { regions.setPreference(normalized) }
     }
 
-    /** Registers paired host own-relay endpoints with the region service for latency probing. */
-    fun syncOwnRelays() {
+    /** Loads and normalizes the global official relay preference, migrating legacy own entries. */
+    private fun loadNormalizedOfficialPreference(): RelayPreference {
+        val stored = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null))
+        val normalized = RelayDisplay.normalizeGlobalOfficialPreference(stored)
+        if (stored != normalized) {
+            prefs.edit().putString("preferredRelay", normalized.rawValue).apply()
+        }
+        return normalized
+    }
+
+    /** Clears removed hosts and registers active paired host own-relay endpoints with the region service. */
+    fun syncOwnRelays(removedHostIds: Collection<String> = emptyList()) {
         val endpoints = hostModels.values.mapNotNull { it.ownRelayEndpoint }
-        scope.launch { regions.registerOwnRelays(endpoints) }
+        val removed = removedHostIds.toList()
+        scope.launch {
+            for (id in removed) {
+                regions.removeHost(id)
+            }
+            regions.registerOwnRelays(endpoints)
+        }
     }
 
     /** Refreshes latency measurements across all official regions and known own relays. */
@@ -1052,6 +1149,8 @@ class AppModel(val context: Context) {
             .apply()
         AppLocaleBridge.applySystemAppLocale(context, normalized)
         _state.update { it.copy(language = normalized, languageVersion = it.languageVersion + 1) }
+        notifications.ensureChannels()
+        syncWidgetsAndLiveNotifications()
         scope.launch { WidgetSnapshotStore.refreshWidgets(context) }
     }
 
@@ -1066,6 +1165,8 @@ class AppModel(val context: Context) {
                 .putBoolean("systemLocaleMigrated", true)
                 .apply()
             _state.update { it.copy(language = systemLocale, languageVersion = it.languageVersion + 1) }
+            notifications.ensureChannels()
+            syncWidgetsAndLiveNotifications()
             scope.launch { WidgetSnapshotStore.refreshWidgets(context) }
         }
     }
@@ -1087,6 +1188,13 @@ class AppModel(val context: Context) {
         _state.update { it.copy(starDismissed = true) }
     }
 
+    internal fun preferFilePreview(kind: FilePreviewKind): Boolean =
+        filePreviewPrefs.preferPreview(kind)
+
+    internal fun setPreferFilePreview(kind: FilePreviewKind, preferPreview: Boolean) {
+        filePreviewPrefs.setPreferPreview(kind, preferPreview)
+    }
+
     fun showToast(message: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
         _state.update { it.copy(toast = KettuToast(message = message, actionLabel = actionLabel, onAction = onAction)) }
     }
@@ -1101,6 +1209,37 @@ class AppModel(val context: Context) {
 
     fun consumePendingRoute() {
         _navigationQueue.value = null
+    }
+
+    /** Notifies the pairing controller when a host comes online so it can fetch pending discovery requests. */
+    fun onHostConnectedForPairing(host: HostModel) {
+        pairingRequests.onHostConnected(HostModelPairingHandle(host))
+    }
+
+    /** Clears pending discovery requests when a host disconnects or is removed. */
+    fun onHostDisconnectedForPairing(hostId: String) {
+        pairingRequests.onHostDropped(hostId)
+    }
+
+    /** Routes `remote.discovery` and `remote.deviceJoined` admin events to [pairingRequests]. */
+    fun onHostAdminPairingEvent(host: HostModel, event: HostAdminEvent) {
+        pairingRequests.receive(event, HostModelPairingHandle(host))
+    }
+
+    /**
+     * Brings the pending discovery request for [hostRef] to the front of the approval queue.
+     * Accepts a known host ID, Ed25519 push signing ID, or relay host ID.
+     */
+    fun openDiscoveryRequest(hostRef: String) {
+        if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
+            finishWelcome()
+        }
+        val matched = hostModels.values.firstOrNull { host ->
+            host.id == hostRef ||
+                host.currentKnownHost.signingId == hostRef ||
+                host.relayId == hostRef
+        }
+        pairingRequests.bringForward(matched?.id ?: hostRef)
     }
 
     /** 通过系统 Chrome Custom Tabs 发起 Kettu 账号 OAuth PKCE 登录。 */
@@ -1129,21 +1268,28 @@ class AppModel(val context: Context) {
         _resumedSignIn.value = null
     }
 
-    /** 处理外部深度链接（OAuth 登录回调、`https://app.kettu.sh/pair#...` 配对链接等）。 */
-    fun handleIncomingUri(uri: Uri) {
+    /**
+     * Handles incoming external deep links and in-app `kettu://` links (OAuth callbacks,
+     * `https://app.kettu.sh/pair#...` pairing links, `kettu://artifact/<id>[/<place>]`, and
+     * `kettu://session/...`).
+     */
+    fun handleIncomingUri(uri: Uri, preferredHostId: String? = null) {
         val str = uri.toString()
-        if (uri.scheme == "sh.kettu.android" || uri.scheme == "sh.kettu.ios" || uri.scheme == "kettu") {
-            if (uri.path?.contains("callback") == true || uri.getQueryParameter("code") != null) {
-                oauthResumeCancelJob?.cancel()
-                val waiting = pendingOAuthCallback
-                pendingOAuthCallback = null
-                if (waiting == null || !waiting.complete(str)) {
-                    scope.launch { account.completeSignIn(str)?.let { _resumedSignIn.value = it } }
-                }
+        val scheme = uri.scheme?.lowercase()
+        if (scheme == "sh.kettu.android" || scheme == "sh.kettu.ios" || scheme == "kettu") {
+            val isCallback = uri.host.equals("callback", ignoreCase = true) ||
+                uri.path?.contains("callback", ignoreCase = true) == true ||
+                uri.getQueryParameter("code") != null
+            if (isCallback) {
+                completeOAuthCallbackUri(str)
                 return
             }
         }
-        if (uri.scheme == "https" && uri.host in PAIRING_HOSTS &&
+        if (scheme == "kettu") {
+            handleKettuDeepLink(str, preferredHostId)
+            return
+        }
+        if (scheme == "https" && uri.host in PAIRING_HOSTS &&
             (uri.path == "/pair" || uri.path.orEmpty().startsWith("/pair/"))
         ) {
             val code = uri.encodedFragment?.takeIf { it.isNotEmpty() }
@@ -1152,6 +1298,58 @@ class AppModel(val context: Context) {
                 _state.update { it.copy(openedPairingLink = OpenedPairingLink(code)) }
             } else {
                 navigateTo(AppRoute.Pairing(initialLink = code))
+            }
+        }
+    }
+
+    private fun completeOAuthCallbackUri(rawUri: String) {
+        oauthResumeCancelJob?.cancel()
+        val waiting = pendingOAuthCallback
+        pendingOAuthCallback = null
+        if (waiting == null || !waiting.complete(rawUri)) {
+            scope.launch { account.completeSignIn(rawUri)?.let { _resumedSignIn.value = it } }
+        }
+    }
+
+    private fun handleKettuDeepLink(rawUri: String, preferredHostId: String?) {
+        val parsed = KettuLink.parse(rawUri)
+        if (parsed == KettuLink.OAuthCallback) {
+            completeOAuthCallbackUri(rawUri)
+            return
+        }
+        incomingLinkJob?.cancel()
+        incomingLinkJob = scope.launch {
+            // On cold start from an external link, wait briefly for paired hosts to finish connecting.
+            if (hostModels.isNotEmpty() && hostModels.values.none { it.isOnline }) {
+                val deadlineMs = SystemClock.elapsedRealtime() + COLD_START_LINK_WAIT_MS
+                while (hostModels.values.none { it.isOnline } && SystemClock.elapsedRealtime() < deadlineMs) {
+                    delay(100L)
+                }
+            }
+            val handles = hostModels.values.map(::HostModelLinkHandle)
+            when (
+                val resolution = resolveKettuLink(
+                    rawUri = rawUri,
+                    hosts = handles,
+                    preferredHostId = preferredHostId,
+                    hostFilter = _state.value.hostFilter,
+                    otherAccountHostCount = _state.value.otherAccountHostCount,
+                )
+            ) {
+                is KettuLinkResolution.OAuth -> completeOAuthCallbackUri(resolution.rawUri)
+                is KettuLinkResolution.OpenRoute -> {
+                    val notice = resolution.noticeKey?.let { key ->
+                        val arg = resolution.noticeArg
+                        if (arg != null) KettuStrings.tf(key, arg) else KettuStrings.t(key)
+                    }
+                    if (notice != null) showToast(notice)
+                    navigateTo(resolution.route)
+                }
+                is KettuLinkResolution.Notice -> {
+                    val msg = resolution.arg?.let { KettuStrings.tf(resolution.messageKey, it) }
+                        ?: KettuStrings.t(resolution.messageKey)
+                    showToast(msg)
+                }
             }
         }
     }
@@ -1171,6 +1369,7 @@ class AppModel(val context: Context) {
     fun onActivityResumed() {
         inBackground = false
         KettuKeepAliveService.stop(context)
+        syncWidgetsAndLiveNotifications()
         updater.onActivityResumed()
         val pending = pendingOAuthCallback ?: return
         oauthResumeCancelJob?.cancel()
@@ -1279,8 +1478,28 @@ class AppModel(val context: Context) {
         onConfirming: (verificationCode: String) -> Unit = {},
     ): Result<KnownHost> {
         val trimmed = rawCode.trim()
-        val parsed = PairingCode.parseLink(trimmed) ?: PairingCode.parseFragment(trimmed)
-            ?: return Result.failure(IllegalArgumentException(KettuStrings.t("Not a valid Kettu pairing code")))
+        val parsed = PairingCode.parseLink(trimmed) ?: PairingCode.parseFragment(trimmed) ?: run {
+            val shortCode = ShortPairingCode.normalize(trimmed)
+                ?: return Result.failure(IllegalArgumentException(KettuStrings.t("Not a valid Kettu pairing code")))
+            when (val redeemed = ShortPairingCode.redeem(shortCode, baseUrl = accountService.baseUrl)) {
+                is ShortPairingCode.RedeemResult.Ok -> redeemed.code
+                is ShortPairingCode.RedeemResult.Failed -> {
+                    val error = when (redeemed.reason) {
+                        ShortPairingCode.RedeemFailure.INVALID ->
+                            IllegalArgumentException(KettuStrings.t("Not a valid Kettu pairing code"))
+                        ShortPairingCode.RedeemFailure.NOT_FOUND ->
+                            PairingException.CodeNotValid()
+                        ShortPairingCode.RedeemFailure.RATE_LIMITED,
+                        ShortPairingCode.RedeemFailure.UNREACHABLE,
+                        -> PairingException.Unreachable()
+                    }
+                    return Result.failure(error)
+                }
+            }
+        }
+        if (parsed.needsAccount(regions.main) && account.status.value !is AccountStatus.SignedIn) {
+            return Result.failure(PairingException.SignedOut())
+        }
         val suggestedName = _state.value.chosenDeviceName ?: (Build.MODEL ?: "Android")
         val pairingDevice = PairingDevice(name = suggestedName, model = Build.MODEL ?: "Android")
         val expectedHostId = KnownHost(name = "", publicKey = parsed.hostKey).id
@@ -1381,18 +1600,62 @@ class AppModel(val context: Context) {
         )
     }
 
+    private var lastAutoHealAtMs: Long = 0L
+
     /** The account's computers the relay lists, the ones this device has among them. */
     private suspend fun accountHosts(): AccountHosts {
         if (_state.value.localMode || !_state.value.relayEnabled) return AccountHosts.Unavailable
-        val origins = (listOf(Relay.MAIN) + regions.snapshot().regions.map { it.origin }).distinct()
+        val snapshot = regions.snapshot()
+        val mainOrigin = Relay.origin(regions.main) ?: regions.main
+        val endpointsByOrigin = LinkedHashMap<String, RelayEndpoint>()
+        val mainRegion = snapshot.findRegionByOrigin(mainOrigin)
+        endpointsByOrigin[mainOrigin] = RelayEndpoint(origin = mainOrigin, pin = mainRegion?.pin)
+        for (region in snapshot.regions) {
+            val origin = Relay.origin(region.origin) ?: region.origin
+            endpointsByOrigin.putIfAbsent(origin, RelayEndpoint(origin = origin, pin = region.pin))
+        }
         val token = regions.token()
         // A region relay never gets the account's own token, only a relay token.
-        val relays = regions.allowed(origins)
-        return Discovery.accountHosts(relays = relays, token = token, pairedPublicKeys = emptySet())
+        val allowedOrigins = regions.allowed(endpointsByOrigin.keys.toList())
+        val endpoints = allowedOrigins.mapNotNull { endpointsByOrigin[it] }
+        val result = Discovery.accountHosts(endpoints = endpoints, token = token, pairedPublicKeys = emptySet())
+        if (result is AccountHosts.Listed) {
+            OfflineRelayAutoHeal.heal(
+                discovered = result.hosts,
+                knownHostStore = knownHostStore,
+                regions = regions,
+                main = mainOrigin,
+                channelFor = { hostId ->
+                    val model = hostModels[hostId]
+                    val remote = model?.remote
+                    if (remote != null) {
+                        OfflineRelayAutoHeal.handle(remote) { model.isOnline }
+                    } else {
+                        null
+                    }
+                },
+            )
+        }
+        return result
     }
 
-    /** 移除一台已配对主机并清空该主机本地离线缓存。 */
+    private fun healOfflineHostsIfNeeded() {
+        if (account.status.value !is AccountStatus.SignedIn) return
+        if (_state.value.localMode || !_state.value.relayEnabled) return
+        val hasOfflineKnown = hostModels.values.any { !it.isOnline && !it.currentKnownHost.wasRemoved }
+        if (!hasOfflineKnown) return
+        val now = SystemClock.elapsedRealtime()
+        if (lastAutoHealAtMs != 0L && (now - lastAutoHealAtMs) < OFFLINE_AUTO_HEAL_COOLDOWN_MS) return
+        lastAutoHealAtMs = now
+        scope.launch {
+            runCatching { accountHosts() }
+        }
+    }
+
+    /** Removes a paired host, clears its offline caches, and unregisters its own relay from probing. */
     fun removeHost(hostId: String) {
+        pairingRequests.onHostDropped(hostId)
+        clearLiveUpdateStateForHost(hostId)
         hostModels.remove(hostId)?.let {
             it.stopSavingDrafts()
             fcmPush.clearTargetAndStop(it)
@@ -1403,19 +1666,21 @@ class AppModel(val context: Context) {
         drafts.remove(hostId)
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
         _state.update { it.copy(pinnedBots = remainingPinnedBots) }
-        rebuildVisibleHosts()
+        rebuildVisibleHosts(removedHostIds = listOf(hostId))
     }
 
     fun onEnterForeground() {
         inBackground = false
         KettuKeepAliveService.stop(context)
         lock.onEnterForeground()
+        pairingRequests.expire()
         syncOwnRelays()
         fcmPush.onNetworkAvailable()
         scope.launch { regions.setForeground(true) }
         hostModels.values.forEach { it.onEnterForeground() }
         if (account.status.value is AccountStatus.SignedIn) {
             scope.launch { account.check() }
+            healOfflineHostsIfNeeded()
         }
     }
 
@@ -1431,9 +1696,12 @@ class AppModel(val context: Context) {
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
     }
 
-    /** 同步更新系统 Live Updates 通知、按需保活服务与 Glance 桌面小组件快照。 */
+    /** Synchronizes Android Live Updates, on-demand keep-alive service, and Glance widgets. */
     fun syncWidgetsAndLiveNotifications(allowKeepAliveStart: Boolean = false) {
+        val nowMs = System.currentTimeMillis()
         val allHosts = hostModels.values.toList()
+        val appInForeground = !inBackground
+
         val waitingSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
             hostState.sessions
@@ -1449,11 +1717,10 @@ class AppModel(val context: Context) {
         val knownSessionKeys = HashSet<String>()
         val allSessionRefs = allHosts.flatMap { h ->
             val hostState = h.state.value
-            val cachedChoices = h.cachedNotificationChoices
-            if (cachedChoices == null && h.isOnline && android.os.Build.VERSION.SDK_INT >= 36) {
+            if (!h.hasCachedNotificationChoices && h.isOnline && android.os.Build.VERSION.SDK_INT >= 36) {
                 prefetchHostNotificationChoices(h)
             }
-            val choices = cachedChoices ?: NotificationChoices()
+            val choices = h.cachedNotificationChoices
             hostState.sessions
                 .filter {
                     it.origin != SessionOrigin.SUBAGENT &&
@@ -1467,10 +1734,9 @@ class AppModel(val context: Context) {
                 }
         }
         val totalWaiting = waitingSessions.sumOf { it.second.permissionCount }
-        val firstWaiting = waitingSessions.firstOrNull()
-        if (android.os.Build.VERSION.SDK_INT >= 36) {
+        if (notifications.supportsPromotedLiveUpdates()) {
             pruneFluidCloudSessionState(knownSessionKeys)
-            notifications.updateLiveWaiting(waitingCount = 0)
+            notifications.cancelLegacyLiveWaiting()
             val suppressedKeys = if (!inBackground) {
                 allSessionRefs
                     .filter { ref -> allHosts.firstOrNull { it.id == ref.hostId }?.isShowing(ref.session.id) == true }
@@ -1481,16 +1747,29 @@ class AppModel(val context: Context) {
             val lead = notifications.syncFluidCloud(allSessionRefs, suppressedKeys = suppressedKeys)
             refreshLeadFluidCloudDigest(lead, allHosts)
         } else {
+            val eligibleWaiting = waitingSessions.filter { (h, s) ->
+                val choices = h.cachedNotificationChoices
+                choices.permission &&
+                    s.id !in choices.muted &&
+                    !s.missing &&
+                    s.origin != SessionOrigin.SUBAGENT &&
+                    !(appInForeground && h.isShowing(s.id))
+            }
+            val eligibleWaitingCount = eligibleWaiting.sumOf { it.second.permissionCount }
+            val firstWaiting = eligibleWaiting.firstOrNull()
             notifications.updateLiveWaiting(
-                waitingCount = totalWaiting,
+                waitingCount = eligibleWaitingCount,
                 latestHostId = firstWaiting?.first?.id,
                 latestHostName = firstWaiting?.first?.state?.value?.name,
                 latestSessionId = firstWaiting?.second?.id,
                 latestSessionTitle = firstWaiting?.second?.title,
                 latestSummary = firstWaiting?.second?.description,
+                details = firstWaiting?.first?.cachedNotificationChoices?.details ?: true,
             )
         }
-        // 按需同步后台保活服务：仅在前台退出窗口内允许拉起，深后台只维持/更新通知或空闲自动停止
+
+        // Sync keep-alive AFTER FluidCloudLiveUpdates.sync() so API 36+ backgrounding can attach
+        // startForeground() directly to the promoted Live Update notification without duplicates.
         KettuKeepAliveService.sync(
             context = context,
             notificationsEnabled = notifications.enabled,
@@ -1663,6 +1942,23 @@ class AppModel(val context: Context) {
         }
     }
 
+    private fun clearLiveUpdateStateForHost(hostId: String) {
+        val prefix = "$hostId:"
+        liveUpdateReducer.removeHost(hostId)
+        liveDigestsByKey.keys.removeAll { it.startsWith(prefix) }
+        liveOutlineFetchedTurnByKey.keys.removeAll { it.startsWith(prefix) }
+        liveOutputsFetchedPlanByKey.keys.removeAll { it.startsWith(prefix) }
+        liveOutputsFetchedTerminalByKey.keys.removeAll { it.startsWith(prefix) }
+        liveDigestInFlightKeys.removeAll { it.contains(prefix) }
+    }
+
+    private fun clearAllLiveDigests() {
+        liveDigestsByKey.clear()
+        liveOutlineFetchedTurnByKey.clear()
+        liveOutputsFetchedPlanByKey.clear()
+        liveOutputsFetchedTerminalByKey.clear()
+        liveDigestInFlightKeys.clear()
+    }
     private fun formatResetCountdown(resetsAtMs: Double): String {
         val remainSec = ((resetsAtMs - System.currentTimeMillis()) / 1000.0).toLong()
         if (remainSec <= 0L) return ""
@@ -1704,6 +2000,8 @@ class AppModel(val context: Context) {
         private const val ONBOARDING_STEPS = "onboardingSteps"
         private const val KEY_PINNED_BOTS = "pinnedBots"
         private const val KEY_BOT_SORT_MODE = "botSortMode"
+        private const val OFFLINE_AUTO_HEAL_COOLDOWN_MS = 60_000L
+        private const val COLD_START_LINK_WAIT_MS = 2_500L
         private val PAIRING_HOSTS = setOf("kettu.sh", "app.kettu.sh")
     }
 }

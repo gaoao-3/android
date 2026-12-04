@@ -57,6 +57,8 @@ class KettuNotificationManager(private val context: Context) {
         const val EXTRA_NOTIFICATION_ID = "notification_id"
         const val EXTRA_GROUP_KEY = "group_key"
         const val EXTRA_OPEN_OVERVIEW = "open_overview"
+        const val EXTRA_DISCOVERY_HOST_ID = "discovery_host_id"
+        const val EXTRA_DISCOVERY_REQUEST_ID = "discovery_request_id"
 
         private const val LIVE_NOTIFICATION_ID = 90001
         private const val SUMMARY_ATTENTION_ID = 90101
@@ -122,6 +124,14 @@ class KettuNotificationManager(private val context: Context) {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_OPEN_OVERVIEW, true)
             }
+
+        /** Opens Kettu and prioritizes the pending discovery pairing sheet for [hostId]. */
+        fun discoveryIntent(context: Context, hostId: String, requestId: Int? = null): Intent =
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_DISCOVERY_HOST_ID, hostId)
+                if (requestId != null) putExtra(EXTRA_DISCOVERY_REQUEST_ID, requestId)
+            }
     }
 
     /** Pure-JVM plan for rendering a bundled Android notification group summary. */
@@ -145,12 +155,17 @@ class KettuNotificationManager(private val context: Context) {
     private val fluidCloud = FluidCloudLiveUpdates(context)
     private var waitingSince = 0L
 
+    /** Optional hook invoked when notifications or Live Updates are disabled. */
+    @Volatile
+    var onCancelLiveUpdates: (() -> Unit)? = null
+
     /** Settings > Allow notifications, which every notification of Kettu's follows. */
     var enabled: Boolean
         get() = prefs.getBoolean("notificationsEnabled", true)
         set(value) {
             prefs.edit().putBoolean("notificationsEnabled", value).apply()
             if (!value) {
+                onCancelLiveUpdates?.invoke()
                 KettuKeepAliveService.stop(context)
                 fluidCloud.cancel()
                 shown.clear()
@@ -166,10 +181,12 @@ class KettuNotificationManager(private val context: Context) {
         get() = prefs.getBoolean("liveUpdatesEnabled", true)
         set(value) {
             prefs.edit().putBoolean("liveUpdatesEnabled", value).apply()
-            if (!value) fluidCloud.cancel()
+            if (!value) {
+                fluidCloud.cancel()
+                cancelLegacyLiveWaiting()
+                onCancelLiveUpdates?.invoke()
+            }
         }
-
-    fun canPostPromotedNotifications(): Boolean = fluidCloud.canPostPromoted()
 
     fun dismissFluidCloud() {
         fluidCloud.dismissTransient()
@@ -259,7 +276,7 @@ class KettuNotificationManager(private val context: Context) {
             }
         }
 
-    /** 创建通知渠道与系统设置分组（Android 8.0+；保留旧渠道 ID 完全向后兼容）。 */
+    /** Registers notification channels and groups, isolating the API 36+ promoted channel from legacy. */
     fun ensureChannels() {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         val zh = KettuStrings.isChinese()
@@ -293,7 +310,7 @@ class KettuNotificationManager(private val context: Context) {
             description = KettuStrings.t("Finished turns and errors")
         }
         val channels = mutableListOf(attention, updates)
-        if (Build.VERSION.SDK_INT < 36) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
             channels += NotificationChannel(
                 CHANNEL_LIVE,
                 KettuStrings.t("Live updates"),
@@ -305,10 +322,22 @@ class KettuNotificationManager(private val context: Context) {
             }
         }
         nm.createNotificationChannels(channels)
-        if (Build.VERSION.SDK_INT >= 36) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
             fluidCloud.ensureChannel()
         }
         KettuKeepAliveService.ensureChannel(context)
+    }
+
+    /** Returns true on Android 16 (API 36) and later where Promoted Live Updates are supported. */
+    fun supportsPromotedLiveUpdates(): Boolean = LiveUpdatesController.supportsPromotedLiveUpdates()
+
+    /** Checks whether Android currently allows promoted live update notifications for Kettu. */
+    fun canPostPromotedNotifications(): Boolean = LiveUpdatesController.canPostPromotedNotifications(context)
+
+    /** Cancels any legacy (API <= 35) waiting Live Update banner. */
+    fun cancelLegacyLiveWaiting() {
+        waitingSince = 0L
+        runCatching { NotificationManagerCompat.from(context).cancel(LIVE_NOTIFICATION_ID) }
     }
 
     fun hasPermission(): Boolean {
@@ -565,7 +594,57 @@ class KettuNotificationManager(private val context: Context) {
         syncAllGroupSummaries()
     }
 
-    /** 更新或结束常驻 Live Updates 通知（对应 iOS 灵动岛等待授权状态）。 */
+    /** Posts a high-priority notification for a same-account discovery pairing request. */
+    fun showDiscoveryRequestNotification(
+        hostId: String,
+        hostName: String,
+        requestId: Int,
+        deviceName: String,
+    ) {
+        if (!enabled || !hasPermission()) return
+        ensureChannels()
+        val notifId = discoveryNotificationId(hostId, requestId)
+        val contentPi = PendingIntent.getActivity(
+            context,
+            notifId,
+            discoveryIntent(context, hostId, requestId),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val genericTitle = hostName
+        val genericBody = KettuStrings.t("A new device wants to connect")
+        val title = if (showLockScreenDetails) {
+            KettuStrings.tf("%@ wants to connect to %@", deviceName, hostName)
+        } else {
+            genericTitle
+        }
+        val body = if (showLockScreenDetails) {
+            KettuStrings.t("Open Kettu to check the code and approve")
+        } else {
+            genericBody
+        }
+        val notif = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
+            .setSmallIcon(R.drawable.ic_notification_icon)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(contentPi)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(lockScreenVersion(CHANNEL_ATTENTION, genericTitle, genericBody, contentPi))
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(notifId, notif) }
+    }
+
+    /** Withdraws the notification for a resolved or expired discovery request. */
+    fun cancelDiscoveryRequest(hostId: String, requestId: Int) {
+        NotificationManagerCompat.from(context).cancel(discoveryNotificationId(hostId, requestId))
+    }
+
+    private fun discoveryNotificationId(hostId: String, requestId: Int): Int =
+        "discovery:$hostId:$requestId".hashCode()
+
+    /** Updates or cancels the legacy (API <= 35) ongoing waiting notification. */
     fun updateLiveWaiting(
         waitingCount: Int,
         latestHostId: String? = null,
@@ -573,6 +652,7 @@ class KettuNotificationManager(private val context: Context) {
         latestSessionId: String? = null,
         latestSessionTitle: String? = null,
         latestSummary: String? = null,
+        details: Boolean = true,
     ) {
         val nm = NotificationManagerCompat.from(context)
         if (!enabled || !liveUpdatesEnabled || waitingCount <= 0 || !hasPermission()) {
@@ -600,7 +680,8 @@ class KettuNotificationManager(private val context: Context) {
             KettuStrings.tf("%lld requests waiting", waitingCount)
         }
         val tapToAnswer = KettuStrings.t("Tap to answer in Kettu")
-        val body = if (showLockScreenDetails && !latestSummary.isNullOrBlank()) {
+        val showsDetails = details && showLockScreenDetails
+        val body = if (showsDetails && !latestSummary.isNullOrBlank()) {
             listOfNotNull(latestSessionTitle, latestHostName, latestSummary).joinToString(" · ")
         } else {
             tapToAnswer
@@ -801,12 +882,19 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
         @Volatile
         var onNotificationDismissed: ((groupKey: String) -> Unit)? = null
+
+        @Volatile
+        var onLiveUpdateDismissed: ((key: String?) -> Unit)? = null
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == KettuNotificationManager.ACTION_NOTIFICATION_DISMISSED) {
             val groupKey = intent.getStringExtra(KettuNotificationManager.EXTRA_GROUP_KEY) ?: return
             onNotificationDismissed?.invoke(groupKey)
+            return
+        }
+        if (intent.action == LiveUpdatesController.ACTION_LIVE_UPDATE_DISMISSED) {
+            onLiveUpdateDismissed?.invoke(intent.getStringExtra(LiveUpdatesController.EXTRA_DISMISSED_KEY))
             return
         }
         if (intent.action == KettuKeepAliveService.ACTION_STOP_BROADCAST) {

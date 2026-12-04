@@ -33,8 +33,8 @@ android {
         applicationId = "sh.kettu.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 58
-        versionName = "0.0.18-fluid2"
+        versionCode = 59
+        versionName = "0.0.21-fluid1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -149,6 +149,7 @@ dependencies {
     baselineProfile(project(":macrobenchmark"))
 
     testImplementation(libs.junit5.jupiter)
+    testImplementation(libs.kotlinx.coroutines.test)
     testRuntimeOnly(libs.junit5.platform.launcher)
 }
 

@@ -239,6 +239,19 @@ internal class KeepAliveStateMachine {
     }
 }
 
+/** Pure JVM helper for coordinating foreground service attachment to an active Live Update notification. */
+internal object KeepAliveForegroundCoordinator {
+    /** Detaches rather than removes when the foreground service was attached to a Live Update ID. */
+    fun shouldStopWithDetach(activeForegroundNotificationId: Int?): Boolean =
+        activeForegroundNotificationId != null && activeForegroundNotificationId != KettuKeepAliveService.NOTIFICATION_ID
+
+    /** Avoids posting the fallback keep-alive banner while attached to an active Live Update notification. */
+    fun shouldPostKeepAliveBanner(
+        activeForegroundNotificationId: Int?,
+        hasActiveLiveUpdate: Boolean,
+    ): Boolean = !shouldStopWithDetach(activeForegroundNotificationId) || !hasActiveLiveUpdate
+}
+
 /**
  * Kettu Android 按需后台长连接保活服务（`foregroundServiceType="remoteMessaging"`）。
  *
@@ -247,6 +260,12 @@ internal class KeepAliveStateMachine {
  * 应用回到前台、全部会话空闲、通知关闭或用户点按「停止保活」后自动安全退出。
  */
 class KettuKeepAliveService : Service() {
+
+    /** An active Android 16+ Live Update notification that this service can attach to directly. */
+    data class ActiveLiveUpdate(
+        val notificationId: Int,
+        val notification: Notification,
+    )
 
     companion object {
         const val CHANNEL_KEEP_ALIVE = "kettu_keep_alive"
@@ -259,26 +278,17 @@ class KettuKeepAliveService : Service() {
         private const val EXTRA_RUNNING_COUNT = "running_count"
         private const val EXTRA_WAITING_COUNT = "waiting_count"
 
+        /**
+         * Supplies the active API 36+ Live Update notification so [KettuKeepAliveService] can attach
+         * `startForeground()` directly to it instead of showing a duplicate keep-alive banner.
+         */
+        @Volatile
+        var liveUpdateProvider: (() -> ActiveLiveUpdate?)? = null
+
         private val lock = Any()
         private val stateMachine = KeepAliveStateMachine()
         private var activeService: KettuKeepAliveService? = null
-
-        /**
-         * Optional provider supplying the active Android 16+ Promoted Live Update `(notificationId, Notification)`.
-         * When non-null, [KettuKeepAliveService] attaches `startForeground()` directly to that single unified
-         * Live Update notification instead of posting a duplicate `NOTIFICATION_ID` keep-alive banner, and uses
-         * `STOP_FOREGROUND_DETACH` on stop so the Live Update capsule stays seamless across foreground/done transitions.
-         */
-        @Volatile
-        var liveUpdateProvider: (() -> Pair<Int, Notification>?)? = null
-
-        /** Detaches foreground service ownership if a unified Live Update notification is being explicitly cancelled. */
-        fun detachIfUsing(notificationId: Int) {
-            val svc = synchronized(lock) { activeService } ?: return
-            if (svc.attachedLiveNotificationId == notificationId) {
-                svc.detachLiveUpdateForeground()
-            }
-        }
+        private var activeForegroundNotificationId: Int? = null
 
         /** 注册静默低优保活通知渠道（Android 8.0+）。 */
         fun ensureChannel(context: Context) {
@@ -352,6 +362,89 @@ class KettuKeepAliveService : Service() {
             executeSyncAction(context, syncAction)
         }
 
+        /**
+         * Detaches this service from [notificationId] before the caller cancels that Live Update
+         * notification. If keep-alive is still running, falls back to [NOTIFICATION_ID] cleanly.
+         */
+        fun detachIfUsing(notificationId: Int) {
+            val (service, runningCounts) = synchronized(lock) {
+                val svc = activeService
+                if (svc == null || activeForegroundNotificationId != notificationId) {
+                    return
+                }
+                val running = stateMachine.state as? KeepAliveState.Running
+                svc to (running?.let { it.runningCount to it.waitingCount })
+            }
+            if (runningCounts != null) {
+                ensureChannel(service)
+                val fallback = buildNotification(service, runningCounts.first, runningCounts.second)
+                val reattached = try {
+                    ServiceCompat.startForeground(service, NOTIFICATION_ID, fallback, foregroundServiceType())
+                    true
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Failed to re-attach keep-alive fallback notification", t)
+                    false
+                }
+                if (reattached) {
+                    synchronized(lock) {
+                        if (activeService === service && activeForegroundNotificationId == notificationId) {
+                            activeForegroundNotificationId = NOTIFICATION_ID
+                        }
+                    }
+                    return
+                }
+            }
+            runCatching {
+                ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_DETACH)
+            }
+            synchronized(lock) {
+                if (activeService === service && activeForegroundNotificationId == notificationId) {
+                    activeForegroundNotificationId = null
+                }
+            }
+        }
+
+        /**
+         * If keep-alive is currently foregrounded with the fallback [NOTIFICATION_ID] on API 36+,
+         * re-attaches `startForeground()` onto the promoted Live Update notification and removes the
+         * duplicate keep-alive banner.
+         */
+        fun attachToLiveUpdateIfRunning(notificationId: Int, notification: Notification) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) return
+            val service = synchronized(lock) {
+                val svc = activeService
+                if (svc == null ||
+                    stateMachine.state !is KeepAliveState.Running ||
+                    activeForegroundNotificationId != NOTIFICATION_ID
+                ) {
+                    return
+                }
+                svc
+            }
+            val attached = try {
+                ServiceCompat.startForeground(service, notificationId, notification, foregroundServiceType())
+                true
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to attach keep-alive service to live update notification", t)
+                false
+            }
+            if (attached) {
+                synchronized(lock) {
+                    if (activeService === service) {
+                        activeForegroundNotificationId = notificationId
+                    }
+                }
+                runCatching { NotificationManagerCompat.from(service).cancel(NOTIFICATION_ID) }
+            }
+        }
+
+        private fun foregroundServiceType(): Int =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+            } else {
+                0
+            }
+
         private fun executeSyncAction(context: Context, syncAction: KeepAliveSyncAction) {
             when (syncAction) {
                 KeepAliveSyncAction.NoOp -> Unit
@@ -375,7 +468,20 @@ class KettuKeepAliveService : Service() {
                     }
                 }
                 is KeepAliveSyncAction.UpdateNotification -> {
-                    postNotificationUpdate(context, syncAction.runningCount, syncAction.waitingCount)
+                    val fgId = synchronized(lock) { activeForegroundNotificationId }
+                    val live = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                        liveUpdateProvider?.invoke()
+                    } else {
+                        null
+                    }
+                    if (!KeepAliveForegroundCoordinator.shouldPostKeepAliveBanner(fgId, live != null)) {
+                        return
+                    }
+                    if (KeepAliveForegroundCoordinator.shouldStopWithDetach(fgId)) {
+                        fgId?.let { detachIfUsing(it) }
+                    } else {
+                        postNotificationUpdate(context, syncAction.runningCount, syncAction.waitingCount)
+                    }
                 }
                 KeepAliveSyncAction.StopService -> {
                     runCatching {
@@ -397,8 +503,10 @@ class KettuKeepAliveService : Service() {
 
         @SuppressLint("MissingPermission")
         private fun postNotificationUpdate(context: Context, runningCount: Int, waitingCount: Int) {
-            // When unified with the active Live Update notification, FluidCloudLiveUpdates updates it in-place.
-            if (synchronized(lock) { activeService?.attachedLiveNotificationId != null }) return
+            // When unified with the active Live Update notification, the Live Update controller updates it in-place.
+            if (synchronized(lock) {
+                activeForegroundNotificationId != null && activeForegroundNotificationId != NOTIFICATION_ID
+            }) return
             if (!hasNotificationPermission(context)) return
             ensureChannel(context)
             val notification = buildNotification(context, runningCount, waitingCount)
@@ -467,19 +575,7 @@ class KettuKeepAliveService : Service() {
         }
     }
 
-    @Volatile
-    private var attachedLiveNotificationId: Int? = null
-
     override fun onBind(intent: Intent?): IBinder? = null
-
-    private fun detachLiveUpdateForeground() {
-        if (attachedLiveNotificationId != null) {
-            attachedLiveNotificationId = null
-            runCatching {
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
-            }
-        }
-    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val isStopAction = intent?.action == ACTION_STOP
@@ -500,35 +596,29 @@ class KettuKeepAliveService : Service() {
                 return START_NOT_STICKY
             }
             is KeepAliveCommandAction.PromoteToForeground -> {
-                val unifiedLive = liveUpdateProvider?.invoke()
-                val fgId: Int
+                val activeLive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                    liveUpdateProvider?.invoke()
+                } else {
+                    null
+                }
+                val targetId: Int
                 val notification: Notification
-                if (unifiedLive != null) {
-                    fgId = unifiedLive.first
-                    notification = unifiedLive.second
-                    attachedLiveNotificationId = fgId
-                    // Ensure no stale standalone keep-alive banner lingers alongside the unified island.
-                    runCatching { NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID) }
+                if (activeLive != null) {
+                    targetId = activeLive.notificationId
+                    notification = activeLive.notification
                 } else {
                     ensureChannel(this)
-                    fgId = NOTIFICATION_ID
+                    targetId = NOTIFICATION_ID
                     notification = buildNotification(
                         context = this,
                         runningCount = commandAction.runningCount,
                         waitingCount = commandAction.waitingCount,
                     )
-                    attachedLiveNotificationId = null
                 }
                 val promoted = try {
-                    val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
-                    } else {
-                        0
-                    }
-                    ServiceCompat.startForeground(this, fgId, notification, type)
+                    ServiceCompat.startForeground(this, targetId, notification, foregroundServiceType())
                     true
                 } catch (t: Throwable) {
-                    attachedLiveNotificationId = null
                     // 服务由 startService() 拉起，晋升失败时仅记录日志并安全退出，不会触发系统崩溃
                     Log.w(TAG, "Failed to promote keep-alive service to foreground", t)
                     false
@@ -541,8 +631,10 @@ class KettuKeepAliveService : Service() {
                     when (postPromoteAction) {
                         KeepAlivePromoteAction.KeepRunning -> {
                             activeService = this
+                            activeForegroundNotificationId = targetId
                             val running = stateMachine.state as? KeepAliveState.Running
-                            if (running != null &&
+                            if (targetId == NOTIFICATION_ID &&
+                                running != null &&
                                 (running.runningCount != commandAction.runningCount ||
                                     running.waitingCount != commandAction.waitingCount)
                             ) {
@@ -553,12 +645,18 @@ class KettuKeepAliveService : Service() {
                             if (activeService === this) {
                                 activeService = null
                             }
+                            if (promoted) {
+                                activeForegroundNotificationId = targetId
+                            }
                         }
                     }
                 }
 
                 when (postPromoteAction) {
                     KeepAlivePromoteAction.KeepRunning -> {
+                        if (targetId != NOTIFICATION_ID) {
+                            runCatching { NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID) }
+                        }
                         refreshCounts?.let { (runningCount, waitingCount) ->
                             postNotificationUpdate(this, runningCount, waitingCount)
                         }
@@ -573,38 +671,43 @@ class KettuKeepAliveService : Service() {
     }
 
     private fun stopServiceCleanly(wasForeground: Boolean, startId: Int) {
-        val wasUnified = attachedLiveNotificationId != null
-        attachedLiveNotificationId = null
+        val fgId = synchronized(lock) {
+            val current = activeForegroundNotificationId
+            if (activeService === this || activeService == null) {
+                activeForegroundNotificationId = null
+                if (activeService === this) activeService = null
+            }
+            current
+        }
         if (wasForeground) {
-            val stopFlag = if (wasUnified) {
+            val behavior = if (KeepAliveForegroundCoordinator.shouldStopWithDetach(fgId)) {
                 ServiceCompat.STOP_FOREGROUND_DETACH
             } else {
                 ServiceCompat.STOP_FOREGROUND_REMOVE
             }
             runCatching {
-                ServiceCompat.stopForeground(this, stopFlag)
-            }
-        }
-        synchronized(lock) {
-            if (activeService === this) {
-                activeService = null
+                ServiceCompat.stopForeground(this, behavior)
             }
         }
         stopSelf(startId)
     }
 
     override fun onDestroy() {
-        val wasUnified = attachedLiveNotificationId != null
-        attachedLiveNotificationId = null
-        if (wasUnified) {
+        val detachLive = synchronized(lock) {
+            val fgId = activeForegroundNotificationId
+            val isActive = activeService === this
+            if (isActive) {
+                activeService = null
+                activeForegroundNotificationId = null
+                stateMachine.onServiceDestroyed()
+            } else if (activeService == null && fgId != null) {
+                activeForegroundNotificationId = null
+            }
+            KeepAliveForegroundCoordinator.shouldStopWithDetach(fgId)
+        }
+        if (detachLive) {
             runCatching {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
-            }
-        }
-        synchronized(lock) {
-            if (activeService === this) {
-                activeService = null
-                stateMachine.onServiceDestroyed()
             }
         }
         super.onDestroy()

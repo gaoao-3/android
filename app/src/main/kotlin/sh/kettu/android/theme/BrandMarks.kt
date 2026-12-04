@@ -1,5 +1,6 @@
 package sh.kettu.android.theme
 
+import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.LinearGradient
@@ -312,13 +313,13 @@ data class MarkArt(
     val mono: List<MarkLayer>,
 )
 
-private class CachedAgentMark(val bitmap: android.graphics.Bitmap) {
-    val imageBitmap: ImageBitmap by lazy { bitmap.asImageBitmap() }
+private class CachedAgentMark(val bitmap: Bitmap) {
+    val imageBitmap: ImageBitmap by lazy(LazyThreadSafetyMode.PUBLICATION) { bitmap.asImageBitmap() }
 }
 
 private val agentMarkCache = ConcurrentHashMap<String, CachedAgentMark>()
 
-/** 规范化智能体 ID 到 AgentMarkArt 的标准 harness 键名（兼容别名与 `harness~profile` 后缀）。 */
+/** Normalizes an agent id to its AgentMarkArt harness key (handling aliases and `harness~profile` suffixes). */
 fun normalizeHarnessMarkId(agentId: String?): String {
     val base = agentId.orEmpty().substringBefore("~").trim().lowercase(java.util.Locale.US)
     return when (base) {
@@ -330,14 +331,14 @@ fun normalizeHarnessMarkId(agentId: String?): String {
     }
 }
 
-/** 离屏光栅化并返回 Android Bitmap 形式的官方 Harness 标志（供流体云通知、桌面小组件等非 Compose 场景复用）。 */
+/** Offscreen-rasterizes and returns an Android Bitmap for an official harness mark (for live notifications/widgets). */
 fun renderAgentMarkBitmap(
     agentId: String?,
     pxSize: Int,
     isDark: Boolean,
     mono: Boolean = false,
     inkArgb: Int = if (isDark) 0xFFFFFFFF.toInt() else 0xFF111827.toInt(),
-): android.graphics.Bitmap? {
+): Bitmap? {
     val harness = normalizeHarnessMarkId(agentId)
     if (harness.isEmpty()) return null
     val art = AgentMarkArt.of(harness) ?: return null
@@ -346,7 +347,7 @@ fun renderAgentMarkBitmap(
     return rasterizeAgentMarkCached(harness, art, pxSize, isDark, mono, inkArgb).bitmap
 }
 
-/** 将 SVG [a,b,c,d,e,f] 仿射矩阵转换为 Android Matrix。 */
+/** Converts an SVG [a,b,c,d,e,f] affine matrix into an Android [Matrix]. */
 private fun svgMatrix(m: FloatArray?): Matrix {
     val matrix = Matrix()
     if (m != null && m.size == 6) {
@@ -355,7 +356,23 @@ private fun svgMatrix(m: FloatArray?): Matrix {
     return matrix
 }
 
-/** 离屏光栅化并单键缓存 Agent 标志。 */
+/**
+ * Offscreen-rasterizes and caches an official bundled harness vector mark from [AgentMarkArt].
+ * Returns null if the harness has no bundled vector mark.
+ */
+fun rasterizeAgentMarkBitmap(
+    agentId: String,
+    pxSize: Int,
+    isDark: Boolean,
+    mono: Boolean,
+    inkArgb: Int,
+): Bitmap? {
+    val harness = agentId.substringBefore("~")
+    val art = AgentMarkArt.of(harness) ?: return null
+    return rasterizeAgentMarkCached(harness, art, pxSize, isDark, mono, inkArgb).bitmap
+}
+
+/** Offscreen-rasterizes and caches an agent mark in a single shared cache for Compose and notifications. */
 private fun rasterizeAgentMarkCached(
     harness: String,
     art: MarkArt,
@@ -469,7 +486,7 @@ private fun rasterizeAgentMarkCached(
     }
 }
 
-/** 离屏光栅化并缓存多图层矢量标志（供 Agent 标志与主机操作系统标志共用），避免列表滚动时每帧重绘。 */
+/** Offscreen-rasterizes and caches multi-layer vector art (shared by agent marks and host OS marks). */
 internal fun rasterizeMarkArt(
     cacheKey: String,
     art: MarkArt,
@@ -478,8 +495,6 @@ internal fun rasterizeMarkArt(
     mono: Boolean,
     inkArgb: Int,
 ): ImageBitmap = rasterizeAgentMarkCached(cacheKey, art, pxSize, isDark, mono, inkArgb).imageBitmap
-
-/** 离屏光栅化并缓存 Agent 标志，避免列表滚动时每帧执行渐变/模糊/裁切绘制。 */
 private fun rasterizeAgentMark(
     harness: String,
     art: MarkArt,
